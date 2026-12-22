@@ -489,9 +489,8 @@ class StorageManager:
         # 1. Clean downloads / cache directory, except what a running download or port is using
         busy = set()
         try:
-            from ..catalog.downloader import Downloader
-            busy = {t["id"] for t in Downloader.get().get_all_tasks()
-                    if t["status"] in ("queued", "downloading", "decompressing", "installing", "paused")}
+            from ..catalog.downloader import ACTIVE_STATES, Downloader, folder_name
+            busy = {folder_name(t["id"]) for t in Downloader.get().get_all_tasks() if t["status"] in ACTIVE_STATES}
             from ..installer import porting
             if porting.PortingJobs.active():
                 busy |= {"port-source", "ported"}

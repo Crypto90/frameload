@@ -208,7 +208,10 @@ class TestNewMergedFeatures(unittest.TestCase):
         from frameload.catalog.downloader import Downloader
         from frameload.catalog.models import CatalogGame, DownloadTask
 
-        downloader = Downloader.get()
+        no_worker = patch.object(Downloader, "_start_worker")  # it would take the game while this looks at it
+        no_worker.start()
+        self.addCleanup(no_worker.stop)
+        downloader = Downloader()
         game = CatalogGame(
             name="Test Game",
             release_name="Test.Game.v1.0",

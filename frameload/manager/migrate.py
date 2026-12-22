@@ -6,6 +6,7 @@ import os
 import shutil
 from typing import Any, Dict, List, Optional
 
+from ..catalog.extractor import drop_links
 from ..config import DATA_DIR
 from .installed import InstalledManager
 
@@ -83,14 +84,19 @@ def release_belongs_to(release: str, package: str) -> bool:
 
 
 def _releases_of(package: str, version_code: str, data_dir: Optional[str] = None) -> List[str]:
-    """Extracted mirror releases of this game and version that an install left in DATA_DIR."""
+    """Extracted mirror releases of this game and version that an install left in DATA_DIR. Up to v1.6.0 they
+    were unpacked into a folder there named after the release; newer ones are in DATA_DIR/releases."""
     data_dir = data_dir or DATA_DIR
     try:
         names = sorted(n for n in os.listdir(data_dir) if version_code and f" v{version_code}+" in n)
     except OSError:
         return []
-    paths = [os.path.join(data_dir, n) for n in names if os.path.isdir(os.path.join(data_dir, n))]
-    return [p for p in paths if release_belongs_to(p, package)]
+    paths = [os.path.join(data_dir, n) for n in names]
+    # Neither the release itself nor anything in it may be a link: it could lead out of DATA_DIR.
+    found = [p for p in paths if os.path.isdir(p) and not os.path.islink(p) and release_belongs_to(p, package)]
+    for path in found:
+        drop_links(path)
+    return found
 
 
 def move_misplaced_script_data(base: str, package: str, bases: Dict[str, str]) -> List[str]:

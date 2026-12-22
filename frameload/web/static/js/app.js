@@ -919,12 +919,14 @@ async function queueDownload(gameId) {
 
 async function cancelDownload(taskId) {
   try {
-    await fetch("/api/downloads/cancel", {
+    const res = await fetch("/api/downloads/cancel", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ task_id: taskId })
     });
-    showToast("Task cancelled", "info");
+    const data = await res.json();
+    if (data.success) showToast("Task cancelled", "info");
+    else showToast("Too late to cancel: it is already being installed. You can uninstall it from the Library.", "warning");
     pollDownloadsOnce();
   } catch (err) {
     console.error(err);
@@ -933,12 +935,13 @@ async function cancelDownload(taskId) {
 
 async function pauseDownload(taskId) {
   try {
-    await fetch("/api/downloads/pause", {
+    const res = await fetch("/api/downloads/pause", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ task_id: taskId })
     });
-    showToast("Download paused.", "info");
+    const data = await res.json();
+    if (data.success) showToast("Download paused.", "info");  // else it is done: its card says so
     pollDownloadsOnce();
   } catch (err) {
     console.error(err);
@@ -947,12 +950,13 @@ async function pauseDownload(taskId) {
 
 async function resumeDownload(taskId) {
   try {
-    await fetch("/api/downloads/resume", {
+    const res = await fetch("/api/downloads/resume", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ task_id: taskId })
     });
-    showToast("Download resumed.", "info");
+    const data = await res.json();
+    showToast(data.success ? "Download resumed." : "This app is already being downloaded.", "info");
     pollDownloadsOnce();
   } catch (err) {
     console.error(err);
@@ -1032,7 +1036,7 @@ function renderDownloadsDrawer() {
 
   const activeTask = state.downloads.find(t => 
     t.status === "downloading" || t.status === "decompressing" || t.status === "installing" || t.status === "paused"
-  );
+  ) || state.downloads.find(t => t.status === "waiting");
 
   if (!activeTask) {
     drawer.classList.remove("visible");
@@ -1062,13 +1066,15 @@ function renderDownloadsDrawer() {
       statusEl.textContent = `INSTALLING • ${activeTask.status_detail || 'Setting up Lepton container...'}`;
     } else if (activeTask.status === "paused") {
       statusEl.textContent = `PAUSED • ${activeTask.downloaded_formatted} / ${activeTask.total_formatted}`;
+    } else if (activeTask.status === "waiting" || activeTask.retries) {
+      statusEl.textContent = `INTERRUPTED • ${activeTask.status_detail}`;
     } else {
       statusEl.textContent = `DOWNLOADING • ${activeTask.speed_formatted} • ${activeTask.downloaded_formatted} / ${activeTask.total_formatted} • ETA: ${activeTask.eta_seconds}s`;
     }
   }
 
   if (pauseBtn) {
-    if (activeTask.status === "downloading") {
+    if (activeTask.status === "downloading" || activeTask.status === "waiting") {
       pauseBtn.style.display = "inline-flex";
       pauseBtn.textContent = "Pause";
       pauseBtn.onclick = () => pauseDownload(activeTask.id);
@@ -1092,7 +1098,10 @@ function formatDuration(seconds) {
 function downloadState(t) {
   const percent = t.status === "completed" ? 100 : Math.max(0, Math.min(100, Number(t.progress_percent) || 0));
   switch (t.status) {
+    case "waiting":  // the server or the network is away; the downloader tries again by itself
+      return { label: "Interrupted", fill: "", percent, detail: `${t.downloaded_formatted} of ${t.total_formatted} · ${t.status_detail}` };
     case "downloading":
+      if (t.retries) return { label: "Downloading", fill: "", percent, detail: t.status_detail };
       return { label: "Downloading", fill: "", percent,
         detail: `${t.downloaded_formatted} of ${t.total_formatted} · ${t.speed_formatted}${t.eta_seconds ? ` · ${formatDuration(t.eta_seconds)} left` : ""}` };
     case "decompressing":
@@ -1118,6 +1127,12 @@ function downloadActions(t) {
     return `<button class="btn-secondary compact" onclick="pauseDownload(${id})">Pause</button>
             <button class="btn-secondary compact" onclick="cancelDownload(${id})">Cancel</button>`;
   }
+  if (t.status === "waiting") {
+    return `<button class="btn-primary compact" onclick="resumeDownload(${id})">Try Now</button>
+            <button class="btn-secondary compact" onclick="pauseDownload(${id})">Pause</button>
+            <button class="btn-secondary compact" onclick="cancelDownload(${id})">Cancel</button>`;
+  }
+  if (t.status === "installing") return "";  // an install that has begun is always finished
   if (t.status === "paused") {
     return `<button class="btn-primary compact" onclick="resumeDownload(${id})">Resume</button>
             <button class="btn-secondary compact" onclick="cancelDownload(${id})">Cancel</button>`;

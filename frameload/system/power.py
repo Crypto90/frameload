@@ -123,7 +123,10 @@ def busy_reason(downloader: Any = None) -> str:
     if downloader is not None:
         try:
             for task in downloader.get_all_tasks():
-                if task.get("status") in ("downloading", "decompressing", "installing", "queued"):
+                # A lost connection is often back within minutes. After about five (ten attempts) the headset
+                # may sleep; the download goes on when it wakes up.
+                if (task.get("status") in ("downloading", "waiting", "decompressing", "installing", "queued")
+                        and task.get("retries", 0) < 10):
                     name = (task.get("game") or {}).get("name") or "a game"
                     return f"Installing {name}" if task.get("status") == "installing" else f"Downloading {name}"
         except Exception:

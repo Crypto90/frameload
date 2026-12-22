@@ -1015,7 +1015,7 @@ input[type="checkbox"]:not(.toggle-switch input) { accent-color: var(--accent); 
 .download-state.downloading, .download-state.decompressing, .download-state.installing { background: var(--f-accent-soft); color: var(--accent); }
 .download-state.completed { background: var(--f-ok-soft); color: var(--f-ok-ink); }
 .download-state.error { background: var(--f-bad-soft); color: var(--f-bad-ink); }
-.download-state.paused { background: var(--f-warn-soft); color: var(--f-warn-ink); }
+.download-state.paused, .download-state.waiting { background: var(--f-warn-soft); color: var(--f-warn-ink); }
 .download-detail { font-family: var(--font-mono); font-size: 13px; color: var(--text-muted); margin: 4px 0 10px; }
 
 /* Install File */
