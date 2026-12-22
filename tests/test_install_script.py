@@ -506,6 +506,15 @@ class TestGitInstall(ScriptCase):
         self.git("push", "-q", f"{self.tmp}/origin.git", "main", cwd=os.path.join(self.tmp, "up"))
         return self.git("rev-parse", "--short", "HEAD", cwd=os.path.join(self.tmp, "up"))
 
+    def test_a_link_in_the_repository_arrives_too(self):
+        os.symlink("NOTES.md", os.path.join(self.tmp, "up", "notes_link.md"))
+        self.write("up/NOTES.md", "x")
+        self.publish("1.0.1")
+        shutil.rmtree(self.app)
+        self.assertEqual(self.one_liner()[0], 0)
+        self.assertTrue(os.path.islink(os.path.join(self.app, "notes_link.md")))
+        self.assertEqual(self.git("status", "--porcelain", cwd=self.app), "")
+
     def test_updates_with_git_and_restarts_even_when_the_version_stays_the_same(self):
         self.write(os.path.join(self.app, "mine.txt"), "mine")  # a file git does not know is not in the way
         second = self.publish("1.0.1")

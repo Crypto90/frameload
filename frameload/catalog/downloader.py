@@ -15,7 +15,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from ..config import CACHE_DIR, Config, DATA_DIR, has_own_mirror, mirror_enabled
 from ..installer import placing
@@ -127,6 +127,10 @@ def _why_it_failed(error: Exception, url: str, link: bool = False) -> RuntimeErr
     return RuntimeError(f"Download failed: {cause}")
 
 
+class OtherInstall(RuntimeError):
+    """Another download is being installed right now."""
+
+
 class Downloader:
     _instance: Downloader | None = None
 
@@ -187,6 +191,7 @@ class Downloader:
                     if device_id:
                         task.device_id, task.device_chosen = drive, True
                     self._go_on(task, updates)
+                task.updates = updates  # asked for now: an app uninstalled meanwhile is wanted again
                 return task
             other = task if task and task.status in ACTIVE_STATES else self._other_download(game)
             if other:
@@ -418,6 +423,9 @@ class Downloader:
 
     def _install(self, task: DownloadTask) -> None:
         """Hands a complete download to the installer, now or as soon as its game allows it."""
+        if not self.config["download"].get("auto_install_on_download", True):
+            self._advance(task, "ready_to_install", "Downloaded")
+            return
         package = _package_in(task)
         updates = _installed(package)
         with self._lock:
@@ -435,7 +443,7 @@ class Downloader:
 
         package = task.waits_for
         try:
-            with self._one_install:
+            with self._turn_to_install():
                 if placing.is_running(package):
                     title = (InstalledManager.get_game(package) or {}).get("title") or task.game.name
                     raise placing.GameRunning(title, package)
@@ -443,12 +451,13 @@ class Downloader:
                     if self._was_uninstalled(task) or not self._advance(task, "installing", "Installing..."):
                         return
                     self._on_complete_hook(task)  # sets the final status and detail
-        except GameBusy as e:
+        except (GameBusy, OtherInstall) as e:
             with self._lock:
                 if self._stopped(task):
                     return
                 task.status = "waiting_for_game"
                 task.status_detail = (f"Installs when you close {e.title}" if isinstance(e, placing.GameRunning) else
+                                      "Installs as soon as the other install is done" if isinstance(e, OtherInstall) else
                                       "Installs as soon as this game's move, backup or other change is done")
                 if self._installer is None:
                     self._installer = threading.Thread(target=self._install_waiting, daemon=True)
@@ -458,6 +467,15 @@ class Downloader:
         if task.status == "completed" and self.config["download"].get("delete_cache_after_install", True):
             for root in (CACHE_DIR, os.path.join(DATA_DIR, RELEASES_DIR)):
                 shutil.rmtree(task_folder(root, task.folder), ignore_errors=True)
+
+    @contextlib.contextmanager
+    def _turn_to_install(self) -> Iterator[None]:
+        if not self._one_install.acquire(blocking=False):
+            raise OtherInstall()
+        try:
+            yield
+        finally:
+            self._one_install.release()
 
     def _was_uninstalled(self, task: DownloadTask) -> bool:
         """Ends an update whose app is not there any more: it would bring the app back, without its saves. Asked

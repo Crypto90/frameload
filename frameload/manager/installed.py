@@ -96,7 +96,12 @@ def away(dep: Dict[str, Any]) -> str:
     internal storage and its card is not connected: that folder, else "". Nothing is to be started from such a copy
     or saved into it: with the card back, the game there is the one that counts again."""
     old = dep.get("moved_from")
-    return old if old and not dep["is_external"] and _on_a_card(old) and not os.path.isdir(os.path.dirname(old)) else ""
+    if not old or dep["is_external"] or not _on_a_card(old) or os.path.isdir(os.path.dirname(old)):
+        return ""
+    # A drive that is connected but has no games folder any more: it was emptied, or its games were moved by hand.
+    from .storage import StorageManager
+    drive = os.path.realpath(os.path.dirname(os.path.dirname(old)))
+    return "" if any(os.path.realpath(d["path"]) == drive for d in StorageManager.get_devices()) else old
 
 
 def require_drive(dep: Dict[str, Any]) -> None:
@@ -127,6 +132,22 @@ PARTS = ("launch.sh", ".last_played", "lepton-app/game.apk", "lepton-data", "lep
          "bin", "data")
 
 
+def _has_more(here: str, there: str) -> bool:
+    """Whether here has a file that there lacks, or a newer one. Deleting only ever takes files away: then somebody
+    went on using here (a mod was added, a setting saved), and it must not be taken for what a move left."""
+    for root, _, files in os.walk(here):
+        for name in files:
+            path = os.path.join(root, name)
+            try:
+                if int(os.lstat(path).st_mtime) > int(os.lstat(os.path.join(there, os.path.relpath(path, here))).st_mtime):
+                    return True
+            except FileNotFoundError:
+                return True
+            except OSError:
+                continue
+    return False
+
+
 def is_a_rest(old: Dict[str, Any], new: Dict[str, Any]) -> bool:
     """Whether old's folder is only what is left of a game that was moved to new's. Up to v1.6.0 a move deleted the old
     folder under its own name: one that was cut off then left half a game there, its record included."""
@@ -136,6 +157,8 @@ def is_a_rest(old: Dict[str, Any], new: Dict[str, Any]) -> bool:
     played, then = (play_stats(folder)["last_played"] for folder in (here, there))
     if played and played != then:
         return False  # it was played after it was copied, so nobody was deleting it
+    if _has_more(here, there):
+        return False
     if any(os.path.exists(os.path.join(there, p)) and not os.path.exists(os.path.join(here, p)) for p in PARTS):
         return True
     # A game deletes files of its own, too: its saves tell only when it was not played since.

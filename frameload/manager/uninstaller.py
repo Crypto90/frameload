@@ -26,6 +26,8 @@ class Uninstaller:
             raise ValueError("Nothing was uninstalled: that is not the package name of a game. `frameload list` "
                              "shows the names, in [brackets].")
         with fsutil.game_change(package_name, "uninstalled"):
+            from .storage import StorageManager
+            shown = os.path.realpath(StorageManager.resolve_anchor(device_id)) if device_id else ""
             game = InstalledManager.get_game(package_name)
             home = os.path.realpath(game["anchor"]) if game else ""
             places = {os.path.join(place["path"], package_name): place for place in InstalledManager.get_all_anchor_dirs()}
@@ -33,12 +35,16 @@ class Uninstaller:
             for folder, place in places.items():
                 is_game = os.path.realpath(folder) == home
                 # Without a record that can be read: what is left of a game, on whichever drive it is.
-                if not (place["device_id"] == device_id if device_id else is_game or not game):
+                if not (os.path.realpath(place["path"]) == shown if shown else is_game or not game):
                     continue
                 dep = game if is_game else read_record(os.path.join(folder, "deployment.json"), place)
                 stays = away(game) if is_game else home  # the game itself, when this is only a copy of it
                 res = Uninstaller._uninstall(package_name, folder, dep, keep_saves, game if stays else None)
                 if res["success"]:
+                    copy = InstalledManager.get_game(package_name)
+                    if copy and copy.get("moved_from") and not stays:  # it is the game now, whatever drive is out
+                        with contextlib.suppress(OSError):
+                            StorageManager._repair(copy)
                     res["warning"] = " ".join(filter(None, [res["warning"], Uninstaller._what_is_left(
                         res["title"], package_name, folder, stays, list(places))]))
                 return res

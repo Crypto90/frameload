@@ -110,8 +110,8 @@ install_files() {
     trap - EXIT
     trap '' INT TERM HUP  # no stopping half-way
     for name in frameload $(ls -A "$WORK/new" | grep -vx '\.git') .git; do
-        [[ -e "$WORK/new/$name" ]] || continue
-        if { [[ -e "$target/$name" ]] && ! mv "$target/$name" "$WORK/old/"; } || ! mv "$WORK/new/$name" "$target/"; then
+        [[ -e "$WORK/new/$name" || -L "$WORK/new/$name" ]] || continue  # -L: a link whose target went first
+        if { [[ -e "$target/$name" || -L "$target/$name" ]] && ! mv "$target/$name" "$WORK/old/"; } || ! mv "$WORK/new/$name" "$target/"; then
             for name in $(ls "$WORK/old"); do
                 [[ ! -e "$target/$name" ]] || mv "$target/$name" "$WORK/new/" || true
             done

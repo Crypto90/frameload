@@ -630,6 +630,32 @@ class TestWaitingInstall(LibraryCase):
         files.gate.set()
         self.assert_it_stays_away(task)
 
+    def test_install_pressed_again_after_the_uninstall_installs_it(self):
+        self.end(self.game)
+        app, files = self.app(source="")
+        files.gate.clear()
+        task = self.downloader.add_to_queue(app)
+        files.half_sent.wait(10)
+        self.uninstall()
+        self.assertIs(self.downloader.add_to_queue(app), task)
+        files.gate.set()
+        self.until(lambda: task.status == "completed")
+        self.assertEqual(self.dep()["version_code"], "2")
+
+    def test_a_download_that_waits_for_another_install_says_so(self):
+        self.end(self.game)
+        with self.downloader._one_install:
+            task = self.downloader.add_to_queue(self.app()[0])
+            self.until(lambda: task.status == "waiting_for_game")
+            self.assertEqual(task.status_detail, "Installs as soon as the other install is done")
+        self.until(lambda: task.status == "completed")
+
+    def test_without_automatic_installs_it_is_only_downloaded(self):
+        with patch.dict(self.downloader.config["download"], {"auto_install_on_download": False}):
+            task = self.downloader.add_to_queue(self.app()[0])
+            self.until(lambda: task.status not in ("queued", "downloading"))
+        self.assertEqual((task.status, self.dep()["version_code"]), ("ready_to_install", "1"))
+
     def test_a_retry_after_the_uninstall_installs_it(self):
         self.end(self.game)
         app, files = self.app(source="")

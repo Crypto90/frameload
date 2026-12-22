@@ -123,7 +123,7 @@ The fonts of the looks are bundled with FrameLoad (SIL Open Font License, see `f
 - **FAT, exFAT and NTFS:** cards in these formats are shown but cannot hold games. Lepton needs a Linux filesystem such as ext4.
 - **Choosing a drive:** with more than one drive that can hold games, installing from Browse asks where to put the game, like Steam does. It can remember your choice as the default. An app you already have stays on its drive when it is updated; to change the drive, move it.
 - **Moving games:** **Move Drive** on a game's page asks which drive to move it to and shows each drive's free space against the game's size. The copy is checked before the original is removed, and until the move is done nothing else can be done to the game. Games that FramePort keeps in its own folder on a card are moved with FramePort.
-- **The Storage tab** shows each drive's space split into games, saves, shaders and other, and lists every game's size. You can select several games to move or uninstall them, clean the download cache, or reset the shader caches of the installed games on every drive.
+- **The Storage tab** shows each drive's space split into games, saves, shaders and other, and lists every game's size. A second folder of a game, such as a copy you made on another drive, is marked **(copy)**; uninstalling it there leaves the game itself alone. You can select several games to move or uninstall them, clean the download cache, or reset the shader caches of the installed games on every drive.
 
 ### 🧊 Freeze Guard, Keep Awake and Performance
 - **Freeze Guard:** a game that uses up the headset's memory, or whose picture freezes, can leave the whole headset unresponsive, even the Steam button. FrameLoad prevents that with three switches, all on by default:
@@ -521,7 +521,7 @@ frameload launch <package>
 frameload stop [<package>]                       # all running games without a package
 frameload uninstall <package> [--keep-saves]     # --keep-saves: write a save backup first (stops with exit code 1 if it fails)
 frameload storage                                # drives and their ids, as JSON
-frameload move <package> <internal|drive-id|folder>
+frameload move <package> <internal|drive-id|folder>   # internal also goes on with a copy there when the card with the game is gone
 frameload sync-shortcuts                         # rewrite every game's Steam shortcut, add FrameLoad's if missing (while Steam is stopped)
 
 # Porting (FramePort)

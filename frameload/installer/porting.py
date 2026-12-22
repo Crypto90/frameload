@@ -434,13 +434,13 @@ def pending_games() -> List[Dict[str, Any]]:
 
     With automatic porting on that is every such game, wherever it came from; with it off, only
     games a player asked to port (games queued while it was still on wait until it is on again)."""
-    from ..manager.installed import InstalledManager
+    from ..manager.installed import InstalledManager, away
 
     automatic = is_auto()
     found = []
     for game in InstalledManager.list_installed():
         dep = InstalledManager.get_game(game["package"]) or {}
-        if needs_port(dep) and not dep.get("port_failed") and (automatic or dep.get("port_requested")):
+        if needs_port(dep) and not away(dep) and not dep.get("port_failed") and (automatic or dep.get("port_requested")):
             found.append({"package": game["package"], "title": dep.get("title", game["package"])})
     return found
 
@@ -471,14 +471,14 @@ def headset_of(dep: Dict[str, Any]) -> str:
 
 def quest2_games(frameport_version: str) -> List[Dict[str, Any]]:
     """Games FrameLoad ported that still report a Quest 2 and have not been ported again with this FramePort."""
-    from ..manager.installed import InstalledManager
+    from ..manager.installed import InstalledManager, away
 
     if not frameport_version or _version_tuple(frameport_version) < QUEST3_SINCE:
         return []
     found = []
     for game in InstalledManager.list_installed():
         dep = InstalledManager.get_game(game["package"]) or {}
-        if dep.get("kind") != "quest" or dep.get("installed_by") != "frameload" or not dep.get("framebridge"):
+        if away(dep) or dep.get("kind") != "quest" or dep.get("installed_by") != "frameload" or not dep.get("framebridge"):
             continue
         if dep.get("identity_ported_with") == frameport_version or headset_of(dep) != "quest2":
             continue
@@ -514,7 +514,7 @@ def stuck_games(frameport_version: str) -> List[Dict[str, Any]]:
     """Games FrameLoad ported whose last session never showed a picture and whose build lacks FrameLoad's FrameBridge
     patch (framebridge_patch.py): ported again with it once per patched build (SWORDS of GARGANTUA)."""
     from ..manager import sessions
-    from ..manager.installed import InstalledManager
+    from ..manager.installed import InstalledManager, away
     from . import framebridge_patch
 
     build = framebridge_patch.find_build(frameport_version) if frameport_version else None
@@ -523,7 +523,7 @@ def stuck_games(frameport_version: str) -> List[Dict[str, Any]]:
     found = []
     for game in InstalledManager.list_installed():
         dep = InstalledManager.get_game(game["package"]) or {}
-        if dep.get("kind") != "quest" or dep.get("installed_by") != "frameload" or not dep.get("framebridge") \
+        if away(dep) or dep.get("kind") != "quest" or dep.get("installed_by") != "frameload" or not dep.get("framebridge") \
                 or dep.get("patch_ported_with") == build["tag"]:
             continue
         record = sessions.last_record(game["package"]) or {}

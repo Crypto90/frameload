@@ -875,6 +875,54 @@ class TestTwoFolders(SavesCase):
         StorageManager.repair_returned_games()
         self.assert_is_the_game(os.path.join(self.internal, PKG), "level 9")
 
+    def test_a_game_that_was_used_after_it_was_copied_is_not_a_rest(self):
+        for library, other, _ in self.libraries():
+            for change in ("obb", "save"):
+                with self.subTest(library=library, change=change):
+                    self.clear()
+                    folder, copy = self.pair(library, other, played=0)
+                    for place in (folder, copy):
+                        write(os.path.join(place, "lepton-app", "obb", "main.1.obb"), "old")
+                    write(os.path.join(folder, "lepton-data", "external", "mods", "song.zip"), "new")
+                    os.remove(self.save_of(library) if change == "save" else os.path.join(folder, "lepton-app/obb/main.1.obb"))
+                    StorageManager.repair_returned_games()
+                    self.assertEqual(InstalledManager.get_game(PKG)["anchor"], folder)
+                    self.assertEqual(self.names(library), [PKG])
+
+    def test_games_moved_by_hand_while_their_card_is_connected(self):
+        folder = self.game(self.card(), device_id="ext_SD")
+        self.shortcut(folder)
+        os.rmdir(self.internal)
+        shutil.move(self.card(), self.internal)
+        self.assertEqual(StorageManager.repair_returned_games(), [])
+        self.assert_is_the_game(os.path.join(self.internal, PKG), "level 9")
+
+    def test_the_copy_can_be_used_after_the_game_on_a_renamed_card_was_uninstalled(self):
+        _, copy = self.pair(self.card(), self.internal)
+        os.rename(os.path.join(self.media, "SD"), os.path.join(self.media, "SD1"))
+        StorageManager.repair_returned_games()
+        res = Uninstaller.uninstall(PKG)
+        self.assertIn(f"Another copy of Game is in {copy}", res["warning"])
+        self.assertTrue(SaveBackupManager.backup_saves(PKG)["complete"])
+        self.assertIn(f"app_dir={copy}\n", read(os.path.join(copy, "launch.sh")))
+
+    def test_a_library_that_is_a_link_to_the_card(self):
+        os.rmdir(self.internal)
+        os.symlink(self.card(), self.internal)
+        self.game(self.card(), device_id="ext_SD")
+        res = StorageManager.batch_move([PKG], "internal", "ext_SD")
+        self.assertEqual(res["errors"], [])
+        self.assertEqual(StorageManager.batch_uninstall([PKG], device_id="ext_SD")["uninstalled_count"], 1)
+        self.assertEqual(self.names(self.card()), [])
+
+    def test_a_copy_whose_card_is_out_is_not_ported(self):
+        from frameload.installer import porting
+        self.pair(self.card(), self.internal, compat={"level": "needs_port"})
+        with patch.object(porting, "is_auto", return_value=True):
+            self.assertEqual([g["package"] for g in porting.pending_games()], [PKG])
+            os.rename(os.path.join(self.media, "SD"), os.path.join(self.tmp, "SD"))
+            self.assertEqual(porting.pending_games(), [])
+
     def test_of_two_installs_the_one_played_last(self):
         first = self.game(self.internal, save="level 1")
         second = self.game(self.card(), save="level 20", device_id="ext_SD", appid=78)

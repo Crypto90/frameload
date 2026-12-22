@@ -907,7 +907,8 @@ class StorageManager:
         for pkg in packages:
             try:
                 game = InstalledManager.get_game(pkg) if device_id else None
-                if game and game["device_id"] != device_id:
+                shown = os.path.join(StorageManager.resolve_anchor(device_id), pkg) if game else ""
+                if game and os.path.realpath(shown) != os.path.realpath(game["anchor"]):
                     raise RuntimeError(f"This is only a copy of {game.get('title', pkg)}. The game itself is on "
                                        f"{game['device_name']}.")
                 res = StorageManager.move_game(pkg, target_device_id)
