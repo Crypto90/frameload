@@ -76,7 +76,9 @@ function migrate(PDO $pdo): void
             curated_version TEXT NOT NULL DEFAULT '',
             curated_frameload TEXT NOT NULL DEFAULT '',
             curated_at INTEGER,
-            updated_at INTEGER NOT NULL
+            updated_at INTEGER NOT NULL,
+            state TEXT NOT NULL DEFAULT 'listed',
+            icon_blocked INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS reports (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -107,10 +109,42 @@ function migrate(PDO $pdo): void
         CREATE INDEX IF NOT EXISTS reports_ip ON reports (ip_hash, created_at);
     SQL);
     // Columns added after the first release of the site.
-    $columns = array_column($pdo->query('PRAGMA table_info(reports)')->fetchAll(), 'name');
-    if (!in_array('gpu_driver', $columns, true)) {
-        $pdo->exec("ALTER TABLE reports ADD COLUMN gpu_driver TEXT NOT NULL DEFAULT ''");
+    add_column($pdo, 'reports', 'gpu_driver', "TEXT NOT NULL DEFAULT ''");
+    // The defaults keep every game a database already lists on the list, with its icon.
+    add_column($pdo, 'games', 'state', "TEXT NOT NULL DEFAULT 'listed'");
+    add_column($pdo, 'games', 'icon_blocked', 'INTEGER NOT NULL DEFAULT 0');
+}
+
+function add_column(PDO $pdo, string $table, string $column, string $definition): void
+{
+    $exists = fn() => in_array($column, array_column($pdo->query("PRAGMA table_info($table)")->fetchAll(), 'name'), true);
+    if ($exists()) {
+        return;
     }
+    try {
+        $pdo->exec("ALTER TABLE $table ADD COLUMN $column $definition");
+    } catch (PDOException $e) {
+        if (!$exists()) { // else a request at the same moment added it
+            throw $e;
+        }
+    }
+}
+
+// games.state, where a game stands: 'new' (reported by fewer than LISTING_MIN_HEADSETS headsets), 'listed' (by enough
+// of them, or by the team), and by the owner's word (app/admin.php) 'approved', 'hidden' (reports are still kept) or
+// 'blocked' (no reports are taken). Only listed and approved games are shown and served.
+const IS_LISTED = "state IN ('listed', 'approved')";
+
+function game_state(PDO $pdo, string $package): ?string
+{
+    $stmt = $pdo->prepare('SELECT state FROM games WHERE package = ?');
+    $stmt->execute([$package]);
+    return $stmt->fetchColumn() ?: null;
+}
+
+function is_listed(PDO $pdo, string $package): bool
+{
+    return in_array(game_state($pdo, $package), ['listed', 'approved'], true);
 }
 
 // FrameLoad's "Graphics driver workaround" choices (manager/tuning.py TU_DEBUG_FLAGS).
@@ -137,7 +171,21 @@ function client_ip(): string
 
 function valid_package(string $package): bool
 {
-    return (bool)preg_match('/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/', $package) && strlen($package) <= 200;
+    return (bool)preg_match('/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/D', $package) && strlen($package) <= 200;
+}
+
+/**
+ * A title fit for the public list: no control, bidi or invisible characters (joiners stay, emoji and some scripts
+ * need them), single spaces, at most 120 characters; $fallback when nothing visible is left.
+ */
+function clean_title(string $title, string $fallback): string
+{
+    $title = preg_replace([
+        '/[\x{AD}\x{61C}\x{180E}\x{200B}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2060}-\x{206F}\x{FEFF}\x{FFF9}-\x{FFFB}]+/u',
+        '/[\p{Cc}\p{Z}]+/u',
+    ], ['', ' '], $title) ?? '';
+    $title = trim(mb_substr(trim($title), 0, 120));
+    return preg_match('/[\p{L}\p{N}\p{P}\p{S}]/u', $title) ? $title : $fallback;
 }
 
 function json_out(array $data, int $status = 200): never
@@ -170,7 +218,7 @@ function relative_time(?int $time): string
 
 // Data minimisation (Art. 5 (1) c and e GDPR), as the privacy page states: the address hash is needed only for the
 // hourly rate limit and is blanked after a day; reports stop counting after REPORT_WINDOW (120 days) and are deleted
-// after REPORT_KEEP_DAYS. Runs at most once an hour, from the report and icon endpoints.
+// after REPORT_KEEP_DAYS. Runs at most once an hour, from the API's endpoints.
 const IP_HASH_KEEP = 86400;
 const REPORT_KEEP_DAYS = 180;
 
@@ -182,6 +230,8 @@ function purge_old_data(PDO $pdo): void
     }
     $pdo->prepare("UPDATE reports SET ip_hash = '' WHERE ip_hash != '' AND created_at < ?")->execute([time() - IP_HASH_KEEP]);
     $pdo->prepare('DELETE FROM reports WHERE created_at < ?')->execute([time() - REPORT_KEEP_DAYS * 86400]);
+    // A game that never made it onto the list goes with its last report.
+    $pdo->exec("DELETE FROM games WHERE state = 'new' AND package NOT IN (SELECT package FROM reports)");
     $pdo->exec('CREATE TABLE IF NOT EXISTS icon_uploads (ip_hash TEXT NOT NULL, created_at INTEGER NOT NULL)');
     $pdo->prepare('DELETE FROM icon_uploads WHERE created_at < ?')->execute([time() - IP_HASH_KEEP]);
     $pdo->prepare("INSERT INTO meta (key, value) VALUES ('last_purge', ?)

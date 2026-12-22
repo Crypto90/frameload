@@ -222,10 +222,6 @@ code, pre { font-family: var(--mono); font-size: 0.9em; }
 .bar { height: 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.06); overflow: hidden; }
 .bar i { display: block; height: 100%; border-radius: inherit; }
 .num { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
-.sessions { display: grid; }
-.srow { display: grid; grid-template-columns: 140px 1.4fr 1fr 1fr 90px 100px; gap: 12px; align-items: center; padding: 10px 0; font-size: 0.9rem; }
-.srow + .srow { border-top: 1px solid var(--line); }
-.srow-head { color: var(--dim); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.08em; }
 .doc h2 { margin-top: 1.8em; font-size: 1.3rem; }
 .doc h2 code { font-size: 0.85em; color: var(--accent); }
 .doc pre { padding: 16px; border-radius: 12px; overflow-x: auto; background: rgba(0, 0, 0, 0.45); border: 1px solid var(--line-strong); color: #bdf8ff; }
@@ -247,8 +243,6 @@ code, pre { font-family: var(--mono); font-size: 0.9em; }
   .row > :nth-child(2) { grid-area: status; }
   .row > :nth-child(3) { grid-area: notes; }
   .row > :nth-child(4) { grid-area: reports; }
-  .srow { grid-template-columns: 1fr 1fr; }
-  .srow-head { display: none; }
 }
 @media (max-width: 640px) {
   .nav a:not([aria-current]) { display: none; }

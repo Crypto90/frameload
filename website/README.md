@@ -9,13 +9,15 @@ Plain PHP 8.1+ with SQLite (PDO). No framework, no build step, no database serve
 website/
 ├── public/            ← the web server's document root
 │   ├── index.php      landing page + compatibility list
-│   ├── game.php       one game: status, best settings, reports, recent sessions
+│   ├── game.php       one game: status, best settings, votes of the headsets
 │   ├── api.php        API documentation
 │   ├── api/v1/report.php   POST one session report
 │   ├── api/v1/compat.php   GET statuses (all, or ?packages=a,b)
+│   ├── api/v1/icon.php     POST one icon; icon.php shows the approved ones
 │   └── assets/        CSS, JS, images
-├── app/               code outside the document root (bootstrap, rating rules, seed list, layout)
-├── data/              the SQLite database (created on the first request)
+├── app/               code outside the document root (bootstrap, rating rules, seed list, layout, icons)
+│   └── admin.php      the owner's command-line tool
+├── data/              the SQLite database (created on the first request), icons/ and icons/waiting/
 └── config.sample.php  copy to config.php
 ```
 
@@ -28,18 +30,46 @@ website/
    (`php -r 'echo bin2hex(random_bytes(32)), "\n";'`). Install ids and addresses are stored only as HMACs with it.
 3. Make `data/` writable by PHP. The database and the team's test results (`app/seed.php`) are created
    on the first request.
-4. Needs the `pdo_sqlite` extension. HTTPS is expected; FrameLoad talks to `https://frameload.crypto90.de`.
+4. Needs the `pdo_sqlite` and `mbstring` extensions, and `gd` to draw uploaded icons anew. HTTPS is expected;
+   FrameLoad talks to `https://frameload.crypto90.de`.
 5. Fill in `operator` in `config.php`: name, postal address, email (and, if you like, phone), the hosting
    provider and how many days the web server keeps its access logs. The legal notice (`/impressum.php`, § 5 DDG)
    and the privacy policy (`/datenschutz.php`, GDPR) read them from there, so they never reach the repository; until
    they are filled in, both pages show a warning. Set the web server's access-log retention to the days you name.
 
+To update a running site, upload the folder again and keep `config.php` and `data/`. The database gets new columns by
+itself on the first request; games it already lists stay on the list, with their icons.
+
+## What the owner decides
+
+`php app/admin.php` on the server shows what is new and waits for a decision; `php app/admin.php help` lists the
+commands. Run it as the user PHP runs as (for example `sudo -u www-data php app/admin.php`), so the database files keep
+their owner. It answers no web request.
+
+- **New games.** A game nobody listed yet is shown and served once 3 headsets have reported it, or once you
+  `approve` it. Reports are anonymous, so look at what got onto the list by itself now and then: `hide` takes a game
+  off the list and still collects its reports, `block` also refuses them, `show` brings it back. `rename` gives it
+  another title, `delete` removes it with its reports and icon (and its block, so do not delete what should stay
+  blocked). A new game that never got onto the list goes with its last report.
+- **Icons.** No uploaded picture is public before you approved it. Uploads wait in `data/icons/waiting/`: look at the
+  file, then `icon-approve` or `icon-remove`. A removed icon stays away, whatever is sent later, until `icon-allow`.
+  FrameLoad sends an icon as long as `compat.php` has `icon: null` for the game; while one waits, or after
+  `icon-remove`, `icon` is the address of a neutral picture (`assets/img/no-icon.svg`), so every released version stops
+  sending. (Up to 1.6.0 FrameLoad also sends the icon of a game that is not on the list with each report. The site
+  ignores it; stopping that would mean naming the game in the public list.) `icon-remove` also ends the sending for a
+  game whose icon the site always refuses, an engine's default one.
+- **The team's results.** Reports never change the settings in `app/seed.php`. Where headsets did better with others,
+  the tool shows it: test the game again and change `seed.php`, or leave it. For a game of the team's list `delete`
+  removes only the reports, which brings the team's status back.
+
 ## Legal pages and data kept
 
 The site sets no cookies, has no tracking and loads nothing from third parties. Reports keep the headset's random
-id and the sender's address only as HMACs; `purge_old_data()` (bootstrap.php, at most hourly from the report and icon
+id and the sender's address only as HMACs; `purge_old_data()` (bootstrap.php, at most hourly from the API's
 endpoints) blanks the address hash after 24 hours and deletes reports after `REPORT_KEEP_DAYS` (180; they stop
-counting after 120). Change the privacy policy (`public/datenschutz.php`) whenever what the site processes changes.
+counting after 120). Only results per game and version are published, never a single session: no page or answer names
+its length, ending or time, the frame rate needs 3 headsets, and `updated` is only a day. Change the privacy policy
+(`public/datenschutz.php`) whenever what the site processes or publishes changes.
 
 On nginx, deny `app/`, `data/` and dotfiles yourself and add the headers from `public/.htaccess`.
 
@@ -50,8 +80,23 @@ Run it locally: `php -S 127.0.0.1:8099 -t website/public`.
 A session is rated in `app/status.php` (FrameLoad shows the same rating, `compat_reports.rating`):
 **working** when it showed its picture, ran at least 2 minutes and ended normally without FrameLoad changing
 a setting; **not working** when it could not start or never showed a picture; **partial** otherwise.
-A game's status counts each headset's latest session of the last 120 days (60 % decides). Until three
-headsets have reported, the team's own test in `app/seed.php` stands.
+A game's status counts each headset's latest session of the last 120 days (60 % decides); once 3 headsets
+played the newest version, that version's sessions alone decide.
 
-To update the team's results, edit `CURATED` in `app/seed.php` and run once:
-`php -r 'require "app/bootstrap.php"; require "app/seed.php"; seed_curated(db());'`
+**A game the team tested keeps the team's status until at least 5 headsets have reported, on at least two different
+days (UTC, when the site received them).** The same goes for the newest version's own verdict, and `compat.php` names
+the status of a tested game's versions only from then on, because FrameLoad shows a version's own status from 3
+headsets. So a few reports of one evening change nothing, and an update that breaks a game still shows soon.
+The numbers are `TEAM_MIN_HEADSETS` and `on_two_days()` in `app/status.php`.
+
+**Settings**: the team's foveation and graphics driver settings always win. A game without them gets settings learnt
+from reports once at least 5 headsets (`SETTINGS_MIN_HEADSETS`) played well with them, also on at least two different
+days.
+
+To update the team's results, edit `CURATED` in `app/seed.php` and upload it: the site applies the list again whenever
+it changes.
+
+## Tests
+
+`python3 -m unittest tests.test_website` in the repository runs the site on a local PHP server with a database of its
+own, together with FrameLoad's client. It is skipped where PHP is missing.

@@ -70,7 +70,8 @@ function seed_curated(PDO $pdo): void
             curated_status = excluded.curated_status, curated_note = excluded.curated_note,
             curated_settings = excluded.curated_settings, curated_version = excluded.curated_version,
             curated_frameload = excluded.curated_frameload, curated_at = excluded.curated_at,
-            updated_at = excluded.updated_at
+            updated_at = excluded.updated_at,
+            state = CASE WHEN games.state = 'new' THEN 'listed' ELSE games.state END
     SQL);
     foreach (CURATED as [$package, $title, $engine, $status, $version, $note, $settings]) {
         $stmt->execute([$package, $title, $engine, $status, $note, json_encode($settings ?: new stdClass()),

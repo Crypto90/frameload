@@ -1,8 +1,8 @@
 <?php
 // POST /api/v1/report.php: one finished game session from a headset whose player turned on
 // "Share compatibility reports" in FrameLoad. Nothing personal is sent; the random install id and
-// the sender's address are stored only as HMACs, the address only for rate limiting. An optional
-// `icon` (base64 image) becomes the game's icon when it has none.
+// the sender's address are stored only as HMACs, the address only for rate limiting. A game nobody listed yet
+// joins the list with its third headset. An optional `icon` (base64 image) waits for the owner's approval.
 declare(strict_types=1);
 require __DIR__ . '/../../../app/bootstrap.php';
 
@@ -49,6 +49,9 @@ if ($sessionEnd < time() - 30 * 86400 || $sessionEnd > time() + 3600) {
 
 $pdo = db();
 purge_old_data($pdo);
+if (game_state($pdo, $package) === 'blocked') {
+    json_out(['ok' => false, 'error' => 'the list takes no reports for this game'], 403);
+}
 $installHash = hmac('install:' . $installId);
 $ipHash = hmac('ip:' . client_ip());
 $hour = time() - 3600;
@@ -73,13 +76,13 @@ $refresh = isset($settings['refresh_rate']) && in_array((int)$settings['refresh_
     ? (int)$settings['refresh_rate'] : null;
 $foveation = in_array($settings['foveation'] ?? '', ['gaze', 'fixed', 'off'], true) ? $settings['foveation'] : '';
 $gpuDriver = isset(GPU_DRIVER_LABELS[$settings['gpu_driver'] ?? '']) ? $settings['gpu_driver'] : '';
-$title = mb_substr(trim(strip_tags((string)($in['title'] ?? ''))), 0, 120) ?: $package;
+$title = clean_title(is_string($in['title'] ?? null) ? strip_tags($in['title']) : '', $package);
 $engine = field($in, 'engine', '/^[A-Za-z0-9 ]{0,20}$/');
 $rating = rate_report($outcome, $duration, $drew, $autoFix);
 
 $pdo->beginTransaction();
 // A report adds a game nobody listed yet; it never renames a listed one.
-$pdo->prepare('INSERT OR IGNORE INTO games (package, title, engine, updated_at) VALUES (?, ?, ?, ?)')
+$pdo->prepare("INSERT OR IGNORE INTO games (package, title, engine, updated_at, state) VALUES (?, ?, ?, ?, 'new')")
     ->execute([$package, $title, $engine, time()]);
 $stmt = $pdo->prepare(<<<SQL
     INSERT OR IGNORE INTO reports (package, version_code, version_name, install_hash, ip_hash, session_end, outcome,
@@ -95,10 +98,13 @@ $stmt->execute([
     field($in, 'lepton', '/^[\w.() \-]{0,60}$/'), time(),
 ]);
 $pdo->prepare('UPDATE games SET updated_at = ? WHERE package = ?')->execute([time(), $package]);
+$pdo->prepare("UPDATE games SET state = 'listed' WHERE package = ? AND state = 'new' AND
+    (SELECT COUNT(DISTINCT install_hash) FROM reports WHERE package = games.package) >= " . LISTING_MIN_HEADSETS)
+    ->execute([$package]);
 $pdo->commit();
-// The game's launcher icon, which FrameLoad sends only while the list shows none.
+// The game's launcher icon, which FrameLoad sends only while the list has none.
 $iconError = isset($in['icon']) ? accept_icon_upload($pdo, $package, $in['icon'], $ipHash) : 'no icon';
 
 $game = games_with_status([$package])[$package] ?? null;
 json_out(['ok' => true, 'rating' => $rating, 'status' => $game['status'] ?? 'untested',
-          'duplicate' => $stmt->rowCount() === 0, 'icon' => $iconError === '' ? 'stored' : $iconError]);
+          'duplicate' => $stmt->rowCount() === 0, 'icon' => $iconError === '' ? 'waiting' : $iconError]);

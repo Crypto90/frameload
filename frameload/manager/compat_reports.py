@@ -7,8 +7,8 @@ Two separate switches under System:
   apply to it under the player's own, from its install on, so a game known to hang starts with its fix.
 * share: after each finished session the headset sends one anonymous report: the game, how long it ran,
   whether it showed its picture, how it ended and the settings it used, with a random id made once on this
-  headset, plus the game's launcher icon while the list has none. No name, account or log. Off until the
-  player turns it on.
+  headset, plus the game's launcher icon while the list has the game but no icon for it. No name, account or
+  log. Off until the player turns it on.
 """
 from __future__ import annotations
 
@@ -114,9 +114,11 @@ def game_icon(dep: Dict[str, Any]) -> Optional[str]:
         return None
 
 
-def _list_has_icon(package: str) -> bool:
+def _list_wants_icon(package: str) -> bool:
+    """Only a listed game gets an icon, and `icon` is null only while the site would take one: a game whose icon
+    waits for approval or was removed carries a neutral picture's address."""
     entry = (_state["list"] or {}).get(package)
-    return isinstance(entry, dict) and bool(entry.get("icon"))
+    return isinstance(entry, dict) and not entry.get("icon")
 
 
 def payload(record: Dict[str, Any], dep: Dict[str, Any]) -> Dict[str, Any]:
@@ -150,7 +152,7 @@ def payload(record: Dict[str, Any], dep: Dict[str, Any]) -> Dict[str, Any]:
     }
     with _lock:
         _load_cache()
-    if not _list_has_icon(body["package"]):
+    if _list_wants_icon(body["package"]):
         icon = game_icon(dep)
         if icon:
             body["icon"] = icon

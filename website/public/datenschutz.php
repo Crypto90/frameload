@@ -9,7 +9,7 @@ $email = $op['email'] !== '' ? '<a href="mailto:' . h($op['email']) . '">' . h($
 $hoster = $op['hoster'] !== '' ? h($op['hoster']) : '';
 $logDays = max(1, (int)$op['log_days']);
 $keepDays = REPORT_KEEP_DAYS;
-$updated = '29.10.2026';
+$updated = '22.12.2026';
 
 page_start('Datenschutz', 'Privacy policy of frameload.crypto90.de: what the site and the compatibility list process, and your rights.', 'legal');
 ?>
@@ -27,7 +27,7 @@ page_start('Datenschutz', 'Privacy policy of frameload.crypto90.de: what the sit
   <ul>
     <li>Diese Seite setzt <strong>keine Cookies</strong>, nutzt <strong>kein Tracking</strong> und keine Analysedienste und lädt nichts von Dritten nach: Schriften, Bilder und Skripte kommen von diesem Server.</li>
     <li>FrameLoad sendet Sitzungsberichte nur, wenn Sie das in der App einschalten (Einstellung „Share compatibility reports“, ab Werk aus). Sie enthalten keinen Namen, kein Konto, keine Steam-ID und keine Protokolle.</li>
-    <li>IP-Adressen und die Kennung Ihres Headsets speichern wir nur als kryptografischen Hash (HMAC); den Hash der IP-Adresse löschen wir nach 24 Stunden, Berichte nach <?= $keepDays ?> Tagen.</li>
+    <li>In der Datenbank der Liste speichern wir IP-Adressen und die Kennung Ihres Headsets nur als kryptografischen Hash (HMAC); den Hash der IP-Adresse löschen wir nach 24 Stunden, Berichte nach <?= $keepDays ?> Tagen.</li>
   </ul>
 
   <h2>3. Aufruf der Webseite und Server-Logdateien</h2>
@@ -45,11 +45,12 @@ page_start('Datenschutz', 'Privacy policy of frameload.crypto90.de: what the sit
     <li>die Versionen von FrameLoad, SteamOS und Lepton;</li>
     <li>eine zufällige Kennung, die FrameLoad einmal auf dem Headset erzeugt. Wir speichern sie nur als HMAC; sie dient dazu, die letzte Sitzung jedes Headsets einmal zu zählen.</li>
   </ul>
-  <p>Ihre IP-Adresse speichern wir nur als HMAC, um die Zahl der Berichte pro Stunde zu begrenzen; dieser Wert wird nach 24 Stunden gelöscht. Berichte werden nach <?= $keepDays ?> Tagen gelöscht. Veröffentlicht werden nur zusammengefasste Ergebnisse je Spiel und Version (Status, Anzahl, empfohlene Einstellungen), nie einzelne Berichte.</p>
+  <p>Ihre IP-Adresse speichern wir mit dem Bericht nur als HMAC, um die Zahl der Berichte pro Stunde zu begrenzen; dieser Wert wird nach 24 Stunden gelöscht. Daneben fallen die Server-Logdaten nach Abschnitt 3 an. Berichte werden nach <?= $keepDays ?> Tagen gelöscht.</p>
+  <p>Veröffentlicht werden nur zusammengefasste Ergebnisse je Spiel und Version (Status, Anzahl der Headsets, ab <?= STATUS_MIN_HEADSETS ?> Headsets die durchschnittliche Bildrate, empfohlene Einstellungen, Tag des letzten Berichts), nie einzelne Berichte: Dauer, Ende und Uhrzeit einer Sitzung erscheinen nirgends. Ein Spiel, das noch nicht auf der Liste steht, erscheint dort erst, wenn <?= LISTING_MIN_HEADSETS ?> Headsets es gemeldet haben oder wir es freigeben, ein mitgesendetes Symbol erst nach unserer Freigabe.</p>
   <p>Zweck ist eine Liste, welche Spiele auf der Steam Frame laufen und mit welchen Einstellungen. Rechtsgrundlage ist Ihre Einwilligung durch das Einschalten der Einstellung (Art. 6 Abs. 1 lit. a DSGVO), die Sie jederzeit widerrufen können, indem Sie sie in FrameLoad ausschalten; die bis dahin erfolgte Verarbeitung bleibt rechtmäßig. Die Begrenzung pro Stunde beruht auf Art. 6 Abs. 1 lit. f DSGVO (Schutz vor Missbrauch).</p>
 
   <h2>6. Abruf der Liste durch FrameLoad</h2>
-  <p>FrameLoad lädt die ganze Liste höchstens alle sechs Stunden, ohne mitzuteilen, welche Spiele installiert sind. Dabei fallen nur die Server-Logdaten nach Abschnitt 3 an.</p>
+  <p>FrameLoad lädt die ganze Liste höchstens alle sechs Stunden (nach einem gesendeten Bericht auch früher), ohne mitzuteilen, welche Spiele installiert sind. Dabei fallen nur die Server-Logdaten nach Abschnitt 3 an.</p>
 
   <h2>7. Links zu anderen Seiten</h2>
   <p>Links zu GitHub und Ko-fi führen zu Angeboten anderer Anbieter. Erst wenn Sie einem Link folgen, erhält der jeweilige Anbieter Daten; dort gilt dessen Datenschutzerklärung.</p>
@@ -72,7 +73,7 @@ page_start('Datenschutz', 'Privacy policy of frameload.crypto90.de: what the sit
   <ul>
     <li>No cookies, no tracking, no analytics, nothing loaded from third parties: fonts, pictures and scripts come from this server.</li>
     <li>FrameLoad sends session reports only when you switch them on in the app ("Share compatibility reports", off by default). They contain no name, account, Steam ID or logs.</li>
-    <li>IP addresses and your headset's id are stored only as cryptographic hashes (HMAC); the address hash is deleted after 24 hours, reports after <?= $keepDays ?> days.</li>
+    <li>The list's database stores IP addresses and your headset's id only as cryptographic hashes (HMAC); the address hash is deleted after 24 hours, reports after <?= $keepDays ?> days.</li>
   </ul>
 
   <h2>3. Visiting the site and server logs</h2>
@@ -82,10 +83,10 @@ page_start('Datenschutz', 'Privacy policy of frameload.crypto90.de: what the sit
   <p>The site is hosted <?= $hoster !== '' ? 'by ' . $hoster : 'by a hosting provider in Germany' ?>, which processes data on our behalf under a contract according to Art. 28 GDPR. No data is transferred outside the EU.</p>
 
   <h2>5. Compatibility list: reports from FrameLoad</h2>
-  <p>With "Share compatibility reports" on, the headset sends one report after each finished game session: the game (package name, title, version, engine, and its icon while the list has none), how the session ended, its end time and length, whether it showed a picture, its frame rate, any automatic fix, the settings it ran with (resolution, refresh rate, foveated rendering, graphics driver workaround), whether it contains FrameBridge, the versions of FrameLoad, SteamOS and Lepton, and a random id FrameLoad created once on the headset, stored here only as an HMAC so each headset's latest session counts once. Your IP address is stored only as an HMAC to limit reports per hour and is deleted after 24 hours; reports are deleted after <?= $keepDays ?> days. Only aggregated results per game and version are published, never single reports. Legal basis: your consent by switching the setting on (Art. 6 (1) (a) GDPR), which you can withdraw at any time by switching it off; the hourly limit rests on Art. 6 (1) (f) GDPR.</p>
+  <p>With "Share compatibility reports" on, the headset sends one report after each finished game session: the game (package name, title, version, engine, and its icon while the list has none), how the session ended, its end time and length, whether it showed a picture, its frame rate, any automatic fix, the settings it ran with (resolution, refresh rate, foveated rendering, graphics driver workaround), whether it contains FrameBridge, the versions of FrameLoad, SteamOS and Lepton, and a random id FrameLoad created once on the headset, stored here only as an HMAC so each headset's latest session counts once. With the report your IP address is stored only as an HMAC to limit reports per hour and is deleted after 24 hours; the server logs of section 3 arise as well. Reports are deleted after <?= $keepDays ?> days. Only aggregated results per game and version are published (status, number of headsets, the average frame rate from <?= STATUS_MIN_HEADSETS ?> headsets on, recommended settings, the day of the last report), never single reports: how long a session ran, how it ended and its time appear nowhere. A game not yet on the list appears there only once <?= LISTING_MIN_HEADSETS ?> headsets have reported it or we approve it, an icon sent along only after we approve it. Legal basis: your consent by switching the setting on (Art. 6 (1) (a) GDPR), which you can withdraw at any time by switching it off; the hourly limit rests on Art. 6 (1) (f) GDPR.</p>
 
   <h2>6. FrameLoad reading the list</h2>
-  <p>FrameLoad downloads the whole list at most every six hours without saying which games are installed; only the server logs of section 3 arise.</p>
+  <p>FrameLoad downloads the whole list at most every six hours (earlier after a report was sent) without saying which games are installed; only the server logs of section 3 arise.</p>
 
   <h2>7. Links</h2>
   <p>Links to GitHub and Ko-fi lead to other providers, who receive data only when you follow the link; their privacy policies apply there.</p>

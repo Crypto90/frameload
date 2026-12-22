@@ -105,14 +105,20 @@ class TestCompatReports(unittest.TestCase):
             json.dump({"icon": state}, f)
         return {"package": PKG, "title": "Red Matter 2", "anchor": os.path.join(self.tmp, "game")}
 
-    def test_the_icon_goes_along_only_while_the_list_has_none(self):
+    def test_the_icon_goes_along_only_while_the_list_wants_one(self):
         dep = self.write_art("composed")
         with patch("frameload.manager.tuning.TuningManager.effective_settings", return_value={}):
+            compat_reports._state["list"] = {PKG: {"status": "working", "icon": None}}
             body = compat_reports.payload(record(), dep)
             self.assertEqual(body["icon"], "iVBORw0KGgppY29u")
+            # Waiting for approval or removed: the list names a neutral picture.
+            compat_reports._state["list"] = {PKG: {"status": "working", "icon": "https://x/assets/img/no-icon.svg"}}
+            self.assertNotIn("icon", compat_reports.payload(record(), dep))
             compat_reports._state["list"] = {PKG: {"status": "working", "icon": "https://x/icon.php?package=" + PKG}}
             self.assertNotIn("icon", compat_reports.payload(record(), dep))
-            compat_reports._state["list"] = {}
+            compat_reports._state["list"] = {}  # the site takes icons of listed games only
+            self.assertNotIn("icon", compat_reports.payload(record(), dep))
+            compat_reports._state["list"] = {PKG: {"status": "working", "icon": None}}
             # A placeholder FrameLoad drew from the title is not the game's icon.
             self.assertNotIn("icon", compat_reports.payload(record(), self.write_art("generated")))
 

@@ -1,9 +1,12 @@
 <?php
-// Game icons: the launcher icon FrameLoad took from each game's APK, uploaded once per game.
-// Stored outside the document root and served by public/icon.php.
+// Game icons: the launcher icon FrameLoad took from each game's APK, uploaded once per game. Every upload waits in
+// ICON_WAITING_DIR until the owner approves it (app/admin.php icon-approve), which moves it to ICON_DIR; an icon the
+// owner removed stays away (games.icon_blocked). Stored outside the document root and served by public/icon.php.
 declare(strict_types=1);
 
 const ICON_DIR = DATA_DIR . '/icons';
+const ICON_WAITING_DIR = ICON_DIR . '/waiting';
+const NO_ICON = '/assets/img/no-icon.svg'; // a neutral tile, see icon_answer()
 const ICON_SIZE = 128;            // re-encoded to this square size when GD is available
 const ICON_MAX_BYTES = 262144;    // what an upload may be before decoding
 const ICON_TYPES = [IMAGETYPE_PNG => 'png', IMAGETYPE_WEBP => 'webp', IMAGETYPE_JPEG => 'jpg'];
@@ -14,13 +17,13 @@ const DEFAULT_ICONS = [
 ];
 const DEFAULT_ICON_DISTANCE = 8;
 
-function icon_file(string $package): ?string
+function icon_file(string $package, string $dir = ICON_DIR): ?string
 {
     if (!valid_package($package)) {
         return null;
     }
     foreach (ICON_TYPES as $ext) {
-        $path = ICON_DIR . "/$package.$ext";
+        $path = "$dir/$package.$ext";
         if (is_file($path)) {
             return $path;
         }
@@ -32,6 +35,15 @@ function icon_url(string $package): ?string
 {
     $file = icon_file($package);
     return $file ? '/icon.php?package=' . rawurlencode($package) . '&v=' . filemtime($file) : null;
+}
+
+/**
+ * A game's `icon` in compat.php. FrameLoad sends its icon as long as this is null, so a game whose icon waits for
+ * approval or was removed gets a neutral tile instead: every released version then stops sending.
+ */
+function icon_answer(string $package, bool $blocked): ?string
+{
+    return icon_url($package) ?? ($blocked || icon_file($package, ICON_WAITING_DIR) ? NO_ICON : null);
 }
 
 /** 64-bit average hash of an image (8 x 8 greys, each bit: brighter than the mean), as 16 hex digits. */
@@ -75,7 +87,7 @@ function is_default_icon(GdImage $src): bool
 }
 
 /**
- * Stores a game's first icon. Returns '' on success, else why it was refused.
+ * Stores a game's first icon to wait for approval. Returns '' on success, else why it was refused.
  * Only an image of a plausible icon shape is kept; with GD it is decoded and written anew as a PNG,
  * so nothing but pixels survives.
  */
@@ -83,9 +95,6 @@ function save_icon(string $package, string $bytes): string
 {
     if (!valid_package($package)) {
         return 'invalid package';
-    }
-    if (icon_file($package)) {
-        return 'this game already has an icon';
     }
     if ($bytes === '' || strlen($bytes) > ICON_MAX_BYTES) {
         return 'the icon must be an image of at most 256 KB';
@@ -98,10 +107,10 @@ function save_icon(string $package, string $bytes): string
     if ($w < 48 || $h < 48 || $w > 1024 || $h > 1024 || abs($w - $h) > max($w, $h) * 0.1) {
         return 'the icon must be roughly square, 48 to 1024 pixels';
     }
-    if (!is_dir(ICON_DIR)) {
-        mkdir(ICON_DIR, 0750, true);
+    if (!is_dir(ICON_WAITING_DIR)) {
+        mkdir(ICON_WAITING_DIR, 0750, true);
     }
-    $target = ICON_DIR . "/$package.png";
+    $target = ICON_WAITING_DIR . "/$package.png";
     if (function_exists('imagecreatefromstring')) {
         $src = @imagecreatefromstring($bytes);
         if (!$src) {
@@ -124,7 +133,7 @@ function save_icon(string $package, string $bytes): string
         return '';
     }
     // Without GD the validated original is kept, under the extension of what it really is.
-    $target = ICON_DIR . "/$package." . ICON_TYPES[$info[2]];
+    $target = ICON_WAITING_DIR . "/$package." . ICON_TYPES[$info[2]];
     return file_put_contents($target, $bytes, LOCK_EX) === false ? 'the icon could not be stored' : '';
 }
 
@@ -142,19 +151,25 @@ function note_icon_upload(PDO $pdo, string $ipHash): void
     $pdo->prepare('INSERT INTO icon_uploads (ip_hash, created_at) VALUES (?, ?)')->execute([$ipHash, time()]);
 }
 
-/** An icon sent with a report or on its own: base64 in JSON. '' when stored, else why not. */
+/** An icon sent with a report or on its own: base64 in JSON. '' when it now waits for approval, else why not. */
 function accept_icon_upload(PDO $pdo, string $package, mixed $encoded, string $ipHash): string
 {
     if (!is_string($encoded) || $encoded === '') {
         return 'no icon';
     }
+    if (!is_listed($pdo, $package)) {
+        return 'only listed games get an icon';
+    }
     if (icon_file($package)) {
         return 'this game already has an icon';
     }
-    $exists = $pdo->prepare('SELECT 1 FROM games WHERE package = ?');
-    $exists->execute([$package]);
-    if (!$exists->fetchColumn()) {
-        return 'only listed games get an icon';
+    if (icon_file($package, ICON_WAITING_DIR)) {
+        return 'this game already has an icon waiting for approval';
+    }
+    $blocked = $pdo->prepare('SELECT icon_blocked FROM games WHERE package = ?');
+    $blocked->execute([$package]);
+    if ($blocked->fetchColumn()) {
+        return 'this game shows no icon';
     }
     if (!icon_upload_allowed($pdo, $ipHash)) {
         return 'too many icons, try later';
