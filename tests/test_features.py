@@ -270,7 +270,7 @@ class TestNewMergedFeatures(unittest.TestCase):
         from frameload.manager.installed import InstalledManager
 
         # Test parsing when anchor has valid and corrupted files
-        game_dir = os.path.join(self.tmp_dir, "valid_game")
+        game_dir = os.path.join(self.tmp_dir, "com.valid.game")
         os.makedirs(game_dir, exist_ok=True)
         with open(os.path.join(game_dir, "deployment.json"), "w") as f:
             json.dump({

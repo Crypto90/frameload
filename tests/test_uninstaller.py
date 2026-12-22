@@ -116,7 +116,8 @@ class TestUninstallKeepsSaves(unittest.TestCase):
         self.games = {}
         for pkg in ("com.saved.game", "com.fresh.game"):
             game = os.path.join(self.anchor, pkg)
-            os.makedirs(os.path.join(game, "lepton-app"))
+            for name in ("lepton-app", "lepton-data"):
+                os.makedirs(os.path.join(game, name))
             with open(os.path.join(game, "deployment.json"), "w", encoding="utf-8") as f:
                 json.dump({"package": pkg, "title": pkg.split(".")[1].title(), "appid": 0}, f)
             self.games[pkg] = game
@@ -126,7 +127,6 @@ class TestUninstallKeepsSaves(unittest.TestCase):
         with open(self.save, "w", encoding="utf-8") as f:
             f.write("level 9")
         for p in (patch("frameload.manager.installed.ANCHOR_DIR", self.anchor),
-                  patch("frameload.manager.uninstaller.ANCHOR_DIR", self.anchor),
                   patch("frameload.manager.storage.StorageManager.get_devices", return_value=[]),
                   patch("frameload.manager.backup.BACKUP_DIR", self.backups),
                   patch("frameload.system.fsutil.podman", return_value=None),
@@ -140,10 +140,10 @@ class TestUninstallKeepsSaves(unittest.TestCase):
     def backup_fails_for_saved_game(self):
         real_backup = SaveBackupManager.backup_saves
 
-        def backup(pkg):
+        def backup(pkg, anchor=""):
             if pkg == "com.saved.game":
                 raise OSError("disk full")
-            return real_backup(pkg)
+            return real_backup(pkg, anchor)
         return patch.object(SaveBackupManager, "backup_saves", side_effect=backup)
 
     def test_a_failed_backup_leaves_the_game_installed(self):
@@ -203,13 +203,14 @@ class TestUninstallKeepsSaves(unittest.TestCase):
 
 class TestWindowsAppSaves(unittest.TestCase):
     def test_a_windows_app_is_not_deleted_as_if_its_data_were_backed_up(self):
-        from frameload.manager.backup import NoSaveData
-        anchor = tempfile.mkdtemp(prefix="fl-win-")
-        self.addCleanup(shutil.rmtree, anchor, True)
+        library = tempfile.mkdtemp(prefix="fl-win-")
+        self.addCleanup(shutil.rmtree, library, True)
+        anchor = os.path.join(library, "win.game")
         os.makedirs(os.path.join(anchor, "pfx", "pfx", "drive_c"))
-        dep = {"package": "win.game", "title": "Win Game", "kind": "pcvr", "anchor": anchor, "base": anchor, "appid": 0}
-        with patch("frameload.manager.uninstaller.InstalledManager.get_game", return_value=dep), \
-                patch("frameload.manager.backup.SaveBackupManager.backup_saves", side_effect=NoSaveData("none")):
+        with open(os.path.join(anchor, "deployment.json"), "w", encoding="utf-8") as f:
+            json.dump({"package": "win.game", "title": "Win Game", "kind": "pcvr", "anchor": anchor, "appid": 0}, f)
+        with patch("frameload.manager.installed.ANCHOR_DIR", library), \
+                patch("frameload.manager.storage.StorageManager.get_devices", return_value=[]):
             res = Uninstaller.uninstall("win.game", keep_saves=True)
         self.assertFalse(res["success"])
         self.assertTrue(res["backup_failed"])
