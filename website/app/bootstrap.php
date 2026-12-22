@@ -8,12 +8,12 @@ const GITHUB_URL = 'https://github.com/Crypto90/frameload';
 const KOFI_URL = 'https://ko-fi.com/K3K314GUP';
 const INSTALL_COMMAND = 'curl -fsSLO https://github.com/Crypto90/frameload/releases/latest/download/frameload-installer.sh && bash frameload-installer.sh';
 
-// Statuses, best first. "untested": listed, but nobody has reported it yet.
+// Statuses, best first. "untested": listed, but neither the team nor enough headsets (STATUS_MIN_HEADSETS) tried it.
 const STATUSES = [
     'working' => ['label' => 'Working', 'blurb' => 'Starts, shows its picture and plays normally.'],
     'partial' => ['label' => 'Partial', 'blurb' => 'Plays, but with problems: a crash or hang later, or it needs a setting changed.'],
     'broken'  => ['label' => 'Not working', 'blurb' => 'Does not start or never shows a picture on the Steam Frame.'],
-    'untested' => ['label' => 'Untested', 'blurb' => 'No report yet.'],
+    'untested' => ['label' => 'Untested', 'blurb' => 'Not tested yet, neither by the team nor by enough headsets.'],
 ];
 
 function config(): array
@@ -78,7 +78,8 @@ function migrate(PDO $pdo): void
             curated_at INTEGER,
             updated_at INTEGER NOT NULL,
             state TEXT NOT NULL DEFAULT 'listed',
-            icon_blocked INTEGER NOT NULL DEFAULT 0
+            icon_blocked INTEGER NOT NULL DEFAULT 0,
+            title_open INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS reports (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -103,6 +104,7 @@ function migrate(PDO $pdo): void
             os_build TEXT NOT NULL DEFAULT '',
             lepton TEXT NOT NULL DEFAULT '',
             created_at INTEGER NOT NULL,
+            title TEXT NOT NULL DEFAULT '',
             UNIQUE (install_hash, package, session_end)
         );
         CREATE INDEX IF NOT EXISTS reports_package ON reports (package, created_at);
@@ -110,9 +112,11 @@ function migrate(PDO $pdo): void
     SQL);
     // Columns added after the first release of the site.
     add_column($pdo, 'reports', 'gpu_driver', "TEXT NOT NULL DEFAULT ''");
-    // The defaults keep every game a database already lists on the list, with its icon.
+    add_column($pdo, 'reports', 'title', "TEXT NOT NULL DEFAULT ''");
+    // The defaults keep every game a database already lists on the list, with its icon and title.
     add_column($pdo, 'games', 'state', "TEXT NOT NULL DEFAULT 'listed'");
     add_column($pdo, 'games', 'icon_blocked', 'INTEGER NOT NULL DEFAULT 0');
+    add_column($pdo, 'games', 'title_open', 'INTEGER NOT NULL DEFAULT 0');
 }
 
 function add_column(PDO $pdo, string $table, string $column, string $definition): void
@@ -130,9 +134,9 @@ function add_column(PDO $pdo, string $table, string $column, string $definition)
     }
 }
 
-// games.state, where a game stands: 'new' (reported by fewer than LISTING_MIN_HEADSETS headsets), 'listed' (by enough
-// of them, or by the team), and by the owner's word (app/admin.php) 'approved', 'hidden' (reports are still kept) or
-// 'blocked' (no reports are taken). Only listed and approved games are shown and served.
+// games.state, where a game stands: 'new' (not yet reported by LISTING_MIN_HEADSETS headsets over 24 hours), 'listed'
+// (by enough of them, or by the team), and by the owner's word (app/admin.php) 'approved', 'hidden' (reports are still
+// kept) or 'blocked' (no reports are taken). Only listed and approved games are shown and served.
 const IS_LISTED = "state IN ('listed', 'approved')";
 
 function game_state(PDO $pdo, string $package): ?string
@@ -146,6 +150,9 @@ function is_listed(PDO $pdo, string $package): bool
 {
     return in_array(game_state($pdo, $package), ['listed', 'approved'], true);
 }
+
+// The engines FrameLoad tells apart (installer/apk_analysis.py _detect_engine). A game page shows no other word.
+const ENGINES = ['Unity', 'Unreal', 'Godot', 'Native'];
 
 // FrameLoad's "Graphics driver workaround" choices (manager/tuning.py TU_DEBUG_FLAGS).
 const GPU_DRIVER_LABELS = [
@@ -186,6 +193,38 @@ function clean_title(string $title, string $fallback): string
     ], ['', ' '], $title) ?? '';
     $title = trim(mb_substr(trim($title), 0, 120));
     return preg_match('/[\p{L}\p{N}\p{P}\p{S}]/u', $title) ? $title : $fallback;
+}
+
+/** The titles headsets sent for a game, most headsets first: title, headsets, and when the first and last came. */
+function sent_titles(PDO $pdo, string $package): array
+{
+    $stmt = $pdo->prepare("SELECT title, COUNT(DISTINCT install_hash) AS headsets, MIN(created_at) AS first_at,
+        MAX(created_at) AS last_at FROM reports WHERE package = ? AND title != '' GROUP BY title ORDER BY headsets DESC, MIN(id)");
+    $stmt->execute([$package]);
+    return $stmt->fetchAll();
+}
+
+/**
+ * games.title_open: the game has its package name as its title, because so far only single headsets named it. This
+ * gives it the title that LISTING_MIN_HEADSETS headsets sent over 24 hours, or, by the owner's word ($approved), the
+ * one most headsets sent.
+ */
+function settle_title(PDO $pdo, string $package, bool $approved = false): void
+{
+    $open = $pdo->prepare('SELECT title_open FROM games WHERE package = ?');
+    $open->execute([$package]);
+    $isOpen = (bool)$open->fetchColumn();
+    $open->closeCursor();
+    if (!$isOpen) {
+        return;
+    }
+    foreach (sent_titles($pdo, $package) as $sent) {
+        if ($approved || ($sent['headsets'] >= LISTING_MIN_HEADSETS && a_day_apart((int)$sent['first_at'], (int)$sent['last_at']))) {
+            $pdo->prepare('UPDATE games SET title = ?, title_open = 0 WHERE package = ?')
+                ->execute([$sent['title'], $package]);
+            return;
+        }
+    }
 }
 
 function json_out(array $data, int $status = 200): never

@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -63,6 +64,17 @@ class TestCompatReports(unittest.TestCase):
                   patch.object(compat_reports, "CACHE_FILE", os.path.join(self.tmp, "compat_list.json"))):
             p.start()
             self.addCleanup(p.stop)
+
+    def test_a_game_the_list_takes_no_reports_for(self):
+        compat_reports.save_settings({"share": True})
+        for code, said, never in ((403, "takes no reports for this game", "HTTP Error"), (500, "HTTP Error 500", "no reports")):
+            answer = urllib.error.HTTPError("https://x", code, "No", {}, None)
+            with patch.object(compat_reports, "_urlopen", side_effect=answer):
+                self.assertIsNone(compat_reports.send(record(), {"package": PKG}))
+            last = compat_reports.settings()["last_report"]
+            self.assertEqual(last["package"], PKG)
+            self.assertIn(said, last["error"])
+            self.assertNotIn(never, last["error"])
 
     def test_rating_matches_the_website(self):
         self.assertEqual(compat_reports.rating(record()), "working")

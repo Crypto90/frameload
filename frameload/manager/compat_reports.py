@@ -5,10 +5,11 @@ Two separate switches under System:
   says which games are installed) at most every few hours and keeps a copy.
 * recommended: the settings the list recommends for a game (foveation, graphics driver workaround and the like)
   apply to it under the player's own, from its install on, so a game known to hang starts with its fix.
-* share: after each finished session the headset sends one anonymous report: the game, how long it ran,
-  whether it showed its picture, how it ended and the settings it used, with a random id made once on this
-  headset, plus the game's launcher icon while the list has the game but no icon for it. No name, account or
-  log. Off until the player turns it on.
+* share: after each finished session the headset sends one anonymous report: the game, when it ended and how
+  long it ran, whether it showed its picture, how it ended, the settings it used and the versions around it
+  (payload() has every field), with a random id made once on this headset, plus the game's launcher icon while
+  the list has the game but no icon for it. No name, account or log. Off until the player turns it on. A new
+  field also belongs into the texts that name them all (tests/test_website.py knows where).
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ import json
 import os
 import threading
 import time
+import urllib.error
 import urllib.request
 import uuid
 from typing import Any, Dict, List, Optional
@@ -174,7 +176,10 @@ def send(record: Dict[str, Any], dep: Dict[str, Any]) -> Optional[Dict[str, Any]
         with _urlopen(request, TIMEOUT) as response:
             answer = json.loads(response.read(65536).decode("utf-8"))
     except Exception as e:
-        _state["last_report"] = {"time": int(time.time()), "package": record.get("package"), "error": str(e)[:200]}
+        error = str(e)[:200]
+        if isinstance(e, urllib.error.HTTPError) and e.code == 403:  # its owner blocked the game
+            error = "The compatibility list takes no reports for this game. You do not need to do anything."
+        _state["last_report"] = {"time": int(time.time()), "package": record.get("package"), "error": error}
         return None
     _state["last_report"] = {"time": int(time.time()), "package": record.get("package"),
                              "rating": answer.get("rating"), "status": answer.get("status")}

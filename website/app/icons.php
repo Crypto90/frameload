@@ -168,7 +168,9 @@ function accept_icon_upload(PDO $pdo, string $package, mixed $encoded, string $i
     }
     $blocked = $pdo->prepare('SELECT icon_blocked FROM games WHERE package = ?');
     $blocked->execute([$package]);
-    if ($blocked->fetchColumn()) {
+    $isBlocked = (bool)$blocked->fetchColumn();
+    $blocked->closeCursor();  // an open read would make note_icon_upload() fail while another report is being stored
+    if ($isBlocked) {
         return 'this game shows no icon';
     }
     if (!icon_upload_allowed($pdo, $ipHash)) {
