@@ -1435,7 +1435,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
 
     def stream_live(self, quality: str) -> None:
         """Fragmented MP4 of the headset view for as long as the viewer stays (system/livestream.py)."""
-        from .system.livestream import LiveStream
+        from .system.livestream import VIEWER_TIMEOUT, LiveStream
 
         try:
             init, gop, feed = LiveStream.subscribe(quality)
@@ -1444,6 +1444,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             return
         self.close_connection = True
         try:
+            self.connection.settimeout(VIEWER_TIMEOUT)  # a viewer that stops reading must not keep this thread for ever
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "video/mp4")
             self.send_header("X-Codecs", LiveStream.status().get("codecs") or "")

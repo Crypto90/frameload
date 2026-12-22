@@ -129,7 +129,10 @@ class TestRefreshRate(unittest.TestCase):
                  "10-28 19:38:55.442  1212  1236 I FrameBridge: refresh rate: app asked for 72.0 Hz, "
                  "requested 72.0 Hz: result 0"]
         dep = {"package": PKG, "installed_by": "frameload", "anchor": self.tmp}
-        with patch.object(TuningManager, "apply_tuning_to_game") as apply_tuning:
+        with open(os.path.join(self.tmp, "deployment.json"), "w") as f:
+            json.dump(dep, f)
+        with patch.object(TuningManager, "apply_tuning_to_game") as apply_tuning, \
+                patch("frameload.manager.installed.InstalledManager.get_game", return_value=dict(dep)):
             self.assertEqual(sessions.learn_refresh_rate(PKG, dep, lines), 90)
             apply_tuning.assert_called_once()
             with open(os.path.join(self.tmp, "deployment.json")) as f:
