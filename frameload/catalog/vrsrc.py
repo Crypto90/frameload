@@ -21,6 +21,7 @@ import zipfile
 from typing import Callable, Optional
 
 from ..config import DATA_DIR
+from .extractor import is_7z_name
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -262,7 +263,6 @@ def fetch_meta_archive(
         "--http-url", base_url.rstrip("/"),
         "--config", os.devnull,
         "--header", f"X-API-Key: {VRSRC_API_KEY}",
-        "--no-check-certificate",
         "--progress",
         "--stats", "2s",
     ]
@@ -335,7 +335,6 @@ def download_game_directory(
             "--http-url", clean_url,
             "--config", os.devnull,
             "--header", f"X-API-Key: {VRSRC_API_KEY}",
-            "--no-check-certificate",
             "-v",
             "--use-json-log",
             "--stats", "500ms",
@@ -376,14 +375,14 @@ def download_game_directory(
             # If files were successfully downloaded, stop and return True
             if proc.returncode == 0:
                 files = os.listdir(dest_dir)
-                if any(f.endswith(".7z") or ".7z." in f for f in files):
+                if any(is_7z_name(f) for f in files):
                     return True
         except Exception as e:
             print(f"[FrameLoad] Error in vrsrc download_game_directory ({src_path}): {e}")
 
     # Return True if any archive files exist in dest_dir
     files = os.listdir(dest_dir) if os.path.exists(dest_dir) else []
-    return any(f.endswith(".7z") or ".7z." in f for f in files)
+    return any(is_7z_name(f) for f in files)
 
 
 def test_connection(base_url: str, password: str) -> dict:
@@ -401,7 +400,6 @@ def test_connection(base_url: str, password: str) -> dict:
         "--http-url", base_url.rstrip("/"),
         "--config", os.devnull,
         "--header", f"X-API-Key: {VRSRC_API_KEY}",
-        "--no-check-certificate",
         "--contimeout", "10s",
         "--timeout", "15s",
     ]

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 
 def format_bytes(size: int) -> str:
@@ -77,7 +77,9 @@ class CatalogGame:
 class DownloadTask:
     id: str  # Game MD5 ID
     game: CatalogGame
-    status: str = "queued"  # queued, downloading, decompressing, ready_to_install, installing, completed, error, paused
+    # queued, downloading, waiting (for the network), decompressing, ready_to_install, waiting_for_game (it runs:
+    # the files are here and are installed when it is closed), installing, completed, error, paused, canceled
+    status: str = "queued"
     progress: float = 0.0   # 0.0 to 1.0
     downloaded_bytes: int = 0
     total_bytes: int = 0
@@ -87,8 +89,18 @@ class DownloadTask:
     target_apk: str = ""
     extracted_path: str = ""
     device_id: str = "internal"
+    device_chosen: bool = False  # by the player; otherwise the install finds the app's drive once more by itself
 
     status_detail: str = ""
+
+    # The downloader's own notes
+    turn: int = 0            # its place in the queue: the lowest goes first
+    stopped: bool = False    # the worker noticed a pause or cancel; the next Resume starts a new run
+    retries: int = 0         # failed attempts in a row in which no new byte arrived
+    reached: int = 0         # the furthest byte any attempt got to
+    starts_over: bool = False  # the server answered the last attempt with the file from its start again
+    retry_at: float = 0.0    # when a waiting download is tried again (time.monotonic)
+    waits_for: str = ""      # the running app this install waits for
 
     @property
     def speed_formatted(self) -> str:
@@ -114,5 +126,6 @@ class DownloadTask:
             "speed_bps": self.speed_bps,
             "speed_formatted": self.speed_formatted,
             "eta_seconds": self.eta_seconds,
+            "retries": self.retries,
             "error_message": self.error_message,
         }

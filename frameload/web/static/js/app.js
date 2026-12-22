@@ -890,9 +890,9 @@ async function queueDownload(gameId) {
   const game = (state.catalog.items || []).find(g => g.id === gameId)
     || (state.selectedGame && state.selectedGame.id === gameId ? state.selectedGame : null)
     || (state.alsoIn || []).find(g => g.id === gameId);  // "Install from <source>" on an app's page
-  // An update goes where the game already is; a new game goes where the player says.
+  // An update goes where the game already is (the server knows); a new game goes where the player says.
   const installed = game && (state.installed || []).find(g => g.package === game.package_name);
-  let deviceId = installed ? (installed.device_id || "internal") : undefined;
+  let deviceId;
   if (!installed) {
     deviceId = await chooseInstallDrive(game ? game.name : "this game", game ? game.size_bytes : 0);
     if (deviceId === null) return;  // cancelled
@@ -919,12 +919,14 @@ async function queueDownload(gameId) {
 
 async function cancelDownload(taskId) {
   try {
-    await fetch("/api/downloads/cancel", {
+    const res = await fetch("/api/downloads/cancel", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ task_id: taskId })
     });
-    showToast("Task cancelled", "info");
+    const data = await res.json();
+    if (data.success) showToast("Task cancelled", "info");
+    else showToast("Too late to cancel: it is already being installed. You can uninstall it from the Library.", "warning");
     pollDownloadsOnce();
   } catch (err) {
     console.error(err);
@@ -933,12 +935,13 @@ async function cancelDownload(taskId) {
 
 async function pauseDownload(taskId) {
   try {
-    await fetch("/api/downloads/pause", {
+    const res = await fetch("/api/downloads/pause", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ task_id: taskId })
     });
-    showToast("Download paused.", "info");
+    const data = await res.json();
+    if (data.success) showToast("Download paused.", "info");  // else it is done: its card says so
     pollDownloadsOnce();
   } catch (err) {
     console.error(err);
@@ -947,12 +950,13 @@ async function pauseDownload(taskId) {
 
 async function resumeDownload(taskId) {
   try {
-    await fetch("/api/downloads/resume", {
+    const res = await fetch("/api/downloads/resume", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ task_id: taskId })
     });
-    showToast("Download resumed.", "info");
+    const data = await res.json();
+    showToast(data.success ? "Download resumed." : "This app is already being downloaded.", "info");
     pollDownloadsOnce();
   } catch (err) {
     console.error(err);
@@ -1032,7 +1036,7 @@ function renderDownloadsDrawer() {
 
   const activeTask = state.downloads.find(t => 
     t.status === "downloading" || t.status === "decompressing" || t.status === "installing" || t.status === "paused"
-  );
+  ) || state.downloads.find(t => t.status === "waiting") || state.downloads.find(t => t.status === "waiting_for_game");
 
   if (!activeTask) {
     drawer.classList.remove("visible");
@@ -1062,13 +1066,17 @@ function renderDownloadsDrawer() {
       statusEl.textContent = `INSTALLING • ${activeTask.status_detail || 'Setting up Lepton container...'}`;
     } else if (activeTask.status === "paused") {
       statusEl.textContent = `PAUSED • ${activeTask.downloaded_formatted} / ${activeTask.total_formatted}`;
+    } else if (activeTask.status === "waiting_for_game") {
+      statusEl.textContent = `READY • ${activeTask.status_detail}`;
+    } else if (activeTask.status === "waiting" || activeTask.retries) {
+      statusEl.textContent = `INTERRUPTED • ${activeTask.status_detail}`;
     } else {
       statusEl.textContent = `DOWNLOADING • ${activeTask.speed_formatted} • ${activeTask.downloaded_formatted} / ${activeTask.total_formatted} • ETA: ${activeTask.eta_seconds}s`;
     }
   }
 
   if (pauseBtn) {
-    if (activeTask.status === "downloading") {
+    if (activeTask.status === "downloading" || activeTask.status === "waiting") {
       pauseBtn.style.display = "inline-flex";
       pauseBtn.textContent = "Pause";
       pauseBtn.onclick = () => pauseDownload(activeTask.id);
@@ -1092,7 +1100,12 @@ function formatDuration(seconds) {
 function downloadState(t) {
   const percent = t.status === "completed" ? 100 : Math.max(0, Math.min(100, Number(t.progress_percent) || 0));
   switch (t.status) {
+    case "waiting":  // the server or the network is away; the downloader tries again by itself
+      return { label: "Interrupted", fill: "", percent, detail: `${t.downloaded_formatted} of ${t.total_formatted} · ${t.status_detail}` };
+    case "waiting_for_game":  // it is running; the install starts by itself once it is closed
+      return { label: "Ready", fill: "completed", percent: 100, detail: t.status_detail };
     case "downloading":
+      if (t.retries) return { label: "Downloading", fill: "", percent, detail: t.status_detail };
       return { label: "Downloading", fill: "", percent,
         detail: `${t.downloaded_formatted} of ${t.total_formatted} · ${t.speed_formatted}${t.eta_seconds ? ` · ${formatDuration(t.eta_seconds)} left` : ""}` };
     case "decompressing":
@@ -1118,6 +1131,12 @@ function downloadActions(t) {
     return `<button class="btn-secondary compact" onclick="pauseDownload(${id})">Pause</button>
             <button class="btn-secondary compact" onclick="cancelDownload(${id})">Cancel</button>`;
   }
+  if (t.status === "waiting") {
+    return `<button class="btn-primary compact" onclick="resumeDownload(${id})">Try Now</button>
+            <button class="btn-secondary compact" onclick="pauseDownload(${id})">Pause</button>
+            <button class="btn-secondary compact" onclick="cancelDownload(${id})">Cancel</button>`;
+  }
+  if (t.status === "installing") return "";  // an install that has begun is always finished
   if (t.status === "paused") {
     return `<button class="btn-primary compact" onclick="resumeDownload(${id})">Resume</button>
             <button class="btn-secondary compact" onclick="cancelDownload(${id})">Cancel</button>`;
@@ -2488,6 +2507,13 @@ async function inspectSideloadPath() {
         titleInput.value = insp.title || "";
       }
       renderCompatNotice(document.getElementById("inspect-compat"), insp.compat);
+      const there = insp.installed_on;
+      const installedEl = document.getElementById("inspect-installed");
+      if (installedEl) {
+        installedEl.textContent = there ? `Already installed on ${there.device_name}. Installing replaces it there and keeps its saves.` : "";
+        installedEl.style.display = there ? "block" : "none";
+      }
+      selectSideloadDrive(there ? there.device_id : "");
       const flatCheck = document.getElementById("sideload-flat");
       if (flatCheck && insp.is_vr === false && (insp.source_type === "apk" || insp.source_type === "directory")) {
         flatCheck.checked = true;
@@ -2500,6 +2526,16 @@ async function inspectSideloadPath() {
   }
 }
 window.inspectSideloadPath = inspectSideloadPath;
+
+// Chooses the drive an app is installed on already. "" (a new app comes next) brings the player's own choice back.
+function selectSideloadDrive(deviceId) {
+  const select = document.getElementById("sideload-target-drive");
+  if (!select) return;
+  const wanted = deviceId || select.dataset.own;
+  if (!deviceId) delete select.dataset.own;
+  else if (!select.dataset.own) select.dataset.own = select.value;
+  if (wanted && Array.from(select.options).some(o => o.value === wanted)) select.value = wanted;
+}
 
 function toggleFlatWindowPreset() {}
 window.toggleFlatWindowPreset = toggleFlatWindowPreset;
@@ -2553,13 +2589,18 @@ function setupSideloadForm() {
           showToast("Installed and added to your Steam library. Restart Steam to see the new shortcut.", "success");
         }
         form.reset();
+        selectSideloadDrive("");
         loadSteamStatus();
         const preview = document.getElementById("sideload-inspect-preview");
         if (preview) preview.style.display = "none";
         loadInstalled();
         loadStorageOverview();
+      } else if (data.code === "installed_elsewhere") {
+        selectSideloadDrive(data.device_id);  // the next press on Install updates it there
+        showToast(data.error, "warning");
       } else {
-        showToast(data.error || "Installation failed", "error");
+        // A game that is running, or being moved, is not a fault.
+        showToast(data.error || "Installation failed", data.code === "game_busy" ? "warning" : "error");
       }
     } catch (err) {
       showToast(`Error: ${err.message}`, "error");

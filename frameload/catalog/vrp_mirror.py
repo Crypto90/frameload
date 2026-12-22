@@ -6,18 +6,40 @@ import glob
 import json
 import os
 import shutil
+import stat
+import tempfile
 import threading
 import time
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional
 
 from ..config import Config, DATA_DIR, MIRROR_OFF, has_own_mirror, mirror_enabled
-from .extractor import extract_archive
+from ..system.fsutil import is_valid_package
+from .extractor import extract_archive, is_inside
 from .models import CatalogGame
 from . import vrsrc as _vrsrc
 
 CATALOG_CACHE_FILE = os.path.join(DATA_DIR, "catalog_cache.json")
 GAMELIST_FILE = os.path.join(DATA_DIR, "VRP-GameList.txt")
+COVER_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp")
+
+
+def _is_plain_file(path: str) -> bool:
+    """A regular file that is nothing else at the same time: no link, no second name of another file."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+
+
+def _is_cover(name: str) -> bool:
+    package, ext = os.path.splitext(name)
+    return ext.lower() in COVER_EXTENSIONS and is_valid_package(package)
+
+
+def _is_note(name: str) -> bool:
+    return name.endswith(".txt") and not name.startswith(".") and name.isprintable()
 
 
 def _decode_password(raw: str) -> str:
@@ -190,17 +212,54 @@ class VrpMirror:
 
     @staticmethod
     def _synced_files() -> List[str]:
-        """What a sync leaves on disk, a partly downloaded archive included."""
+        """What a sync leaves on disk, a partly downloaded archive or an unpacked one (crash) included."""
         return [os.path.join(DATA_DIR, "GameList.txt"), GAMELIST_FILE,
                 *glob.glob(os.path.join(glob.escape(DATA_DIR), "meta.7z*"))]
 
     @staticmethod
     def _remove_files(*paths: str) -> None:
         for path in paths:
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path, ignore_errors=True)
+                continue
             try:
                 os.remove(path)
             except OSError:
                 pass
+
+    @classmethod
+    def _drop_unfinished_syncs(cls) -> None:
+        """What a sync that was cut off (a crash, an empty battery) left. A running one is only minutes old."""
+        for path in glob.glob(os.path.join(glob.escape(DATA_DIR), "meta.7z*")):
+            try:
+                if time.time() - os.path.getmtime(path) > 3600:
+                    cls._remove_files(path)
+            except OSError:
+                pass
+
+    @staticmethod
+    def _take_meta(folder: str) -> bool:
+        """Takes the game list, the covers and the notes out of a sync's unpacked archive. The archive may hold
+        anything, so only plain files with the names FrameLoad looks for go into DATA_DIR. False without a list."""
+        game_list = next((path for path in (os.path.join(folder, "GameList.txt"), os.path.join(folder, "VRP-GameList.txt"))
+                          if _is_plain_file(path)), None)
+        found = [(game_list, os.path.join(DATA_DIR, "GameList.txt")), (game_list, GAMELIST_FILE)] if game_list else []
+        for sub, wanted in ((".meta/thumbnails", _is_cover), (".meta/notes", _is_note)):
+            source, target = os.path.join(folder, sub), os.path.join(DATA_DIR, sub)
+            if not os.path.isdir(source) or not is_inside(source, folder):
+                continue
+            os.makedirs(target, exist_ok=True)
+            if is_inside(target, DATA_DIR):
+                found += [(os.path.join(source, name), os.path.join(target, name)) for name in os.listdir(source)
+                          if wanted(name) and _is_plain_file(os.path.join(source, name))]
+        try:
+            for source, target in found:
+                fresh = f"{source}.new"  # still in the sync's folder: a link in the target's place is replaced, not followed
+                shutil.copyfile(source, fresh)
+                os.replace(fresh, target)
+        except OSError as e:  # e.g. a full drive
+            print(f"[FrameLoad] Could not keep everything the mirror's list came with: {e}")
+        return bool(game_list)
 
     def test_mirror_connection(self) -> dict:
         """Test connectivity to the configured mirror using rclone."""
@@ -276,30 +335,19 @@ class VrpMirror:
                 _vrsrc.install_rclone(status_callback)
 
             if _vrsrc.rclone_available():
-                meta_archive = os.path.join(DATA_DIR, "meta.7z")
-                fetched = _vrsrc.fetch_meta_archive(base_url, password, meta_archive, status_callback,
-                                                    cancel_check=ended)
-                if fetched and not ended():
-                    try:
-                        extract_archive(meta_archive, DATA_DIR, password=password)
-                        if os.path.isfile(meta_archive):
-                            os.remove(meta_archive)
-                    except Exception as e:
-                        print(f"[FrameLoad] meta.7z extract notice: {e}")
+                self._drop_unfinished_syncs()
+                with tempfile.TemporaryDirectory(prefix="meta.7z-", dir=DATA_DIR, ignore_cleanup_errors=True) as folder:
+                    meta_archive, unpacked = os.path.join(folder, "meta.7z"), os.path.join(folder, "files")
+                    os.mkdir(unpacked)
+                    if (_vrsrc.fetch_meta_archive(base_url, password, meta_archive, status_callback, cancel_check=ended)
+                            and not ended()):
+                        try:
+                            extract_archive(meta_archive, unpacked, password=password)
+                        except Exception as e:
+                            print(f"[FrameLoad] meta.7z extract notice: {e}")
 
-                    with self._lock:  # the switch waits until this list is either shown or dropped
-                        if ended():
-                            self._remove_files(*self._synced_files())
-                        else:
-                            # Ensure both GameList.txt and VRP-GameList.txt are present
-                            extracted_gamelist = os.path.join(DATA_DIR, "GameList.txt")
-                            if os.path.isfile(extracted_gamelist):
-                                try:
-                                    shutil.copy2(extracted_gamelist, GAMELIST_FILE)
-                                except OSError:
-                                    pass
-
-                            if self.parse_gamelist_file():
+                        with self._lock:  # the switch waits until this list is either shown or dropped
+                            if not ended() and self._take_meta(unpacked) and self.parse_gamelist_file():
                                 if status_callback:
                                     status_callback(f"Catalog synced from vrSrc mirror! {len(self.games)} titles.")
                                 return True

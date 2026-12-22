@@ -2961,9 +2961,9 @@ html { scrollbar-gutter: stable; }
   background: rgb(var(--accent-rgb) / 0.14);
   color: var(--accent-cyan);
 }
-.download-state.completed { background: rgb(var(--ok-rgb) / 0.15); color: var(--accent-emerald); }
+.download-state.completed, .download-state.waiting_for_game { background: rgb(var(--ok-rgb) / 0.15); color: var(--accent-emerald); }
 .download-state.error { background: rgb(var(--danger-rgb) / 0.15); color: #ff8fa8; }
-.download-state.paused { background: rgb(var(--warn-rgb) / 0.15); color: var(--accent-amber); }
+.download-state.paused, .download-state.waiting { background: rgb(var(--warn-rgb) / 0.15); color: var(--accent-amber); }
 .download-detail {
   margin: 4px 0 10px;
   font-size: 0.88rem;
@@ -2971,7 +2971,7 @@ html { scrollbar-gutter: stable; }
   overflow-wrap: anywhere;
 }
 .progress-fill.error { background: var(--accent-danger); }
-.download-item-card .download-actions { flex: none; }
+.download-item-card .download-actions { flex: none; max-width: 100%; flex-wrap: wrap; }
 
 /* Library: Recently Played shelf */
 .section-title {

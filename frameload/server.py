@@ -47,7 +47,7 @@ from .catalog.downloader import DownloadConflict, Downloader
 from .catalog.vrp_mirror import VrpMirror
 from .config import ANCHOR_DIR, Config, DATA_DIR, MIRROR_OFF, has_own_mirror, mirror_enabled
 from .installer.artwork import image_extension
-from .installer import hand_tracking, porting, release_script
+from .installer import hand_tracking, placing, porting, release_script
 from .system import perf, power
 from .installer.lepton_quest import LeptonInstaller, find_release_obb
 from .installer.package_loader import PackageLoader
@@ -65,7 +65,7 @@ from .manager.tuning import TuningManager
 from .manager.uninstaller import Uninstaller
 from .manager.updates import UpdateManager
 from .system import access, steam_session
-from .system.fsutil import is_valid_package
+from .system.fsutil import GameBusy, is_valid_package
 from .system.protocol import PendingLinks, ProtocolHandler
 from .system.steamos import (
     ensure_host_podman_fixes,
@@ -868,6 +868,9 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 self.send_json({"success": True, "task": task.to_dict()})
             except DownloadConflict as e:
                 self.send_json({"error": str(e), "code": "already_downloading"}, status=HTTPStatus.CONFLICT)
+            except placing.InstalledElsewhere as e:
+                self.send_json({"error": str(e), "code": "installed_elsewhere", "device_id": e.device_id},
+                               status=HTTPStatus.CONFLICT)
             except Exception as e:
                 import traceback
                 traceback.print_exc()
@@ -1131,6 +1134,9 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             source_path = body.get("source_path") or body.get("apk_path", "")
             try:
                 res = PackageLoader.inspect_source(source_path)
+                # Where the app is installed already: the form chooses that drive.
+                places = placing.installed_places(res.get("package_name"))
+                res["installed_on"] = {k: places[0][k] for k in ("device_id", "device_name")} if places else None
                 self.send_json({"success": True, "inspection": res})
             except Exception as e:
                 self.send_json({"error": str(e)}, status=HTTPStatus.BAD_REQUEST)
@@ -1145,8 +1151,11 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 self.send_json({"error": f"Path not found: {source_path}"}, status=HTTPStatus.BAD_REQUEST)
                 return
             res: Dict[str, Any] = {}
-            error = ""
+            refusal: Dict[str, Any] = {}
+            status = HTTPStatus.INTERNAL_SERVER_ERROR
             try:
+                # An app that is installed on another drive is refused, unless the request wants a second copy of it.
+                second_copy = body.get("second_copy") is True
                 # Copying a large game takes a while: the headset must not fall asleep in the middle.
                 with power.busy(f"Installing {title or os.path.basename(source_path.rstrip('/'))}"):
                     refresh_keep_awake(self.downloader)
@@ -1156,6 +1165,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                         obb_path=obb_path,
                         device_id=device_id,
                         force_flat=force_flat,
+                        target_anchor=StorageManager.resolve_anchor(device_id) if second_copy else None,
                     )
                 try:
                     res["porting"] = porting.auto_port(res)
@@ -1163,11 +1173,16 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                     res["porting"] = {"needed": True, "started": False, "reason": "error", "error": str(e)}
                 file_manager.discard_upload(source_path)  # a received upload has served its purpose
                 res["steam"] = steam_session.status()
+            except placing.InstalledElsewhere as e:
+                refusal = {"error": str(e), "code": "installed_elsewhere", "device_id": e.device_id}
+                status = HTTPStatus.CONFLICT
+            except GameBusy as e:
+                refusal, status = {"error": str(e), "code": "game_busy"}, HTTPStatus.CONFLICT
             except Exception as e:
-                error = str(e) or type(e).__name__
+                refusal = {"error": str(e) or type(e).__name__}
             refresh_keep_awake(self.downloader)  # held on only for a porting job the install started
-            if error:
-                self.send_json({"error": error}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+            if refusal:
+                self.send_json(refusal, status=status)
             else:
                 self.send_json(res)
         elif path == "/api/installed/mods/inject":
@@ -1527,7 +1542,6 @@ def on_download_complete(task) -> None:
     game = task.game
     from_source = game.kind == "flat" and bool(game.source) and game.source != "link"
     origin = app_origin(game) if from_source else ({"source": "link"} if game.source == "link" else None)
-    target_device = getattr(task, "device_id", None) or config.get("storage", {}).get("default_device_id", "internal")
     try:
         installed = LeptonInstaller.install_quest_game(
             package_name=game.package_name,
@@ -1538,7 +1552,7 @@ def on_download_complete(task) -> None:
             # The server fetches this picture itself: only from the built-in sources (an added repository's
             # host is checked on FrameLoad's own connections only). The APK's own icon is used first anyway.
             icon_url=game.thumbnail_url if from_source and game.source in BUILTIN_SOURCE_IDS else "",
-            device_id=target_device,
+            device_id=task.device_id if task.device_chosen else None,
             origin=origin,
             expected_package=game.package_name if from_source else None,
         )
@@ -1547,9 +1561,11 @@ def on_download_complete(task) -> None:
         try:
             # The release's install.txt (PortalVR: its game files in /sdcard/source).
             package = installed.get("package") or game.package_name
-            dep = InstalledManager.get_game(package) or {}
-            base = dep.get("base") or installed.get("anchor")
-            script = release_script.run(task.extracted_path, package, base) if base else None
+            script = None
+            if release_script.find_script(task.extracted_path):
+                # Still not to be started: this puts game files in place too.
+                with placing.target(package, game.name, os.path.dirname(installed["anchor"])) as place:
+                    script = release_script.run(task.extracted_path, package, place.base)
             if script and script["failed"]:
                 task.status_detail = f"Installed, but {len(script['failed'])} step(s) of its install.txt failed"
         except Exception as script_exc:
@@ -1560,6 +1576,8 @@ def on_download_complete(task) -> None:
         except Exception as port_exc:  # the install itself succeeded
             print(f"[FrameLoad] Could not start porting {game.name}: {port_exc}")
         print(f"{GREEN}✔ [Auto-Install Success]: {game.name} installed successfully!{RESET}")
+    except GameBusy:
+        raise  # it runs, or something else is being done to it: the downloader installs it later
     except Exception as exc:
         task.status = "error"
         task.error_message = str(exc)

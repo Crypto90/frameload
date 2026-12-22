@@ -26,6 +26,8 @@ import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..config import CACHE_DIR, FRAMELOAD_DIR, Config
+from ..system.fsutil import GameBusy
+from . import placing
 from .apk_analysis import inspect_apk
 
 FRAMEPORT_REPO = "spoopyghosty0/frameport"
@@ -337,6 +339,8 @@ def port_installed_game(package: str, log: Log) -> Dict[str, Any]:
     current = os.path.join(base, "lepton-app", "game.apk")
     original = os.path.join(base, UNPORTED_APK)
     source = original if os.path.isfile(original) else current
+    if placing.is_running(package):  # known now, not after minutes of converting
+        raise placing.GameRunning(dep.get("title", package), package)
 
     ported = port_apk(source, package, log)
 
@@ -460,6 +464,9 @@ def port_as_quest3(log: Log, frameport_version: str) -> List[str]:
         try:
             port_installed_game(game["package"], log)
             done.append(game["package"])
+        except GameBusy as e:  # it was started meanwhile: tried again later
+            log(str(e))
+            continue
         except Exception as e:  # the old build still works: keep it
             log(f"{game['title']}: {e}")
         # Recorded once the attempt is over: a port cut off by a restart is tried again.
@@ -506,6 +513,9 @@ def port_with_patch(log: Log, frameport_version: str) -> List[str]:
         try:
             port_installed_game(game["package"], log)
             done.append(game["package"])
+        except GameBusy as e:
+            log(str(e))
+            continue
         except Exception as e:
             log(f"{game['title']}: {e}")
         _set_flags(game["package"], patch_ported_with=game["tag"])
@@ -517,6 +527,8 @@ def port_and_record(package: str, log: Log) -> Dict[str, Any]:
     repeat a port that takes minutes and fails the same way until FramePort changes or the user asks."""
     try:
         return port_installed_game(package, log)
+    except GameBusy:
+        raise  # says nothing about the port: it is tried again
     except Exception as e:
         _set_flags(package, port_failed=True, port_error=str(e)[:500], port_pending=False, port_requested=False)
         raise
