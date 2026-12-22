@@ -32,6 +32,7 @@ from .apk_analysis import inspect_apk
 
 FRAMEPORT_REPO = "spoopyghosty0/frameport"
 RELEASE_API = f"https://api.github.com/repos/{FRAMEPORT_REPO}/releases/latest"
+RELEASE_BY_VERSION = f"https://api.github.com/repos/{FRAMEPORT_REPO}/releases/tags/v{{version}}"
 VENV_DIR = os.path.join(FRAMELOAD_DIR, "frameport-venv")
 FRAMEPORT_HOME = os.path.join(FRAMELOAD_DIR, "frameport-home")
 STAGING_DIR = os.path.join(CACHE_DIR, "port-source")
@@ -152,14 +153,18 @@ def status() -> Dict[str, Any]:
 
 def latest_wheel() -> Tuple[str, str]:
     """(version, download URL) of FramePort's command-line wheel in its newest release."""
-    req = urllib.request.Request(RELEASE_API, headers={"User-Agent": "FrameLoad", "Accept": "application/vnd.github+json"})
+    return _release_wheel(RELEASE_API)
+
+
+def _release_wheel(url: str) -> Tuple[str, str]:
+    req = urllib.request.Request(url, headers={"User-Agent": "FrameLoad", "Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(req, timeout=30) as resp:
         release = json.load(resp)
     for asset in release.get("assets", []):
         name = asset.get("name", "")
         if name.startswith("frameport-") and name.endswith("-py3-none-any.whl"):
             return release.get("tag_name", ""), asset["browser_download_url"]
-    raise PortingError("FramePort's latest release has no command-line wheel.")
+    raise PortingError("FramePort's release has no command-line wheel.")
 
 
 def _keys_dir() -> str:
@@ -211,16 +216,17 @@ def _install_without_optional(pip: List[str], venv_python: str, wheel: str, log:
     return code, out
 
 
-def _pip_install(wheel: str, log: Log) -> None:
-    """Installs or upgrades FramePort's wheel in FrameLoad's own Python environment."""
+def _pip_install(wheel: str, log: Log, again: bool = False) -> None:
+    """Installs or upgrades FramePort's wheel in FrameLoad's own Python environment. again: the version that is
+    installed already, to get its files back (pip's --upgrade alone does nothing then)."""
     venv_python = os.path.join(os.path.dirname(_venv_cli()), "python.exe" if os.name == "nt" else "python")
     if not os.path.isfile(venv_python):
         code, out = _run([sys.executable or "python3", "-m", "venv", VENV_DIR], log, 300)
         if code:
             raise PortingError("Could not create a Python environment for FramePort: " + out[-400:])
     pip = [venv_python, "-m", "pip", "install", "--disable-pip-version-check", "--no-cache-dir", "--upgrade"]
-    code, out = _run(pip + [wheel], log, 1800)
-    if code:
+    code, out = _run(pip + (["--force-reinstall", "--no-deps"] if again else []) + [wheel], log, 1800)
+    if code and not again:
         code, out = _install_without_optional(pip, venv_python, wheel, log)
     if code or not os.path.isfile(_venv_cli()):
         raise PortingError("pip could not install FramePort: " + out[-600:])
@@ -262,6 +268,28 @@ def update(log: Log, wheel: str, version: str) -> Dict[str, Any]:
     return result
 
 
+def repair_adapter(version: str, log: Log) -> None:
+    """Installs FrameLoad's own FramePort again when an older FrameLoad left FramePort 1.4.0's adapter in it
+    (framebridge_patch.has_old_adapter). Done once per FramePort version; when it could not be installed, the next
+    port after RETRY_SECONDS tries again. The port goes on either way."""
+    from . import framebridge_patch
+
+    if not version or not framebridge_patch.has_old_adapter(VENV_DIR):
+        return
+    last = _state().get("adapter_repair") or {}
+    if last.get("version") == version and (last.get("done") or time.time() - last.get("time", 0) < RETRY_SECONDS):
+        return
+    attempt = {"version": version, "time": time.time()}
+    _save_state(adapter_repair=attempt)
+    log(f"FramePort {version} still has the adapter of FramePort 1.4.0. Installing FramePort {version} again...")
+    try:
+        _pip_install(_release_wheel(RELEASE_BY_VERSION.format(version=version))[1], log, again=True)
+    except (OSError, ValueError, KeyError, PortingError) as e:
+        log(f"That did not work, so this game gets the old adapter: {e}")
+        return
+    _save_state(adapter_repair={**attempt, "done": True})
+
+
 def _stage(apk_path: str, package: str) -> str:
     """A folder holding only this game's APK, the layout `frameport scan` expects."""
     folder = os.path.join(STAGING_DIR, package)
@@ -294,8 +322,10 @@ def port_apk(apk_path: str, package: str, log: Log) -> str:
 
     if cli[0] == _venv_cli():  # FrameLoad's own FramePort: its adapter may get FrameLoad's patches
         from . import framebridge_patch
+        version = _cli_version(cli)
         try:
-            framebridge_patch.ensure(_cli_version(cli), VENV_DIR, log)
+            repair_adapter(version, log)
+            framebridge_patch.ensure(version, VENV_DIR, log)
         except OSError as e:
             log(f"FrameBridge patch skipped: {e}")
 

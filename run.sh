@@ -16,6 +16,14 @@ LOG_FILE="$DATA_DIR/server.log"
 
 mkdir -p "$DATA_DIR"
 
+# systemctl --user needs the session's bus, which a pipe or an SSH shell may not have set.
+if [[ -z "${XDG_RUNTIME_DIR:-}" && -d "/run/user/$(id -u)" ]]; then
+    export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+fi
+if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" && -S "${XDG_RUNTIME_DIR:-}/bus" ]]; then
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
+fi
+
 is_server_alive() {
     python3 -c "
 import urllib.request, sys
@@ -27,17 +35,31 @@ except Exception:
 " >/dev/null 2>&1
 }
 
+is_server_process() {
+    local args=()
+    [[ "$1" =~ ^[0-9]+$ && -r "/proc/$1/cmdline" ]] || return 1
+    mapfile -d '' -t args 2>/dev/null < "/proc/$1/cmdline" || return 1
+    [[ "${args[0]:-}" == *python* && "${args[*]:1:3}" == "-m frameload.cli serve" ]]
+}
+
+# Stops the server that this script started itself. The pid file outlives a restart of the headset, and its number
+# can belong to any program by then: only a process that is FrameLoad's server is stopped.
+stop_own_server() {
+    local pid=""
+    if [[ -f "$PID_FILE" ]]; then read -r pid < "$PID_FILE" || true; fi
+    if is_server_process "$pid"; then
+        kill "$pid" 2>/dev/null || true
+        for _ in {1..50}; do  # until it is gone (or a zombie): then it has let go of the port
+            [[ -e "/proc/$pid/stat" && "$(cat "/proc/$pid/stat" 2>/dev/null)" != *") Z "* ]] || break
+            sleep 0.1
+        done
+    fi
+    rm -f "$PID_FILE"
+}
+
 start_daemon_if_needed() {
     if is_server_alive; then
         return 0
-    fi
-
-    # Set systemd environment if in a subshell without XDG_RUNTIME_DIR
-    if [[ -z "${XDG_RUNTIME_DIR:-}" && -d "/run/user/$(id -u)" ]]; then
-        export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-    fi
-    if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" && -S "${XDG_RUNTIME_DIR:-}/bus" ]]; then
-        export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
     fi
 
     # Try starting via systemd user service first
@@ -50,13 +72,7 @@ start_daemon_if_needed() {
     fi
 
     # Fallback: start direct background process
-    if [[ -f "$PID_FILE" ]]; then
-        OLD_PID=$(cat "$PID_FILE" 2>/dev/null || echo "")
-        if [[ -n "$OLD_PID" ]] && kill -0 "$OLD_PID" 2>/dev/null; then
-            kill "$OLD_PID" 2>/dev/null || true
-            sleep 0.5
-        fi
-    fi
+    stop_own_server
 
     nohup /usr/bin/python3 -m frameload.cli serve --host 0.0.0.0 --port "$PORT" > "$LOG_FILE" 2>&1 &
     echo $! > "$PID_FILE"
@@ -94,14 +110,12 @@ if [[ "${1:-}" == "--daemon" ]]; then
 fi
 
 if [[ "${1:-}" == "--kill" ]]; then
-    if [[ -f "$PID_FILE" ]]; then
-        PID=$(cat "$PID_FILE" 2>/dev/null || echo "")
-        if [[ -n "$PID" ]]; then
-            kill "$PID" 2>/dev/null || true
-            rm -f "$PID_FILE"
-        fi
-    fi
+    stop_own_server
     systemctl --user stop frameload.service 2>/dev/null || true
+    if is_server_alive; then
+        printf "A FrameLoad server still runs at %s. If you started it in a terminal ('frameload serve'), stop it there.\n" "$URL" >&2
+        exit 1
+    fi
     printf "FrameLoad server stopped.\n"
     exit 0
 fi

@@ -4,10 +4,13 @@ FramePort copies its prebuilt adapter, artifacts/<abi>/libopenxr_loader_generic.
 Before a port FrameLoad puts its patched build of that adapter there, but only while the file is byte for byte the
 one the FramePort release ships (the build's ORIGINAL_SHA256SUMS). The patched build comes from FrameLoad's
 release framebridge-<version>-p<n> (find_build) and is checked against that release's SHA256SUMS before it is used; the original is
-kept beside it (<name>.frameload-original) and put back when there is no patch for the installed FramePort. Every
-other case (another FramePort, a FramePort run from PATH, no network) ports exactly as before.
+kept beside it (<name>.frameload-original), with a note of which file FrameLoad put there (<name>.frameload-patch).
+The original goes back when there is no patch for the installed FramePort, but only over exactly that file: FramePort
+updates itself, and an original kept from before belongs to the older version. Every other case (another FramePort, a
+FramePort run from PATH, no network) ports exactly as before.
 
-A ported game whose APK carries the patch logs it ("wait_balance:" is in the library), see has_patch().
+A ported game whose APK carries the patch, or FramePort's own fix for the same games (1.4.1 and later), logs it
+("wait_balance:" is in the library), see has_patch(). That text never tells whose file an adapter is.
 """
 from __future__ import annotations
 
@@ -16,15 +19,24 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import time
 import urllib.request
 from typing import Any, Callable, Dict, Optional
 
 from ..config import CACHE_DIR
+from ..system.fsutil import write_json
 
 ADAPTER = "libopenxr_loader_generic.so"
 ORIGINAL_SUFFIX = ".frameload-original"
-MARKER = b"wait_balance:"  # a log text only the patched adapter contains
+NOTE_SUFFIX = ".frameload-patch"  # {"frameport": version, "sha256": the patched file FrameLoad put there}
+MARKER = b"wait_balance:"  # a log text of adapters that can end a frame the game never began
+# FramePort 1.4.0's own adapters, the only ones FrameLoad ever patched. FrameLoad 1.5.4 to 1.6.0 could put them back
+# over those of a newer FramePort, see has_old_adapter().
+ORIGINAL_1_4_0 = {
+    "arm64-v8a": "be863bb0001bc60e9bbd691753f5c5968664ae7917b29258dd15b7a9dd1c3ade",
+    "armeabi-v7a": "2f978a24bc78a33a4162f5d35ec13d722a5a965a67772bd6128cbd6f8b0b4b17",
+}
 REPO = "Crypto90/frameload"
 RELEASES_API = f"https://api.github.com/repos/{REPO}/releases?per_page=100"
 DOWNLOAD = f"https://github.com/{REPO}/releases/download/{{tag}}/{{name}}"
@@ -108,6 +120,51 @@ def artifacts_dir(venv: str) -> Optional[str]:
     return found[-1] if found else None
 
 
+def _shipped(art: str) -> Dict[str, str]:
+    """{abi: sha256} of the adapters the installed FramePort came with, from its own artifacts/SHA256SUMS
+    ("<sha>  ./<abi>/libopenxr_loader_generic.so"); {} when it cannot be read."""
+    try:
+        with open(os.path.join(art, "SHA256SUMS"), encoding="utf-8") as f:
+            found = re.findall(r"^([0-9a-f]{64})\s+\*?(?:\./)?([\w-]+)/" + re.escape(ADAPTER) + r"\s*$", f.read(), re.M)
+    except (OSError, ValueError):
+        return {}
+    return {abi: sha for sha, abi in found}
+
+
+def has_old_adapter(venv: str) -> bool:
+    """Whether FrameLoad's FramePort has FramePort 1.4.0's adapter although it came with another one: what an older
+    FrameLoad left behind after a FramePort update. Any other unknown file is not FrameLoad's to replace."""
+    art = artifacts_dir(venv)
+    shipped = _shipped(art) if art else {}
+    for abi, sha in shipped.items():
+        path = os.path.join(art, abi, ADAPTER)
+        if sha != ORIGINAL_1_4_0.get(abi) and os.path.isfile(path) and _sha256(path) == ORIGINAL_1_4_0.get(abi):
+            return True
+    return False
+
+
+def _is_ours(path: str, current: str, shipped: Optional[str]) -> bool:
+    """Whether the adapter at path (sha256: current) is the one FrameLoad put there, with its original beside it."""
+    saved, note = path + ORIGINAL_SUFFIX, path + NOTE_SUFFIX
+    if not os.path.isfile(saved):
+        return False
+    try:
+        with open(note, encoding="utf-8") as f:
+            return json.load(f)["sha256"] == current
+    except FileNotFoundError:
+        # Patched by FrameLoad 1.6.0 or older, which left no note: the kept original must be the installed FramePort's.
+        return bool(shipped) and current != shipped and _sha256(saved) == shipped
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _forget(path: str) -> None:
+    """Removes the kept original and the note about it."""
+    for suffix in (ORIGINAL_SUFFIX, NOTE_SUFFIX):
+        if os.path.exists(path + suffix):
+            os.remove(path + suffix)
+
+
 def _download(url: str, dest: str, sha: str) -> bool:
     tmp = dest + ".part"
     try:
@@ -133,6 +190,7 @@ def ensure(version: str, venv: str, log: Log, cache: str = os.path.join(CACHE_DI
     if not art:
         return "FrameBridge patch: FramePort's artifacts were not found; porting with FramePort's own adapter"
     entry = find_build(version) if version else None
+    shipped = _shipped(art)
     lines = []
     for abi in ABIS:
         path = os.path.join(art, abi, ADAPTER)
@@ -140,16 +198,13 @@ def ensure(version: str, venv: str, log: Log, cache: str = os.path.join(CACHE_DI
         if not os.path.isfile(path):
             continue
         current = _sha256(path)
+        ours = _is_ours(path, current, shipped.get(abi))
+        if not ours:
+            _forget(path)  # FramePort wrote this file itself (an update): the original kept here is an older one's
         if not entry or not entry["patched"].get(abi):
-            # No patched build to vouch for: FramePort's own adapter. A file that still carries the patch gets the
-            # original back; one without it was replaced by FramePort itself (an update), so the copy is stale.
-            if os.path.isfile(saved):
-                with open(path, "rb") as f:
-                    ours = MARKER in f.read()
-                if ours:
-                    os.replace(saved, path)
-                else:
-                    os.remove(saved)
+            if ours:  # no patched build to vouch for: back to FramePort's own adapter
+                os.replace(saved, path)
+                _forget(path)
             continue
         want, original = entry["patched"][abi], entry["original"][abi]
         if current == want:
@@ -164,11 +219,10 @@ def ensure(version: str, venv: str, log: Log, cache: str = os.path.join(CACHE_DI
                 not _download(DOWNLOAD.format(tag=entry["tag"], name=f"libopenxr_loader_generic-{abi}.so"), cached, want):
             lines.append(f"{abi} unpatched (the patched build could not be downloaded)")
             continue
-        with open(cached, "rb") as src, open(path + ".tmp", "wb") as dst:
-            dst.write(src.read())
-        if not os.path.isfile(saved):
-            os.replace(path, saved)
-        os.replace(path + ".tmp", path)
+        shutil.copyfile(cached, path + ".tmp")
+        shutil.copyfile(path, saved)
+        write_json(path + NOTE_SUFFIX, {"frameport": version, "sha256": want})
+        os.replace(path + ".tmp", path)  # last, so that a cut in between leaves FramePort's own adapter in use
         lines.append(f"{abi} patched ({entry['tag']})")
     text = "FrameBridge patch: " + (", ".join(lines) if lines else f"none for FramePort {version or '?'}")
     log(text)
