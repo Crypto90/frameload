@@ -17,6 +17,7 @@ const state = {
   },
   // Browse > Sources (/api/app-sources); `local` is true at the headset, the only place they can be changed.
   appSources: { list: [], local: false, loaded: false },
+  mirrorEnabled: false,  // the VR game mirror: off until the player turns it on (System > Mirror Manager)
   installed: [],
   downloads: [],
   system: null,
@@ -263,7 +264,7 @@ function setupTabs() {
       if (targetId === "catalog") loadCatalog();
       else if (targetId === "library") { loadInstalled(); loadSteamStatus(); }
       else if (targetId === "storage") loadStorageOverview();
-      else if (targetId === "system") { loadSystemTelemetry(); loadHandStatus(); loadPortingStatus(); loadAccess(); loadGuard(); loadKeepAwake(); loadStartingGames(); loadCompatList(); loadGithubReports(); }
+      else if (targetId === "system") { loadSystemTelemetry(); loadMirrorStatus(); loadHandStatus(); loadPortingStatus(); loadAccess(); loadGuard(); loadKeepAwake(); loadStartingGames(); loadCompatList(); loadGithubReports(); }
       if (targetId === "system") startPerfLive(); else stopPerfLive();
 
       if (window.gamepadNav) window.gamepadNav.updateFocusables();
@@ -410,7 +411,10 @@ function currentAppSource() {
 function updateCatalogHint() {
   const hint = document.getElementById("catalog-source-hint");
   if (!hint) return;
-  if (state.catalog.kind !== "flat") { hint.textContent = "Browse public VR mirror"; return; }
+  const mirrorOff = state.catalog.kind !== "flat" && !state.mirrorEnabled;
+  const syncBtn = document.getElementById("sync-catalog-btn");
+  if (syncBtn) syncBtn.style.display = mirrorOff ? "none" : "";  // nothing to sync; the empty list says why
+  if (state.catalog.kind !== "flat") { hint.textContent = mirrorOff ? "The VR game mirror is off" : "VR games from the mirror"; return; }
   const src = currentAppSource();
   hint.textContent = state.catalog.source === "all" ? "Apps from all your sources, shown as 2D windows"
     : src ? `${src.blurb}, shown as 2D windows` : "Android apps, shown as 2D windows";
@@ -702,7 +706,7 @@ async function loadCatalog(page = 1, append = false) {
     state.catalog.page = 1;
     state.catalog.items = [];
     state.catalog.hasMore = true;
-    container.innerHTML = `<div class="loading-state">${state.catalog.kind === "flat" ? "Loading apps..." : "Scanning VR mirror catalog..."}</div>`;
+    container.innerHTML = `<div class="loading-state">${state.catalog.kind === "flat" ? "Loading apps..." : "Loading games..."}</div>`;
   }
 
   try {
@@ -723,6 +727,10 @@ async function loadCatalog(page = 1, append = false) {
     const data = await res.json();
     if (request !== state.catalog.request) return;  // the source or search changed meanwhile
 
+    if (typeof data.mirror_enabled === "boolean") {
+      state.mirrorEnabled = data.mirror_enabled;
+      updateCatalogHint();
+    }
     const newItems = data.items || [];
     state.catalog.page = data.page || 1;
     state.catalog.totalPages = data.total_pages || 1;
@@ -759,6 +767,15 @@ async function loadCatalog(page = 1, append = false) {
 }
 
 function catalogEmptyMessage(data) {
+  if (state.catalog.kind !== "flat" && !state.mirrorEnabled) {
+    return `<h3>The VR game mirror is off</h3>
+      <p>VR games are listed here only after you turn the mirror on under System &gt; Mirror Manager. You can install games you already have from Install File, and 2D apps from the 2D Apps catalog.</p>
+      <div class="empty-actions">
+        <button type="button" class="btn-primary" onclick="browseFlatApps()">Browse 2D Apps</button>
+        <button type="button" class="btn-secondary" onclick="goToTab('sideload')">Install File</button>
+        <button type="button" class="btn-secondary" onclick="showMirrorManager()">Mirror Manager</button>
+      </div>`;
+  }
   if (state.catalog.kind !== "flat") {
     return 'No VR titles match your query. Click "Sync Catalog" to refresh mirror metadata.';
   }
@@ -823,7 +840,7 @@ function renderCatalogGrid() {
   const container = document.getElementById("catalog-grid");
   if (!container) return;
   if (!state.catalog.items || state.catalog.items.length === 0) {
-    container.innerHTML = `<div class="empty-state">No VR titles match your query. Click "Sync Catalog" to refresh mirror metadata.</div>`;
+    container.innerHTML = `<div class="empty-state">${catalogEmptyMessage({ last_sync: state.catalog.lastSync })}</div>`;
     return;
   }
   const installedPkgs = new Set((state.installed || []).map(g => g.package));
@@ -3578,32 +3595,93 @@ async function loadMirrorStatus() {
     const url = document.getElementById("mirror-modal-url");
     const count = document.getElementById("mirror-modal-count");
     const clearBtn = document.getElementById("btn-clear-mirror");
+    const check = document.getElementById("mirror-enabled-check");
+    const testBtns = ["btn-test-mirror", "btn-modal-test"].map(id => document.getElementById(id)).filter(Boolean);
 
-    if (data.active_base_url) {
+    state.mirrorEnabled = data.enabled === true;
+    updateCatalogHint();
+    if (check) check.checked = state.mirrorEnabled;
+    testBtns.forEach(btn => { btn.disabled = !state.mirrorEnabled; });
+    if (clearBtn) clearBtn.style.display = data.has_custom_mirror ? "" : "none";
+    if (state.mirrorEnabled) {
       if (badge) {
-        badge.textContent = "vrSrc Mirror";
+        badge.textContent = "On";
         badge.style.background = "rgb(var(--accent-rgb) / 0.12)";
         badge.style.color = "var(--accent-cyan)";
         badge.style.border = "1px solid rgb(var(--accent-rgb) / 0.3)";
       }
-      if (text) text.textContent = `Mirror configured: ${data.active_base_url}`;
+      if (text) text.textContent = `On: ${data.active_base_url}`;
       if (url) url.textContent = data.active_base_url;
-      if (clearBtn) clearBtn.style.display = "";
     } else {
       if (badge) {
-        badge.textContent = "Built-in Catalog";
+        badge.textContent = "Off";
         badge.style.background = "rgb(var(--fg-rgb) / 0.08)";
         badge.style.color = "var(--text-muted)";
         badge.style.border = "none";
       }
-      if (text) text.textContent = "Using FrameLoad built-in catalog. Configure a VRP-compatible mirror for full live game access.";
-      if (url) url.textContent = "None (built-in catalog)";
-      if (clearBtn) clearBtn.style.display = "none";
+      if (text) text.textContent = data.has_custom_mirror ? "Off. The mirror config you applied is kept." : "";
+      if (url) url.textContent = "Off";
     }
     if (count) count.textContent = `${data.catalog_game_count.toLocaleString()} games`;
   } catch (e) {
     console.warn("Mirror status load failed:", e);
   }
+}
+
+// The one switch for the VR game mirror. It is off until the player turns it on here.
+let mirrorSwitching = false;
+async function setMirrorEnabled(enabled) {
+  const check = document.getElementById("mirror-enabled-check");
+  if (mirrorSwitching) {  // a second press while the first is on its way; disabling the box would drop its focus
+    if (check) check.checked = !enabled;
+    return;
+  }
+  mirrorSwitching = true;
+  try {
+    const data = await apiPost("/api/mirrors/enabled", { enabled });
+    showToast(data.enabled ? "The VR game mirror is on. Press Sync Catalog in Browse to load its games."
+      : `The VR game mirror is off.${canceledDownloads(data)}`, "success");
+  } catch (e) {
+    if (check) check.checked = !enabled;
+    showToast(`Error: ${e.message}`, "error");
+  } finally {
+    mirrorSwitching = false;
+  }
+  await mirrorChanged();
+}
+
+function canceledDownloads(data) {
+  const n = data.canceled_downloads || 0;
+  return n ? ` ${n} download${n === 1 ? " was" : "s were"} canceled.` : "";
+}
+
+// After the mirror was turned on or off, or its config changed: every place that shows its games.
+async function mirrorChanged() {
+  await loadMirrorStatus();
+  if (state.catalog.kind !== "flat") loadCatalog();
+  checkForUpdates(false);
+}
+
+function showMirrorManager() {
+  goToTab("system");
+  const check = document.getElementById("mirror-enabled-check");
+  if (!check) return;
+  const show = () => check.closest(".sys-card").scrollIntoView({ block: "center" });
+  show();
+  const loading = new ResizeObserver(show);  // the cards above it still load and push it down
+  loading.observe(document.getElementById("tab-system"));
+  const settled = () => loading.disconnect();
+  setTimeout(settled, 1500);
+  ["wheel", "pointerdown", "keydown"].forEach(e => window.addEventListener(e, settled, { once: true, passive: true }));
+  check.focus({ preventScroll: true });
+  if (window.gamepadNav && window.gamepadNav.setFocus) window.gamepadNav.setFocus(check);  // A presses the switch
+}
+
+function browseFlatApps() {
+  const select = document.getElementById("catalog-kind-select");
+  if (!select) return;
+  select.value = "flat";
+  select.dispatchEvent(new Event("change"));
 }
 
 function openMirrorModal() {
@@ -3699,7 +3777,7 @@ async function applyMirrorConfig() {
         resultEl.style.color = "var(--accent-cyan)";
         resultEl.textContent = `${data.message} Press Sync Catalog in Browse to load the games.`;
       }
-      loadMirrorStatus();
+      mirrorChanged();
     } else {
       showToast(data.error || "Failed to apply config", "error");
       if (resultEl) {
@@ -3759,16 +3837,17 @@ async function testMirrorConnection() {
   } catch (e) {
     showToast(`Error: ${e.message}`, "error");
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "Test Connection"; }
+    if (btn) { btn.disabled = !state.mirrorEnabled; btn.textContent = "Test Connection"; }
   }
 }
 
 async function clearMirrorConfig() {
-  if (!confirm("Reset to built-in catalog? This will remove your mirror config.")) return;
+  if (!await confirmDialog("Remove your mirror config?", "The VR game mirror is turned off as well, and downloads still coming from it are canceled.",
+    { yes: "Remove", danger: true })) return;
   try {
     const data = await apiPost("/api/mirrors/clear", {});
-    showToast(data.message || "Mirror cleared", "success");
-    loadMirrorStatus();
+    showToast((data.message || "Mirror cleared") + canceledDownloads(data), "success");
+    mirrorChanged();
     const resultEl = document.getElementById("mirror-test-result");
     if (resultEl) resultEl.style.display = "none";
     closeMirrorModal();
@@ -3783,6 +3862,9 @@ document.addEventListener("DOMContentLoaded", () => {
 });
 
 // Expose globally
+window.setMirrorEnabled = setMirrorEnabled;
+window.showMirrorManager = showMirrorManager;
+window.browseFlatApps = browseFlatApps;
 window.openMirrorModal = openMirrorModal;
 window.closeMirrorModal = closeMirrorModal;
 window.applyMirrorConfig = applyMirrorConfig;

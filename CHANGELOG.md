@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Changed
+- **The VR game mirror is off until you turn it on.** The switch is under System > Mirror Manager. While it is off, FrameLoad contacts no mirror: Browse lists no VR games, downloads and update checks skip it, and cover art is no longer looked up there. Turning it off cancels downloads still coming from it, paused ones included, and stops a running sync. **After this update it is off for everyone who had not applied a mirror config of their own**; turn it on once to keep using it. 2D apps, Install File, uploads and porting work as before.
+- **Remove My Config** (was Reset to Built-in) turns the mirror off. It used to bring FrameLoad's default mirror back at the next start.
+- **A mirror config of your own is the only mirror used.** FrameLoad could fall back to its default mirror when the config's password was plain text or its file was missing, and asked `vrpirates.wiki` for covers although you had chosen another mirror.
+
+---
+
 ## [v1.6.0] - 2026-10-29
 
 ### Changed

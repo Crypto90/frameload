@@ -46,7 +46,7 @@ from .catalog.app_sources import BUILTIN as BUILTIN_SOURCE_IDS
 from .catalog.app_sources import AppSources, RepoCatalog, RepoUnavailable, app_origin, switch_refusal
 from .catalog.downloader import DownloadConflict, Downloader
 from .catalog.vrp_mirror import VrpMirror
-from .config import ANCHOR_DIR, Config, DATA_DIR
+from .config import ANCHOR_DIR, Config, DATA_DIR, MIRROR_OFF, has_own_mirror, mirror_enabled
 from .installer.artwork import image_extension
 from .installer import hand_tracking, porting, release_script
 from .system import perf, power
@@ -294,6 +294,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                     page=page, 
                     per_page=per_page
                 )
+                res["mirror_enabled"] = mirror_enabled()
             self.send_json(res)
         elif path == "/api/catalog/categories":
             source = self.app_source_param(params.get("source", ["fdroid"])[0])
@@ -558,6 +559,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             custom_mirrors = config["mirrors"].get("custom_mirrors", [])
             active_mirror = custom_mirrors[0] if custom_mirrors else {}
             self.send_json({
+                "enabled": mirror_enabled(),
                 "active_base_url": self.mirror.base_url,
                 "active_catalog_url": config["mirrors"].get("catalog_url", ""),
                 "catalog_game_count": len(self.mirror.games),
@@ -634,6 +636,13 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 "mode": kb_cfg.get("mode", "auto"),
             })
         elif path == "/api/diagnostics/mirror":
+            if not mirror_enabled():
+                self.send_json({"success": False, "error": MIRROR_OFF}, status=HTTPStatus.CONFLICT)
+                return
+            if has_own_mirror():  # this checks FrameLoad's default mirror, which is not in use then
+                self.send_json({"success": False, "error": "You use a mirror of your own. Test it with Test Connection "
+                                                           "in System > Mirror Manager."}, status=HTTPStatus.CONFLICT)
+                return
             base_url = "https://go.srcdl1.xyz"
             api_key = "a329d018062813601d60cc6936a4f75ffde4a1ef38349a9973eb9720f9e8a457"
             rclone = os.path.expanduser("~/.local/share/frameload/bin/rclone")
@@ -753,10 +762,25 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                     return
                 self.send_json(self.app_sources.sync(source))
                 return
+            if kind and not mirror_enabled():
+                self.send_json({"success": False, "message": MIRROR_OFF, "total_games": 0})
+                return
             success = self.mirror.sync_catalog()
             if not kind:
-                self.fdroid.sync()
-            self.send_json({"success": success, "total_games": len(self.mirror.games) + len(self.fdroid.games)})
+                apps = self.fdroid.sync()
+                success = success or (not mirror_enabled() and bool(apps))  # the mirror being off is no failure
+            answer = {"success": success, "total_games": len(self.mirror.games) + len(self.fdroid.games)}
+            if not success and not mirror_enabled():  # turned off while the sync was running
+                answer["message"] = MIRROR_OFF
+            self.send_json(answer)
+        elif path == "/api/mirrors/enabled":
+            # The VR game mirror is off until the player turns it on (System > Mirror Manager).
+            if not isinstance(body.get("enabled"), bool):
+                self.send_json({"error": "enabled must be true or false"}, status=HTTPStatus.BAD_REQUEST)
+                return
+            self.mirror.set_enabled(body["enabled"])
+            canceled = 0 if body["enabled"] else self.downloader.cancel_mirror_tasks()
+            self.send_json({"success": True, "enabled": mirror_enabled(), "canceled_downloads": canceled})
         elif path == "/api/mirrors/apply":
             # Accept a vrp-public.json dict with baseUri + password
             config_json = body.get("config", body)  # supports {config:{...}} or direct
@@ -772,7 +796,9 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             self.send_json(result)
         elif path == "/api/mirrors/clear":
             self.mirror.clear_mirror_config()
-            self.send_json({"success": True, "message": "Mirror config cleared. Using built-in catalog."})
+            canceled = self.downloader.cancel_mirror_tasks()
+            self.send_json({"success": True, "canceled_downloads": canceled,
+                            "message": "Your mirror config was removed and the VR game mirror is off."})
         elif path == "/api/mirrors/install-rclone":
             messages = []
             ok = self.mirror.install_rclone(lambda m: messages.append(m))
@@ -783,6 +809,9 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             result = self.mirror.apply_mirror_config({"baseUri": base_url, "password": password})
             self.send_json(result)
         elif path == "/api/catalog/import":
+            if not mirror_enabled():  # the list's games can only be downloaded from a mirror
+                self.send_json({"error": MIRROR_OFF}, status=HTTPStatus.CONFLICT)
+                return
             content = body.get("content", "")
             format_type = body.get("format", "gamelist")
             if format_type == "json":

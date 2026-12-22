@@ -119,6 +119,9 @@ class ProtocolHandler:
 
         if action == "sync":
             from ..catalog.vrp_mirror import VrpMirror
+            from ..config import MIRROR_OFF, mirror_enabled
+            if not mirror_enabled():  # a link never turns it on
+                return {"success": False, "action": "sync", "error": MIRROR_OFF}
             return {"success": VrpMirror().sync_catalog(), "action": "sync"}
 
         return {"success": False, "error": f"Unknown action: {action}"}

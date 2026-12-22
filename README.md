@@ -82,7 +82,7 @@ The fonts of the looks are bundled with FrameLoad (SIL Open Font License, see `f
   | *Needs porting first* | Built for Meta's runtime, no launcher activity, or a VR app that declares a newer Android than API 30 |
   | *Cannot run* | 32-bit only, a 2D app that needs a newer Android than Lepton's (Android 11, API 30), delivered as split APKs, or checks its own signature |
 - **Browse** has two catalogs:
-  - VR games from the catalog mirror set under System → Mirror Manager
+  - VR games from a mirror. It is **off until you turn it on** under System → Mirror Manager, and FrameLoad contacts no mirror while it is off. The mirror is run by third parties, not by FrameLoad: you are responsible for having the right to download what it offers. Turned on without a mirror config of your own, FrameLoad uses its default mirror, and it also asks `vrpirates.wiki` for covers of apps that bring none (the request names the app).
   - 2D apps from F-Droid, IzzyOnDroid, Guardian Project and repositories you add
 
   Downloads can be paused, resume after an interruption and install by themselves when they finish. The Downloads tab shows each one with its picture, its state (Downloading, Unpacking, Installing, Installed, Failed) and the time left.
@@ -537,7 +537,7 @@ frameload inject-mod <package> <zip-or-folder> [--name "Song"] [--subpath <folde
 frameload handle-url "frameload://launch?package=<package>"
 frameload allow-host <name> [--remove]
 
-# Browse catalog
+# VR game mirror (only while it is on: System > Mirror Manager)
 frameload sync
 frameload search "<name>"
 
@@ -614,6 +614,7 @@ Almost everything is set in the dashboard. FrameLoad keeps its settings in `~/.l
 | :--- | :--- | :--- |
 | `ui.skin` / `ui.daylight` | `"a"` / `"light"` | The look (`a`-`f`) and Daylight's mode (System → Appearance) |
 | `ui.close_on_vr_start` | `false` | Close FrameLoad's window when a VR game shows its first picture (System → Starting Games) |
+| `mirrors.enabled` | `null` | Use the VR game mirror (System → Mirror Manager). `null` means you have not chosen: off, unless you had applied a mirror config of your own before this setting existed |
 | `app_sources.disabled` | `[]` | 2D app sources hidden from Browse (Browse → Sources → Show in Browse) |
 | `app_sources.custom` | `[]` | Repositories you added: `id`, `name`, `url`, `fingerprint` (the SHA-256 of the key their app list must be signed with) and `added` |
 | `app_sources.order` | `["fdroid", "izzyondroid", "guardian"]` | Order of the sources; an app listed by several sources is shown from the first one in **All sources** unless it is installed from another |

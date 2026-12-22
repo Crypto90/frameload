@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import base64
+import glob
 import json
 import os
 import shutil
+import threading
 import time
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional
 
-from ..config import Config, DATA_DIR
+from ..config import Config, DATA_DIR, MIRROR_OFF, has_own_mirror, mirror_enabled
 from .extractor import extract_archive
 from .models import CatalogGame
 from . import vrsrc as _vrsrc
@@ -18,24 +20,91 @@ CATALOG_CACHE_FILE = os.path.join(DATA_DIR, "catalog_cache.json")
 GAMELIST_FILE = os.path.join(DATA_DIR, "VRP-GameList.txt")
 
 
+def _decode_password(raw: str) -> str:
+    """Mirror configs carry the password base64-encoded (VRP/vrSrc format) or as plain text."""
+    if raw:
+        try:
+            candidate = base64.b64decode(raw + "==").decode("utf-8")
+            if candidate.isprintable() and 4 <= len(candidate) <= len(raw):
+                return candidate
+        except Exception:
+            pass
+    return raw
+
+
 class VrpMirror:
     def __init__(self) -> None:
         self.config = Config.get()
-        self.base_url: str = "https://go.srcdl1.xyz"
-        self.password: str = "gL59VfgPxoHR"
+        self._lock = threading.RLock()  # the switch, the config and the list change together
+        # Empty while the mirror is off: no address to contact and no games to list.
+        self.base_url: str = ""
+        self.password: str = ""
         self.games: List[CatalogGame] = []
         self.games_by_id: Dict[str, CatalogGame] = {}
         self.games_by_pkg: Dict[str, CatalogGame] = {}
-        self.update_mirror_config()
-        self.load_cache()
+        if mirror_enabled():
+            self.update_mirror_config()
+            self.load_cache()
+
+    def set_enabled(self, on: bool) -> None:
+        """The player's switch (System > Mirror Manager). A mirror config they applied is kept while it is off."""
+        with self._lock:
+            if on and not has_own_mirror():
+                self._adopt_saved_config()
+            self.config["mirrors"]["enabled"] = on
+            self.config.save()
+            if on:
+                self.update_mirror_config()
+                self.load_cache()
+            else:
+                self._forget()
+
+    def _forget(self) -> None:
+        self.base_url = ""
+        self.password = ""
+        self.games = []
+        self.games_by_id = {}
+        self.games_by_pkg = {}
+
+    def _adopt_saved_config(self) -> None:
+        """A config the player applied earlier outlives a lost or reset config.json: it stays their own mirror,
+        with its Remove button, instead of passing for FrameLoad's default."""
+        try:
+            with open(os.path.join(DATA_DIR, "vrp-public.json"), "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            base_uri = saved["baseUri"].strip().rstrip("/")
+            if base_uri:
+                self.config["mirrors"]["custom_mirrors"] = [
+                    {"base_uri": base_uri, "password": str(saved.get("password") or "")}]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+
+    def _show(self, games: List[CatalogGame], save: bool = False) -> bool:
+        """Lists these games. Not while the mirror is off: a sync can still be running when it is turned off."""
+        with self._lock:
+            if not mirror_enabled():
+                return False
+            self.games = games
+            self.games_by_id = {g.id: g for g in games}
+            self.games_by_pkg = {g.package_name: g for g in games}
+            if save:
+                self.save_cache()
+            return True
 
     def update_mirror_config(self) -> bool:
         """Fetches vrp-public.json or custom mirror config to get active baseUri and password."""
+        if has_own_mirror():
+            # The address the player chose or none: never FrameLoad's default mirror in its place.
+            own = self.config["mirrors"]["custom_mirrors"]
+            own = own[0] if isinstance(own, list) and isinstance(own[0], dict) else {}
+            self.base_url = str(own.get("base_uri") or "").rstrip("/")
+            self.password = _decode_password(str(own.get("password") or ""))
+            return bool(self.base_url)
+
         urls = self.config["mirrors"].get("vrp_config_urls", [])
 
-        # Check local vrp-public.json in DATA_DIR or FRAMELOAD_DIR first
+        # Check local vrp-public.json in FRAMELOAD_DIR first
         local_candidates = [
-            os.path.join(DATA_DIR, "vrp-public.json"),
             os.path.join(os.path.dirname(DATA_DIR), "vrp-public.json"),
             os.path.join(os.path.dirname(__file__), "vrp-public.json"),
         ]
@@ -76,7 +145,7 @@ class VrpMirror:
         return False
 
     def apply_mirror_config(self, config_data: dict) -> dict:
-        """Apply a vrp-public.json config dict (baseUri + password).
+        """Apply a vrp-public.json config dict (baseUri + password). Applying one turns the mirror on.
         Accepts base64-encoded passwords (VRP/vrSrc format) or plain text."""
         base_uri = config_data.get("baseUri", "").strip().rstrip("/")
         raw_pw = config_data.get("password", "").strip()
@@ -84,25 +153,18 @@ class VrpMirror:
         if not base_uri:
             return {"success": False, "error": "Missing baseUri in config"}
 
-        # Detect if password is base64-encoded (vrSrc format)
-        decoded_pw = raw_pw
-        if raw_pw:
-            try:
-                candidate = base64.b64decode(raw_pw + "==").decode("utf-8")
-                if candidate.isprintable() and 4 <= len(candidate) <= len(raw_pw):
-                    decoded_pw = candidate
-            except Exception:
-                pass
+        with self._lock:
+            self.base_url = base_uri
+            self.password = _decode_password(raw_pw)
+            self.save_mirror_config(base_uri, raw_pw)
 
-        self.base_url = base_uri
-        self.password = decoded_pw
-        self.save_mirror_config(base_uri, raw_pw)
+            self.config["mirrors"]["custom_mirrors"] = [{"base_uri": base_uri, "password": raw_pw}]
+            self.config["mirrors"]["enabled"] = True
+            self.config.save()
+            if not self.games:  # it was off: the catalog synced earlier shows again
+                self.load_cache()
 
-        self.config["mirrors"]["custom_mirrors"] = [{"base_uri": base_uri, "password": raw_pw}]
-        self.config.save()
-
-        return {"success": True, "base_url": self.base_url,
-                "message": f"Mirror configured: {self.base_url}"}
+        return {"success": True, "base_url": base_uri, "message": f"Mirror configured: {base_uri}"}
 
     def save_mirror_config(self, base_uri: str, password_b64: str) -> None:
         """Persist vrp-public.json to DATA_DIR for future sessions."""
@@ -115,40 +177,35 @@ class VrpMirror:
             print(f"[FrameLoad] Could not save mirror config: {e}")
 
     def clear_mirror_config(self) -> None:
-        """Remove saved mirror config and reset to built-in catalog."""
-        self.base_url = ""
-        self.password = ""
-        self.config["mirrors"]["custom_mirrors"] = []
-        self.config.save()
-        
-        # Remove vrp-public.json config
-        config_path = os.path.join(DATA_DIR, "vrp-public.json")
-        if os.path.isfile(config_path):
+        """Remove the player's mirror config and turn the mirror off. FrameLoad's default mirror does not
+        take over: that needs the switch."""
+        with self._lock:
+            self.config["mirrors"]["custom_mirrors"] = []
+            self.config["mirrors"]["enabled"] = False
+            self.config.save()
+            # The config, the mirror's game list in every form a sync leaves it, and rclone's copy of the address.
+            self._remove_files(os.path.join(DATA_DIR, "vrp-public.json"), CATALOG_CACHE_FILE,
+                               os.path.join(DATA_DIR, ".rclone", "vrsrc.conf"), *self._synced_files())
+            self._forget()
+
+    @staticmethod
+    def _synced_files() -> List[str]:
+        """What a sync leaves on disk, a partly downloaded archive included."""
+        return [os.path.join(DATA_DIR, "GameList.txt"), GAMELIST_FILE,
+                *glob.glob(os.path.join(glob.escape(DATA_DIR), "meta.7z*"))]
+
+    @staticmethod
+    def _remove_files(*paths: str) -> None:
+        for path in paths:
             try:
-                os.remove(config_path)
+                os.remove(path)
             except OSError:
                 pass
-                
-        # Clear catalog cache
-        if os.path.isfile(CATALOG_CACHE_FILE):
-            try:
-                os.remove(CATALOG_CACHE_FILE)
-            except OSError:
-                pass
-        
-        # Clear VRP-GameList.txt
-        if os.path.isfile(GAMELIST_FILE):
-            try:
-                os.remove(GAMELIST_FILE)
-            except OSError:
-                pass
-        
-        self.games = []
-        self.games_by_id = {}
-        self.games_by_pkg = {}
 
     def test_mirror_connection(self) -> dict:
         """Test connectivity to the configured mirror using rclone."""
+        if not mirror_enabled():
+            return {"success": False, "error": MIRROR_OFF}
         if not self.base_url:
             return {"success": False, "error": "No mirror configured"}
         return _vrsrc.test_connection(self.base_url, self.password)
@@ -169,7 +226,7 @@ class VrpMirror:
                 with open(CATALOG_CACHE_FILE, "r", encoding="utf-8") as f:
                     raw = json.load(f)
                 if raw and isinstance(raw, list) and len(raw) > 0:
-                    self.games = []
+                    games = []
                     for item in raw:
                         g = CatalogGame(
                             name=item["name"],
@@ -186,10 +243,9 @@ class VrpMirror:
                             rating_count=int(item.get("rating_count", 0)),
                             notes=item.get("notes", ""),
                         )
-                        self.games.append(g)
-                    self.games_by_id = {g.id: g for g in self.games}
-                    self.games_by_pkg = {g.package_name: g for g in self.games}
-                    if len(self.games) >= 50:
+                        games.append(g)
+                    self._show(games)
+                    if len(games) >= 50:
                         return
             except Exception as e:
                 print(f"[FrameLoad] Error loading catalog cache: {e}")
@@ -201,8 +257,16 @@ class VrpMirror:
 
     def sync_catalog(self, status_callback: Optional[Callable[[str], None]] = None) -> bool:
         """Synchronizes catalog from online endpoints or GitHub raw updates with graceful fallback."""
+        if not mirror_enabled():
+            if status_callback:
+                status_callback(MIRROR_OFF)
+            return False
         if status_callback:
             status_callback("Connecting to catalog service...")
+        base_url, password = self.base_url, self.password
+
+        def ended() -> bool:  # turned off, or another mirror applied, while this was running
+            return not mirror_enabled() or self.base_url != base_url
 
         # 0. Try vrSrc mirror via rclone if configured (meta.7z with game list)
         if self.base_url:
@@ -213,26 +277,38 @@ class VrpMirror:
 
             if _vrsrc.rclone_available():
                 meta_archive = os.path.join(DATA_DIR, "meta.7z")
-                if _vrsrc.fetch_meta_archive(self.base_url, self.password, meta_archive, status_callback):
+                fetched = _vrsrc.fetch_meta_archive(base_url, password, meta_archive, status_callback,
+                                                    cancel_check=ended)
+                if fetched and not ended():
                     try:
-                        extract_archive(meta_archive, DATA_DIR, password=self.password)
+                        extract_archive(meta_archive, DATA_DIR, password=password)
                         if os.path.isfile(meta_archive):
                             os.remove(meta_archive)
                     except Exception as e:
                         print(f"[FrameLoad] meta.7z extract notice: {e}")
 
-                    # Ensure both GameList.txt and VRP-GameList.txt are present
-                    extracted_gamelist = os.path.join(DATA_DIR, "GameList.txt")
-                    if os.path.isfile(extracted_gamelist):
-                        try:
-                            shutil.copy2(extracted_gamelist, GAMELIST_FILE)
-                        except OSError:
-                            pass
+                    with self._lock:  # the switch waits until this list is either shown or dropped
+                        if ended():
+                            self._remove_files(*self._synced_files())
+                        else:
+                            # Ensure both GameList.txt and VRP-GameList.txt are present
+                            extracted_gamelist = os.path.join(DATA_DIR, "GameList.txt")
+                            if os.path.isfile(extracted_gamelist):
+                                try:
+                                    shutil.copy2(extracted_gamelist, GAMELIST_FILE)
+                                except OSError:
+                                    pass
 
-                    if self.parse_gamelist_file():
-                        if status_callback:
-                            status_callback(f"Catalog synced from vrSrc mirror! {len(self.games)} titles.")
-                        return True
+                            if self.parse_gamelist_file():
+                                if status_callback:
+                                    status_callback(f"Catalog synced from vrSrc mirror! {len(self.games)} titles.")
+                                return True
+
+        if ended():
+            if status_callback:
+                status_callback("The mirror was changed during the sync. Sync the catalog again."
+                                if mirror_enabled() else MIRROR_OFF)
+            return False
 
         # 1. Check online raw JSON catalog endpoints (GitHub updates or custom catalog URL)
         remote_json_urls: List[str] = []
@@ -267,11 +343,7 @@ class VrpMirror:
                                     notes=item.get("notes", ""),
                                 )
                                 new_games.append(g)
-                            if new_games:
-                                self.games = new_games
-                                self.games_by_id = {g.id: g for g in new_games}
-                                self.games_by_pkg = {g.package_name: g for g in new_games}
-                                self.save_cache()
+                            if new_games and self._show(new_games, save=True):
                                 if status_callback:
                                     status_callback(f"Catalog updated from remote! {len(self.games)} titles available.")
                                 return True
@@ -372,11 +444,7 @@ class VrpMirror:
                     new_games.append(game)
 
             if new_games:
-                self.games = new_games
-                self.games_by_id = {g.id: g for g in new_games}
-                self.games_by_pkg = {g.package_name: g for g in new_games}
-                self.save_cache()
-                return True
+                return self._show(new_games, save=True)
         except Exception as e:
             print(f"[FrameLoad] Error parsing {target_path}: {e}")
 

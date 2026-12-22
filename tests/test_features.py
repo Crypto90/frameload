@@ -174,8 +174,9 @@ class TestNewMergedFeatures(unittest.TestCase):
             self.assertTrue(res["success"])
             self.assertEqual(res["action"], "launch")
 
-        # 4. frameload://sync
-        with patch("frameload.catalog.vrp_mirror.VrpMirror.sync_catalog", return_value=True):
+        # 4. frameload://sync (refused while the VR game mirror is off: test_mirror_opt_in.py)
+        with patch("frameload.catalog.vrp_mirror.VrpMirror.sync_catalog", return_value=True), \
+                patch("frameload.config.mirror_enabled", return_value=True):
             res = ProtocolHandler.handle_url("frameload://sync")
             self.assertTrue(res["success"])
             self.assertEqual(res["action"], "sync")

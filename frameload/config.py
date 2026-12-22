@@ -42,6 +42,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "allowed_hosts": [],
     },
     "mirrors": {
+        # The VR game mirror is off until the player turns it on (System > Mirror Manager): see mirror_enabled().
+        "enabled": None,
         "catalog_url": "",
         "vrp_config_urls": [
             "https://raw.githubusercontent.com/Crypto90/frameload/main/frameload/catalog/vrp-public.json"
@@ -126,6 +128,8 @@ class Config:
                 with open(CONFIG_FILE, "r", encoding="utf-8") as f:
                     saved = json.load(f)
                     self._deep_update(self._config, saved)
+                    if not isinstance(self._config["mirrors"], dict):  # a wrong hand edit: the mirror stays off
+                        self._config["mirrors"] = copy.deepcopy(DEFAULT_CONFIG["mirrors"])
             except Exception as e:
                 print(f"[FrameLoad] Error loading config: {e}")
 
@@ -153,3 +157,23 @@ class Config:
     @property
     def raw(self) -> Dict[str, Any]:
         return self._config
+
+
+MIRROR_OFF = "The VR game mirror is off. Turn it on under System > Mirror Manager to use it."
+
+
+def mirror_enabled() -> bool:
+    """Whether the player turned the VR game mirror on. Nothing contacts a mirror while this is False.
+
+    None means nobody has chosen yet. That is off, except where a mirror config was applied by hand before
+    this switch existed (up to v1.6.0): that player did choose a mirror."""
+    mirrors = Config.get()["mirrors"]
+    choice = mirrors.get("enabled")
+    if choice is None:
+        return bool(mirrors.get("custom_mirrors"))
+    return choice is True
+
+
+def has_own_mirror() -> bool:
+    """Whether the player applied a mirror config of their own. FrameLoad's default mirror is not used then."""
+    return bool(Config.get()["mirrors"].get("custom_mirrors"))

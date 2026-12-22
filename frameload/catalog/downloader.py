@@ -10,7 +10,7 @@ import time
 import urllib.request
 from typing import Callable, Dict, List, Optional
 
-from ..config import CACHE_DIR, Config, DATA_DIR
+from ..config import CACHE_DIR, Config, DATA_DIR, has_own_mirror, mirror_enabled
 from .extractor import extract_archive
 from .models import CatalogGame, DownloadTask
 
@@ -104,6 +104,14 @@ class Downloader:
             task.eta_seconds = 0
             task.status_detail = "Canceled"
             return True
+
+    def cancel_mirror_tasks(self) -> int:
+        """The player turned the VR game mirror off: ends what is still coming from it. Apps from an app
+        source and link downloads have an address of their own and go on."""
+        with self._lock:
+            ids = [t.id for t in self.tasks.values()
+                   if not t.game.download_url and t.status in ("queued", "downloading", "paused")]
+        return sum(self.cancel_task(task_id) for task_id in ids)
 
     def pause_task(self, task_id: str) -> bool:
         with self._lock:
@@ -230,12 +238,16 @@ class Downloader:
             self._execute_direct_download(task)
             return
 
+        if not mirror_enabled():
+            raise RuntimeError("The VR game mirror is off. Turn it on under System > Mirror Manager, or install the "
+                               "game's APK from the Install File tab.")
+
         from .vrp_mirror import VrpMirror
 
         mirror = VrpMirror()
         mirror.update_mirror_config()
 
-        if not mirror.base_url or mirror.base_url == "https://vrpirates.wiki":
+        if not has_own_mirror() and (not mirror.base_url or mirror.base_url == "https://vrpirates.wiki"):
             # If default wiki, try vrsrc direct URL
             mirror.base_url = "https://go.srcdl1.xyz"
 
@@ -295,6 +307,8 @@ class Downloader:
                     candidate_keys.append(k)
 
             for key in candidate_keys:
+                if task.status in ("canceled", "paused"):
+                    return
                 part_idx = 1
                 first_url = f"{base_uri}/{key}/{key}.7z.{part_idx:03d}"
                 is_multipart = True
@@ -346,6 +360,8 @@ class Downloader:
                         break
 
         if not downloaded_parts:
+            if task.status in ("canceled", "paused"):
+                return
             raise RuntimeError("No files were downloaded.")
 
         # Decompression stage

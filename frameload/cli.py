@@ -50,6 +50,7 @@ class ColorArgumentParser(argparse.ArgumentParser):
 
 
 from .catalog.vrp_mirror import VrpMirror
+from .config import MIRROR_OFF, mirror_enabled
 from .installer.package_loader import PackageLoader
 from .manager.installed import InstalledManager
 from .manager.launcher import GameLauncher
@@ -214,9 +215,12 @@ def main() -> None:
             success = mirror.sync_catalog(status_callback=print)
             if success:
                 print_ok("Done.")
-            else:
+            elif mirror_enabled():  # when it is off, sync_catalog has just said so
                 print_err("Failed to sync catalog.")
         elif args.command == "search":
+            if not mirror_enabled():
+                print_err(MIRROR_OFF)
+                return
             mirror = VrpMirror()
             res = mirror.search(query=args.query)
             items = res.get("items", [])
