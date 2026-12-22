@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from ..catalog.extractor import drop_links
 from ..config import DATA_DIR
-from .installed import InstalledManager
+from .installed import InstalledManager, away
 
 LAYOUT_VERSION = 15  # 15: launch.sh says so when FrameLoad is just updating the game
 # 14: APKs judged again against Lepton's Android 11 (API 30)
@@ -263,7 +263,7 @@ def migrate_installs() -> Dict[str, List[str]]:
             continue
         dep = InstalledManager.get_game(game["package"]) or {}
         # Games installed by FramePort share the folder; their files are FramePort's to manage.
-        if dep.get("installed_by") != "frameload" or dep.get("layout_version", 1) >= LAYOUT_VERSION:
+        if dep.get("installed_by") != "frameload" or dep.get("layout_version", 1) >= LAYOUT_VERSION or away(dep):
             continue
         try:
             report[game["package"]] = migrate_game(game, bases)

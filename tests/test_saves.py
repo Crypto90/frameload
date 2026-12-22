@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -22,10 +23,15 @@ sys.path.insert(0, HERE)
 from axml_builder import manifest, write_apk  # noqa: E402
 
 from frameload import cli, config  # noqa: E402
+from frameload.installer import placing  # noqa: E402
+from frameload.installer.lepton_quest import LeptonInstaller  # noqa: E402
 from frameload.manager import backup, installed, sessions, storage  # noqa: E402
 from frameload.manager.backup import DamagedBackup, SaveBackupManager  # noqa: E402
 from frameload.manager.installed import InstalledManager  # noqa: E402
+from frameload.manager.launcher import GameLauncher  # noqa: E402
+from frameload.manager.mods import ModManager  # noqa: E402
 from frameload.manager.storage import StorageManager  # noqa: E402
+from frameload.manager.tuning import TuningManager  # noqa: E402
 from frameload.manager.uninstaller import Uninstaller  # noqa: E402
 from frameload.system import fsutil, shortcuts, steam_session  # noqa: E402
 from frameload.system.steam_vdf import vdf_decode, vdf_encode  # noqa: E402
@@ -276,6 +282,81 @@ class TestMove(SavesCase):
         self.assertTrue(os.path.isdir(folder))
         self.assertTrue(all(d["unusable"] for d in StorageManager.move_targets(PKG)["devices"]))
 
+    def test_a_setting_saved_at_any_moment_of_a_move_stays(self):
+        moments = {
+            "copied": ("frameload.system.fsutil.unshare", fsutil.unshare),
+            "compared": ("frameload.system.fsutil._aside", fsutil._aside),  # its second call: the original goes
+            "deleted": ("frameload.system.fsutil.remove_tree", fsutil.remove_tree),
+            "launcher": ("frameload.system.shortcuts.move_shortcut", shortcuts.move_shortcut),
+            "shortcut": ("frameload.system.shortcuts.register_game_in_steam", shortcuts.register_game_in_steam),
+        }
+        # The first is saved before. 80 and 72 take as many bytes; the others change what else is written.
+        for change in ({"refresh_rate": 80}, {"refresh_rate": 120, "scale": 1.4}, {"foveation": "fixed", "text_input": True}):
+            for moment, (name, real) in moments.items():
+                with self.subTest(moment=moment, change=change):
+                    folder = self.game(self.internal, framebridge=True, settings={"refresh_rate": 72, "scale": 1.3},
+                                       layout_version=15)
+                    write(os.path.join(folder, "settings.conf"), "scale=1.30\nrefresh_rate=72\nmine=1\n")
+                    self.shortcut(folder)
+                    saved, threads = [], []
+
+                    def save(*args, **kwargs):
+                        result = real(*args, **kwargs)
+                        threads.append(threading.Thread(
+                            target=lambda: saved.append(TuningManager.save_game_tuning(PKG, change))))
+                        threads[-1].start()
+                        threads[-1].join(0.2 if moment == "compared" else 10)  # it waits while the folders change places
+                        return result
+                    with patch(name, side_effect=save):
+                        res = StorageManager.move_game(PKG, "ext_SD")
+                    for t in threads:
+                        t.join(10)
+                    self.assertTrue(res["moved"] and saved, res)
+                    new = os.path.join(self.card(), PKG)
+                    dep = json.loads(read(os.path.join(new, "deployment.json")))
+                    self.assertEqual({k: dep["settings"].get(k) for k in change}, change)
+                    self.assertEqual((dep["anchor"], dep["base"], dep["device_id"]), (new, new, "ext_SD"))
+                    self.assertNotIn("moved_from", dep)
+                    self.assertEqual((self.names(self.internal), self.names(self.card())), ([], [PKG]))
+                    launcher, conf = read(os.path.join(new, "launch.sh")), read(os.path.join(new, "settings.conf"))
+                    self.assertIn(f"app_dir={new}\n", launcher)
+                    self.assertEqual("FDM_DEBUG" in launcher, "foveation" in change)
+                    self.assertIn(f"refresh_rate={change.get('refresh_rate', 72)}\n", conf)
+                    self.assertIn("mine=1\n", conf)
+                    self.assertEqual(os.path.exists(os.path.join(new, "lepton-app", "lepton-show-flatscreen")),
+                                     "text_input" in change)
+                    shutil.rmtree(new)
+
+    def test_a_setting_saved_while_a_returned_card_is_put_right_stays(self):
+        old = self.game(self.card(), device_id="ext_SD")
+        self.shortcut(old)
+        os.rename(os.path.join(self.media, "SD"), os.path.join(self.media, "SD1"))
+        real = shortcuts.move_shortcut
+
+        def save(*args):
+            TuningManager.save_game_tuning(PKG, {"refresh_rate": 120})
+            return real(*args)
+        with patch.object(shortcuts, "move_shortcut", save):
+            StorageManager.repair_returned_games()
+        dep = json.loads(read(os.path.join(self.card("SD1"), PKG, "deployment.json")))
+        self.assertEqual((dep["settings"], dep["device_id"], "moved_from" in dep), ({"refresh_rate": 120}, "ext_SD1", False))
+
+    def test_what_the_end_of_a_session_writes_does_not_stop_the_move(self):
+        folder = self.game(self.internal)
+        write(os.path.join(folder, ".launch_error"), "an earlier start")
+        real = fsutil.unshare
+
+        def copy(args, timeout=3600):
+            result = real(args, timeout)
+            if args[0] == "cp":  # the launcher of the game the move has just stopped
+                write(os.path.join(folder, ".session_end"), "1 2 137\n")
+                os.remove(os.path.join(folder, ".launch_error"))
+            return result
+        with patch("frameload.system.fsutil.unshare", side_effect=copy):
+            self.assertTrue(StorageManager.move_game(PKG, "ext_SD")["moved"])
+        self.assertEqual(read(os.path.join(self.card(), PKG, ".session_end")), "1 2 137\n")
+        self.assertFalse(os.path.exists(os.path.join(self.card(), PKG, ".launch_error")))
+
     def test_a_move_that_breaks_after_the_files_moved_is_finished_later(self):
         folder = self.game(self.internal)
         self.shortcut(folder)
@@ -359,8 +440,13 @@ class TestBackup(SavesCase):
             self.assertIsNone(SaveBackupManager.backup_before_change(PKG))
         self.assertEqual(self.archives(), good)
         os.environ["FAKE_TAR"] = "one"
-        partial = [SaveBackupManager.backup_before_change(PKG)["filename"] for _ in range(4)]
-        self.assertEqual(self.archives(), good + partial)
+        for number in range(1, 7):
+            last = SaveBackupManager.backup_before_change(PKG)["filename"]
+            index = json.loads(read(os.path.join(self.backups, "automatic.json")))
+            partial = index[backup.INCOMPLETE]
+            self.assertEqual((len(partial), partial[-1]), (min(number, backup.AUTO_KEEP), last))  # nor add up without end
+            self.assertEqual(index[PKG], good + partial)
+            self.assertEqual(self.archives(), sorted(good + partial))
         os.environ["FAKE_TAR"] = ""
         newest = SaveBackupManager.backup_before_change(PKG)["filename"]  # the ones that lack files go first
         self.assertEqual(self.archives(), good[1:] + [newest])
@@ -414,6 +500,24 @@ class TestBackup(SavesCase):
         self.assertTrue(SaveBackupManager.restore_backup(PKG, res["filename"]))
         self.assertEqual(os.path.getsize(self.save), 200_000)
 
+    def test_a_restore_needs_room_only_for_what_is_added(self):
+        song = os.path.join(self.internal, PKG, "lepton-data", "external", "song.dat")
+        with open(song, "wb") as f:
+            f.write(os.urandom(3 << 20))
+        name = SaveBackupManager.backup_saves(PKG)["filename"]
+        for podman in (fsutil.podman, lambda: None):
+            with patch("frameload.manager.backup.shutil.disk_usage", return_value=shutil._ntuple_diskusage(9, 8, 1 << 20)), \
+                    patch("frameload.system.fsutil.podman", podman):
+                write(self.save, "damaged")
+                self.assertTrue(SaveBackupManager.restore_backup(PKG, name))
+                self.assertEqual(os.path.getsize(self.save), 200_000)
+                write(self.save, "damaged")
+                os.remove(song)
+                with self.assertRaisesRegex(OSError, "needs 3 MB more, and the game's drive has 1 MB free. Nothing was"):
+                    SaveBackupManager.restore_backup(PKG, name)
+                self.assertEqual(read(self.save), "damaged")
+            SaveBackupManager.restore_backup(PKG, name)
+
     def test_a_game_being_moved_is_not_backed_up_or_updated(self):
         out = []
 
@@ -461,13 +565,32 @@ class TestUninstall(SavesCase):
         self.assertIn(f"Save backup: {PKG}_save_", out.getvalue())
         self.assertEqual(self.names(self.internal), [])
 
-    def test_a_linked_folder_is_not_followed(self):
-        real = self.game(os.path.join(self.tmp, "elsewhere"))
-        os.symlink(real, os.path.join(self.internal, PKG))
+    def test_of_a_linked_folder_only_the_link_goes(self):
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        folder = os.path.join(self.internal, PKG)
+        real = self.game(elsewhere, anchor=folder, base=folder)
+        for keep_saves in (True, False):
+            os.symlink(real, folder)
+            self.shortcut(folder)
+            res = Uninstaller.uninstall(PKG, keep_saves=keep_saves)
+            self.assertTrue(res["success"], res)
+            self.assertIn(f"are still in {real}. Delete that folder", res["warning"])
+            self.assertEqual((self.names(self.internal), self.tiles()), ([], []))
+            self.assertEqual(read(self.save_of(elsewhere)), "level 9")
+        self.assertEqual(len(SaveBackupManager.list_backups(PKG)), 1)
+        write(folder, "a file")
         res = Uninstaller.uninstall(PKG)
         self.assertFalse(res["success"])
-        self.assertIn("link", res["error"])
-        self.assertTrue(os.path.isfile(self.save_of(os.path.join(self.tmp, "elsewhere"))))
+        self.assertIn("not a folder but a file", res["error"])
+
+    def test_a_steam_list_that_cannot_be_written_does_not_hide_that_the_game_is_gone(self):
+        folder = self.game(self.card())
+        self.shortcut(folder)
+        with patch.object(shortcuts, "backup_vdf", side_effect=OSError(28, "No space left on device", self.vdf)):
+            res = Uninstaller.uninstall(PKG)
+        self.assertEqual((res["success"], res["error"], res["steam_shortcut_removed"]), (True, "", False))
+        self.assertEqual(res["warning"], "Game is still shown in your Steam library (No space left on device): remove it there.")
+        self.assertFalse(os.path.exists(folder))
 
     def test_no_saves_counts_only_when_the_data_folder_is_there(self):
         folder = self.game(self.internal, save="")
@@ -554,12 +677,260 @@ class TestRemoveFrameLoadWithGames(SavesCase):
         self.purge(keep_backups=False)
         self.assertFalse(os.path.exists(self.internal))
 
+    def test_the_newest_backup_is_the_one_of_the_game_not_of_its_copy(self):
+        for library, other in ((self.internal, self.card()), (self.card(), self.internal)):
+            folder = self.game(library)
+            shutil.copytree(folder, os.path.join(other, PKG))
+            write(self.save_of(library), "level 12")
+            res = self.purge()
+            self.assertEqual((res["games_removed_count"], res["games_kept_count"]), (2, 0))
+            saves = []
+            for entry in SaveBackupManager.list_backups(PKG):
+                with tarfile.open(os.path.join(self.backups, entry["filename"])) as tar:
+                    saves.append(tar.extractfile(f"internal/{PKG}/files/save.dat").read())
+            self.assertEqual(saves, [b"level 12", b"level 9"])
+            shutil.rmtree(self.backups)
+            os.makedirs(self.internal)
+            os.makedirs(self.card())
+
     def test_a_card_under_another_path(self):
         self.game(self.card())
         os.rename(os.path.join(self.media, "SD"), os.path.join(self.media, "SD1"))
         res = self.purge()
         self.assertEqual((res["games_removed_count"], res["games_kept_count"]), (1, 0))
         self.assertEqual(len(SaveBackupManager.list_backups(PKG)), 1)
+
+
+class TestTwoFolders(SavesCase):
+    """Two drives have a folder of the same game: a copy made by hand, a move that was cut off, two installs. The one
+    that is played is the game, whatever is done to it, and nothing happens to the other one unsaid."""
+
+    def libraries(self):
+        """Both directions: (library of the game, the other one, its drive)."""
+        return ((self.internal, self.card(), "ext_SD"), (self.card(), self.internal, "internal"))
+
+    def pair(self, library, other, save="level 12", played=1_700_000_100, **record):
+        """A game that is played on after its folder was copied to the other library."""
+        folder = self.game(library, device_id="internal" if library == self.internal else "ext_SD", **record)
+        write(os.path.join(folder, ".last_played"), "1700000000\n")
+        copy = os.path.join(other, PKG)
+        shutil.copytree(folder, copy)
+        write(self.save_of(library), save)
+        if played:
+            write(os.path.join(folder, ".last_played"), f"{played}\n")
+        self.shortcut(folder)
+        return folder, copy
+
+    def clear(self):
+        for library in (self.internal, self.card()):
+            shutil.rmtree(os.path.join(library, PKG), True)
+
+    def assert_is_the_game(self, folder, save):
+        """For every action: the folder its launcher and Steam tile start."""
+        self.assertEqual(InstalledManager.get_game(PKG)["anchor"], folder)
+        self.assertEqual([g["anchor"] for g in InstalledManager.list_installed()], [folder])
+        self.assertEqual(os.path.join(placing.installed_places(PKG)[0]["path"], PKG), folder)
+        self.assertEqual(read(os.path.join(folder, "launch.sh")).partition("app_dir=")[2].split("\n")[0], folder)
+        self.assertEqual([exe for exe, _ in self.tiles()], [f"{folder}/launch.sh"])
+        res = SaveBackupManager.backup_saves(PKG)
+        with tarfile.open(res["path"]) as tar:
+            self.assertEqual(tar.extractfile(f"internal/{PKG}/files/save.dat").read().decode(), save)
+
+    def test_a_copy_made_by_hand(self):
+        for library, other, drive in self.libraries():
+            for played in (0, 5, 1_700_000_100):  # not since, with a clock that was wrong, later
+                with self.subTest(library=library, played=played):
+                    folder, copy = self.pair(library, other, played=played)
+                    self.assert_is_the_game(folder, "level 12")
+                    before = read(os.path.join(copy, "deployment.json"))
+                    TuningManager.save_game_tuning(PKG, {"foveation": "fixed"})
+                    self.assertEqual(StorageManager.repair_returned_games(), [])
+                    self.assert_is_the_game(folder, "level 12")
+                    self.assertEqual(json.loads(read(os.path.join(folder, "deployment.json")))["settings"], {"foveation": "fixed"})
+                    self.assertEqual(read(os.path.join(copy, "deployment.json")), before)
+                    with self.assertRaisesRegex(FileExistsError, "already holds files"):
+                        StorageManager.move_game(PKG, drive)
+                    self.clear()
+
+    def test_a_move_of_an_older_version_that_was_cut_off_while_it_copied(self):
+        for library, other, _ in self.libraries():
+            for missing in ("lepton-data", "lepton-app/game.apk", "launch.sh", "deployment.json"):
+                with self.subTest(library=library, missing=missing):
+                    folder, copy = self.pair(library, other, played=0)
+                    path = os.path.join(copy, missing)
+                    shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
+                    self.assert_is_the_game(folder, "level 12")
+                    StorageManager.repair_returned_games()
+                    self.assert_is_the_game(folder, "level 12")
+                    self.clear()
+
+    def test_a_move_of_an_older_version_that_was_cut_off_while_it_deleted_the_original(self):
+        for library, other, _ in self.libraries():
+            for gone in ("lepton-data", "lepton-app/game.apk", "launch.sh", f"lepton-data/internal/{PKG}/files/save.dat",
+                         ".last_played", "lepton-app/obb/main.1.obb"):
+                with self.subTest(library=library, gone=gone):
+                    self.clear()
+                    rest = self.game(library)
+                    write(os.path.join(rest, "lepton-app", "obb", "main.1.obb"))
+                    write(os.path.join(rest, ".last_played"), "1700000000\n")
+                    copy = os.path.join(other, PKG)
+                    shutil.copytree(rest, copy)
+                    self.shortcut(rest)
+                    path = os.path.join(rest, gone)
+                    shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
+
+                    self.assertEqual(InstalledManager.get_game(PKG)["anchor"], copy)
+                    self.assertEqual(StorageManager.repair_returned_games(), [])
+                    self.assert_is_the_game(copy, "level 9")
+                    [left] = [n for n in self.names(library) if PKG in n]
+                    self.assertTrue(left.startswith(f".moved-{PKG}~"))
+                    StorageManager.move_game(PKG, "internal" if library == self.internal else "ext_SD")
+                    self.assert_is_the_game(rest, "level 9")
+                    self.assertEqual((self.names(library), self.names(other)), ([PKG], []))
+
+    def test_a_card_from_another_headset_does_not_replace_the_game(self):
+        folder = self.game(self.internal, save="", time=1_790_000_000.5)  # never played, so it has less than the other
+        self.shortcut(folder)
+        theirs = self.game(self.card(), time=1_780_000_000.5, anchor=folder, base=folder)
+        write(os.path.join(theirs, ".last_played"), "1700000000")
+        for record in ({}, {"anchor": os.path.join(self.internal, "com.other.game"), "time": 1_790_000_000.5}):
+            other = self.game(self.internal, "com.other.game", time=1_790_000_000.5)
+            os.remove(os.path.join(other, "launch.sh"))
+            dep = json.loads(read(os.path.join(theirs, "deployment.json")))
+            write(os.path.join(theirs, "deployment.json"), json.dumps({**dep, **record}))
+            StorageManager.repair_returned_games()
+            self.assertEqual(InstalledManager.get_game(PKG)["anchor"], folder)
+            self.assertEqual(self.tiles(), [(f"{folder}/launch.sh", 77)])
+            self.assertEqual(self.names(self.internal), ["com.other.game", PKG])
+            shutil.rmtree(other)
+
+    def test_a_move_that_was_cut_off_when_both_folders_were_there(self):
+        class Killed(BaseException):
+            pass
+        self.other_drive()
+        for library, other, drive in self.libraries():
+            with self.subTest(library=library):
+                self.clear()
+                folder = self.game(library)
+                self.shortcut(folder)
+                with patch.object(fsutil, "set_aside", side_effect=Killed), self.assertRaises(Killed):
+                    StorageManager.move_game(PKG, drive)
+                self.assertEqual((self.names(library), self.names(other)), ([PKG], [PKG]))
+                self.assert_is_the_game(folder, "level 9")
+                StorageManager.repair_returned_games()
+                self.assert_is_the_game(folder, "level 9")
+
+    def test_a_card_that_came_back_under_another_path_and_a_copy(self):
+        folder, copy = self.pair(self.card(), self.internal)
+        os.rename(os.path.join(self.media, "SD"), os.path.join(self.media, "SD1"))
+        game = os.path.join(self.card("SD1"), PKG)
+        self.assertEqual(InstalledManager.get_game(PKG)["anchor"], game)
+        before = read(os.path.join(copy, "deployment.json"))
+        StorageManager.repair_returned_games()
+        self.assert_is_the_game(game, "level 12")
+        self.assertEqual(read(os.path.join(copy, "deployment.json")), before)
+
+    def test_a_copy_does_not_stand_in_for_the_game_while_its_card_is_out(self):
+        folder, copy = self.pair(self.card(), self.internal)
+        os.rename(os.path.join(self.media, "SD"), os.path.join(self.tmp, "SD"))
+        before = {name: read(os.path.join(copy, name)) for name in ("deployment.json", "launch.sh")}
+        self.assertEqual(StorageManager.repair_returned_games(), [])
+        os.makedirs(os.path.join(self.media, "USB"))
+        for action in (lambda: SaveBackupManager.backup_saves(PKG), lambda: StorageManager.move_game(PKG, "ext_USB"),
+                       lambda: SaveBackupManager.restore_backup(PKG, f"{PKG}_save_20260101_000000.tar.gz"),
+                       lambda: TuningManager.save_game_tuning(PKG, {"foveation": "off"}),
+                       lambda: GameLauncher.launch(PKG), lambda: placing.target(PKG, "Game").__enter__(),
+                       lambda: ModManager.inject_mod(PKG, self.vdf)):
+            with self.assertRaisesRegex(FileNotFoundError, f"Game is in {folder}, on a drive that is not connected"):
+                action()
+        self.assertEqual({name: read(os.path.join(copy, name)) for name in before}, before)
+        with patch.object(shortcuts, "register_frameload", return_value={}):
+            steam_session.resync_shortcuts()
+        self.assertEqual(self.tiles(), [(f"{folder}/launch.sh", 77)])
+
+        with patch.object(sessions, "forget") as forget:
+            res = Uninstaller.uninstall(PKG, keep_saves=True)
+        self.assertTrue(res["success"], res)
+        self.assertIn(f"Only the copy in {copy} was deleted. Game itself is in {folder}, on a drive that is not "
+                      "connected.", res["warning"])
+        forget.assert_not_called()
+        os.rename(os.path.join(self.tmp, "SD"), os.path.join(self.media, "SD"))
+        self.assert_is_the_game(folder, "level 12")
+
+    def test_going_on_with_the_copy_when_the_card_is_gone_for_good(self):
+        _, copy = self.pair(self.card(), self.internal)
+        os.rename(os.path.join(self.media, "SD"), os.path.join(self.tmp, "SD"))
+        with self.assertRaisesRegex(FileNotFoundError, f"`frameload move {PKG} internal` goes on with the copy"):
+            GameLauncher.launch(PKG)
+        self.assertTrue(StorageManager.move_game(PKG, "internal")["success"])
+        self.assert_is_the_game(copy, "level 9")
+        TuningManager.save_game_tuning(PKG, {"foveation": "off"})
+        os.rename(os.path.join(self.tmp, "SD"), os.path.join(self.media, "SD"))  # it was only lost: it was played later
+        self.assertEqual(InstalledManager.get_game(PKG)["anchor"], os.path.join(self.card(), PKG))
+
+    def test_the_library_of_an_older_home_folder_is_not_a_drive_that_is_out(self):
+        self.game(self.internal, anchor=f"/home/before/Applications/quest-frame/{PKG}",
+                  base=f"/home/before/Applications/quest-frame/{PKG}")
+        self.shortcut(f"/home/before/Applications/quest-frame/{PKG}")
+        StorageManager.repair_returned_games()
+        self.assert_is_the_game(os.path.join(self.internal, PKG), "level 9")
+
+    def test_of_two_installs_the_one_played_last(self):
+        first = self.game(self.internal, save="level 1")
+        second = self.game(self.card(), save="level 20", device_id="ext_SD", appid=78)
+        self.assertEqual(InstalledManager.get_game(PKG)["anchor"], first)
+        write(os.path.join(second, ".last_played"), "1700000000")
+        self.shortcut(second)
+        self.assert_is_the_game(second, "level 20")
+
+    def test_uninstalling_the_game_says_what_is_left(self):
+        for library, other, _ in self.libraries():
+            with self.subTest(library=library):
+                self.clear()
+                folder, copy = self.pair(library, other)
+                res = Uninstaller.uninstall(PKG, keep_saves=True)
+                self.assertTrue(res["success"], res)
+                self.assertIn(f"Another copy of Game is in {copy} (", res["warning"])
+                self.assertEqual((self.names(library), self.tiles()), ([], []))
+                with tarfile.open(os.path.join(self.backups, res["backup"])) as tar:
+                    self.assertEqual(tar.extractfile(f"internal/{PKG}/files/save.dat").read(), b"level 12")
+                started, popen = [], subprocess.Popen
+                with patch("frameload.system.steamos.is_steam_running", return_value=False), \
+                        patch.object(subprocess, "Popen", lambda cmd, *args, **kwargs: started.append(cmd)
+                                     if cmd[0] == "bash" else popen(cmd, *args, **kwargs)):
+                    GameLauncher.launch(PKG)  # it is the game now, and its own launcher starts it
+                self.assertEqual(started, [["bash", os.path.join(copy, "launch.sh")]])
+                self.assertIn(f"app_dir={copy}\n", read(os.path.join(copy, "launch.sh")))
+                self.assertEqual(Uninstaller.uninstall(PKG)["warning"], "")
+                self.assertEqual(self.names(other), [])
+
+        self.clear()
+        self.pair(self.internal, self.card())
+        os.remove(os.path.join(self.card(), PKG, "deployment.json"))  # nothing the library could show
+        self.assertIn(f"More files of Game are in {self.card()}/{PKG}. Delete that folder", Uninstaller.uninstall(PKG)["warning"])
+
+    def test_the_storage_tab_uninstalls_what_it_shows(self):
+        for library, other, drive in self.libraries():
+            with self.subTest(library=library):
+                self.clear()
+                folder, copy = self.pair(library, other)
+                grid = write(os.path.join(self.steam, "userdata", "123", "config", "grid", "77p.png"))
+                [shown] = StorageManager.get_storage_overview(drive)["games"]
+                self.assertEqual((shown["title"], shown["anchor"]), ("Game (copy)", copy))
+                here = "internal" if library == self.internal else "ext_SD"
+                self.assertEqual([g["title"] for g in StorageManager.get_storage_overview(here)["games"]], ["Game"])
+                res = StorageManager.batch_move([PKG], "ext_USB", drive)
+                self.assertRegex(res["errors"][0]["error"], "This is only a copy of Game. The game itself is on ")
+                res = StorageManager.batch_uninstall([PKG], keep_saves=True, device_id=drive)
+                self.assertEqual(res["uninstalled_count"], 1)
+                self.assertGreater(res["reclaimed_bytes"], 20_000)
+                self.assertIn(f"Only the copy in {copy} was deleted. Game itself is in {folder}.", res["results"][0]["warning"])
+                self.assertEqual(self.names(other), [])
+                self.assertTrue(os.path.isfile(grid))
+                self.assert_is_the_game(folder, "level 12")
+                res = StorageManager.batch_uninstall([PKG], device_id=drive)  # an old page: the game is not on that drive
+                self.assertEqual((res["uninstalled_count"], self.names(library)), (0, [PKG]))
+                self.assertIn("is not on that drive", res["results"][0]["error"])
 
 
 class TestReturnedCard(SavesCase):
@@ -612,7 +983,6 @@ class TestReturnedCard(SavesCase):
         self.assertEqual(self.tiles()[0], (f"{back}/launch.sh", 77))
 
     def test_a_record_written_before_the_repair_keeps_the_old_place(self):
-        from frameload.manager.tuning import TuningManager
         old = self.game(self.card(), device_id="ext_SD")
         self.shortcut(old)
         new = self.remount()
@@ -660,6 +1030,20 @@ class TestReturnedCard(SavesCase):
         res = Uninstaller.uninstall(PKG, keep_saves=True)
         self.assertTrue(res["backup_failed"])
         self.assertIn("connect it first", res["error"])
+
+    def test_an_update_before_that_leaves_one_tile_that_works(self):
+        old = self.game(self.card(), device_id="ext_SD", settings={"foveation": "fixed"})
+        self.shortcut(old)
+        new = self.remount()
+        apk = write_apk(os.path.join(self.tmp, "new.apk"), manifest(PKG, version_code=2), libs=["libmain.so"])
+        with patch("frameload.installer.lepton_quest.ArtworkManager.ensure_artwork", return_value={}):
+            res = LeptonInstaller.install_quest_game(PKG, "Game", apk)
+        self.assertEqual((res["anchor"], res["device_id"]), (new, "ext_SD1"))
+        self.assertEqual(self.tiles(), [(f"{new}/launch.sh", 77)])
+        dep = json.loads(read(os.path.join(new, "deployment.json")))
+        self.assertEqual((dep["version_code"], dep["settings"], dep["anchor"]), ("2", {"foveation": "fixed"}, new))
+        self.assertIn(f"app_dir={new}\n", read(os.path.join(new, "launch.sh")))
+        self.assertEqual(read(self.save_of(self.card("SD1"))), "level 9")
 
     def test_moving_a_game_that_was_not_put_right_yet(self):
         old = self.game(self.card())
@@ -759,6 +1143,19 @@ class TestRoutes(SavesCase):
         self.assertTrue(os.path.isfile(self.save_of(self.internal)))
         status, body = self.post("/api/installed/backup", {"package": PKG})
         self.assertEqual((status, body["complete"]), (200, True))
+
+    def test_the_storage_tab_says_which_drive_it_shows(self):
+        folder = self.game(self.internal)
+        shutil.copytree(folder, os.path.join(self.card(), PKG))
+        status, body = self.post("/api/storage/batch-move", {"packages": [PKG], "target_device_id": "internal",
+                                                             "device_id": "ext_SD"})
+        self.assertIn("only a copy", body["errors"][0]["error"])
+        status, body = self.post("/api/storage/batch-uninstall", {"packages": [PKG], "keep_saves": False,
+                                                                  "device_id": "ext_SD"})
+        self.assertEqual((status, body["uninstalled_count"]), (200, 1))
+        self.assertEqual((self.names(self.card()), self.names(self.internal)), ([], [PKG]))
+        with open(os.path.join(os.path.dirname(HERE), "frameload", "web", "static", "js", "app.js"), encoding="utf-8") as f:
+            self.assertEqual(f.read().count("device_id: state.storage.activeDeviceId })"), 2)
 
 
 if __name__ == "__main__":

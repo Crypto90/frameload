@@ -1127,7 +1127,8 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             packages = body.get("packages", [])
             keep_saves = body.get("keep_saves", False)
             try:
-                res = StorageManager.batch_uninstall(packages, keep_saves=keep_saves)
+                res = StorageManager.batch_uninstall(packages, keep_saves=keep_saves,
+                                                     device_id=str(body.get("device_id") or ""))
                 self.cancel_updates_of(packages)
                 self.send_json(res)
             except Exception as e:
@@ -1176,7 +1177,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             packages = body.get("packages", [])
             target_device = body.get("target_device_id", "internal")
             try:
-                res = StorageManager.batch_move(packages, target_device)
+                res = StorageManager.batch_move(packages, target_device, str(body.get("device_id") or ""))
                 self.send_json(res)
             except Exception as e:
                 self.send_json({"error": str(e)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)

@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional, Set
 
 from ..config import ANCHOR_DIR
 from ..installer.artwork import artwork_info
-from ..system.fsutil import is_valid_package
+from ..system.fsutil import is_valid_package, tree_stats
 
 # What deployment.json holds as text. The file comes from the drive it lies on, which can be anybody's card.
 TEXT_FIELDS = ("title", "kind", "engine", "version_name", "version_code", "xr_runtime", "hand_tracking", "headset",
@@ -61,7 +61,8 @@ def read_record(dep_path: str, place: Dict[str, Any]) -> Optional[Dict[str, Any]
         if dep.get("base") == stored:
             dep["base"] = folder  # any other base is a game's own folder elsewhere (FramePort on a card): kept
         dep["anchor"] = folder
-        dep.setdefault("moved_from", stored)
+        if "moved_from" not in dep or _has_game(stored):
+            dep["moved_from"] = stored
     dep.setdefault("base", dep["anchor"])
     dep.update(device_id=place["device_id"], device_name=place["device_name"], is_external=place["is_external"])
     return dep
@@ -73,27 +74,100 @@ def _leave_out(folder: str, why: str) -> None:
         print(f"[FrameLoad] {folder!r} is not shown in the library: {why}.")
 
 
+def _has_game(folder: str) -> bool:
+    return os.path.exists(os.path.join(folder, "deployment.json"))
+
+
+def _on_a_card(folder: str) -> bool:
+    """Whether a game's folder is on a card or USB drive (<drive>/quest-frame/<package>), going by its path alone:
+    the drive can be out. On the internal storage, also under an older home folder, it is in Applications."""
+    return os.path.basename(os.path.dirname(os.path.dirname(folder))) != "Applications"
+
+
+def _at_home(dep: Dict[str, Any]) -> bool:
+    """Whether a game's folder is where it was installed or moved to, maybe under a new path (a card is SD1 while SD
+    is taken). Else its record names another folder: it is a copy of that one, or what a move made of it."""
+    old = dep.get("moved_from")
+    return not old or old == dep["anchor"] or (bool(dep["is_external"]) == _on_a_card(old) and not _has_game(old))
+
+
+def away(dep: Dict[str, Any]) -> str:
+    """Where the game itself is when only a copy of it, or what an unfinished move had copied so far, is on the
+    internal storage and its card is not connected: that folder, else "". Nothing is to be started from such a copy
+    or saved into it: with the card back, the game there is the one that counts again."""
+    old = dep.get("moved_from")
+    return old if old and not dep["is_external"] and _on_a_card(old) and not os.path.isdir(os.path.dirname(old)) else ""
+
+
+def require_drive(dep: Dict[str, Any]) -> None:
+    """Raises FileNotFoundError when the game is on a drive that is not connected (away)."""
+    if away(dep):
+        raise FileNotFoundError(f"{dep.get('title', dep['package'])} is in {away(dep)}, on a drive that is not "
+                                "connected. Connect that drive, then try again. If you no longer have it, "
+                                f"`frameload move {dep['package']} internal` goes on with the copy that is here.")
+
+
+def pick_game(found: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Which of a game's folders on several drives is the game: the one its launcher and Steam shortcut start, so
+    the one that is played, backed up, updated, moved and uninstalled. The others are copies somebody made, what a
+    move that was cut off left (up to v1.6.0 under the game's own name), or a second install by an older version."""
+    if len(found) < 2:
+        return found[0] if found else None
+
+    game = min(found, key=lambda dep: (not _at_home(dep), -_last_played(dep["base"])))  # else the first
+    for dep in found:
+        if dep is not game and os.path.realpath(dep.get("moved_from") or "/") == os.path.realpath(game["anchor"]) \
+                and is_a_rest(game, dep):
+            return dep
+    return game
+
+
+# What every whole game has, whoever installed it, and never loses while it is not played.
+PARTS = ("launch.sh", ".last_played", "lepton-app/game.apk", "lepton-data", "lepton-data/internal", "app", "pfx",
+         "bin", "data")
+
+
+def is_a_rest(old: Dict[str, Any], new: Dict[str, Any]) -> bool:
+    """Whether old's folder is only what is left of a game that was moved to new's. Up to v1.6.0 a move deleted the old
+    folder under its own name: one that was cut off then left half a game there, its record included."""
+    if any(old.get(key) != new.get(key) for key in ("package", "time", "installed_at")):
+        return False  # another install: updated since it was copied, or the copy is from another headset
+    here, there = old["anchor"], new["anchor"]
+    played, then = (play_stats(folder)["last_played"] for folder in (here, there))
+    if played and played != then:
+        return False  # it was played after it was copied, so nobody was deleting it
+    if any(os.path.exists(os.path.join(there, p)) and not os.path.exists(os.path.join(here, p)) for p in PARTS):
+        return True
+    # A game deletes files of its own, too: its saves tell only when it was not played since.
+    inside = ["lepton-app/obb", *([f"lepton-data/internal/{old['package']}"] if played else [])]
+    return any(tree_stats(os.path.join(here, p))[0] < tree_stats(os.path.join(there, p))[0] for p in inside)
+
+
 def former_places(dep: Dict[str, Any]) -> List[str]:
     """The folders a game's launcher and Steam shortcut may name: where it is, and where it was before its drive
-    came back under another path. Not when that place still holds a game: then this one is only a copy of it."""
+    came back under another path. Not when that place still holds a game, or may (its drive is out): then this one is
+    only a copy of it."""
     places, old = [dep["anchor"]], dep.get("moved_from")
-    if old and old != dep["anchor"] and not os.path.exists(os.path.join(old, "deployment.json")):
+    if old and old != dep["anchor"] and not _has_game(old) and not away(dep):
         name = os.path.basename(old)
         if name == dep["package"] or not is_valid_package(name):  # never another game's shortcut
             places.append(old)
     return places
 
 
+def _last_played(base: str) -> int:
+    try:
+        with open(os.path.join(base, ".last_played"), "r", encoding="utf-8") as f:
+            return int(float(f.read().strip() or 0))
+    except (OSError, ValueError, OverflowError):
+        return 0
+
+
 def play_stats(base: str, running: bool = False, now: Optional[float] = None) -> Dict[str, int]:
     """When a game was last played and for how long in total, from what its launch.sh records.
     A game last played before launchers kept these records counts from its launch log's time."""
     now = now or time.time()
-    last = 0
-    try:
-        with open(os.path.join(base, ".last_played"), "r", encoding="utf-8") as f:
-            last = int(float(f.read().strip() or 0))
-    except (OSError, ValueError):
-        pass
+    last = _last_played(base)
     total = 0
     try:
         with open(os.path.join(base, ".playtime"), "r", encoding="utf-8") as f:
@@ -148,7 +222,8 @@ class InstalledManager:
 
     @staticmethod
     def list_installed() -> List[Dict[str, Any]]:
-        """Scans internal SSD and mounted MicroSD cards for installed games."""
+        """Scans internal SSD and mounted MicroSD cards for installed games. A game with folders on two drives is
+        listed once, as the one every action uses (pick_game)."""
         from .sessions import summary as last_session  # sessions reads deployment.json through this module
         games = []
         try:
@@ -175,7 +250,7 @@ class InstalledManager:
             for dep_path in sorted(glob.glob(pattern)):
                 try:
                     dep = read_record(dep_path, anchor_info)
-                    if not dep:
+                    if not dep or InstalledManager.is_copy(dep, anchors):
                         continue
 
                     pkg = dep["package"]
@@ -239,15 +314,27 @@ class InstalledManager:
 
     @staticmethod
     def get_game(package_name: str) -> Optional[Dict[str, Any]]:
-        """What deployment.json says about an installed game, and where the game is (read_record)."""
+        """What deployment.json says about an installed game, and where the game is (read_record). The one that is
+        played when several drives have a folder of it (pick_game)."""
         if not is_valid_package(package_name):
             return None
+        found = []
         for anchor_info in InstalledManager.get_all_anchor_dirs():
             dep_path = os.path.join(anchor_info["path"], package_name, "deployment.json")
             dep = read_record(dep_path, anchor_info) if os.path.isfile(dep_path) else None
             if dep:
-                return dep
-        return None
+                found.append(dep)
+        return pick_game(found)
+
+    @staticmethod
+    def is_copy(dep: Dict[str, Any], places: List[Dict[str, Any]]) -> bool:
+        """Whether another of these library folders has the game itself, and dep's folder is one that no action uses
+        (pick_game)."""
+        records = [os.path.join(place["path"], dep["package"], "deployment.json") for place in places]
+        if sum(map(os.path.isfile, records)) < 2:
+            return False
+        game = InstalledManager.get_game(dep["package"])
+        return bool(game) and os.path.realpath(game["anchor"]) != os.path.realpath(dep["anchor"])
 
     @staticmethod
     def _get_running_lepton_containers() -> List[str]:

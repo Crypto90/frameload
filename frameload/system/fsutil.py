@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import filecmp
 import json
 import os
 import re
@@ -82,7 +83,8 @@ def game_change(package: str, action: str, wait: float = 0.0) -> Iterator[None]:
             if not entry[1]:
                 del _changes[package]
                 if entry[2]:
-                    entry[2].close()  # also releases the lock
+                    with contextlib.suppress(OSError):  # never in place of what the change itself had to say
+                        entry[2].close()  # also releases the lock
 
 
 def _start_change(package: str, action: str, me: int) -> Optional[str]:
@@ -99,17 +101,18 @@ def _start_change(package: str, action: str, me: int) -> Optional[str]:
         try:
             folder = os.path.join(config.DATA_DIR, "locks")
             os.makedirs(folder, exist_ok=True)
-            lock = open(os.path.join(folder, package), "a+", encoding="utf-8")
+            # Unbuffered: close() would write text again that found no room on a full drive, and fail.
+            lock = open(os.path.join(folder, package), "ab+", buffering=0)
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            lock.seek(0)
-            lock.truncate()
-            lock.write(action)
-            lock.flush()
+            lock.truncate(0)
+            lock.write(action.encode())
         except BlockingIOError:
-            lock.seek(0)
-            other = lock.read(40).strip() or "changed"
+            other = b""
+            with contextlib.suppress(OSError):
+                lock.seek(0)
+                other = lock.read(40)
             lock.close()
-            return other
+            return other.decode("utf-8", "replace").strip() or "changed"
         except OSError:
             pass  # e.g. a full drive, where uninstalling has to work: this process alone is guarded then
         _changes[package] = [me, 1, lock, action]
@@ -175,15 +178,44 @@ def remove_left_copies(folder: str, package: str) -> None:
         remove_tree(os.path.join(folder, name))
 
 
-def move_tree(src: str, dst: str) -> str:
+def _copy_changed(src: str, copy: str, folders: Tuple[str, ...]) -> None:
+    """Brings the files directly in these folders of a copy up to date: src was written to while it was copied."""
+    for folder in folders:
+        here, there = os.path.join(src, folder), os.path.join(copy, folder)
+        names = set()
+        for path in (here, there):
+            with contextlib.suppress(OSError), os.scandir(path) as entries:
+                names |= {e.name for e in entries if e.is_file(follow_symlinks=False)}
+        for name in names:
+            old, new = os.path.join(here, name), os.path.join(there, name)
+            with contextlib.suppress(OSError):  # not ours to write: the comparison afterwards tells
+                if not os.path.lexists(old):
+                    os.remove(new)
+                elif not os.path.lexists(new) or not _same_file(old, new):
+                    shutil.copy2(old, new)
+
+
+def _same_file(one: str, two: str) -> bool:
+    a, b = os.stat(one), os.stat(two)
+    if a.st_size != b.st_size or int(a.st_mtime) != int(b.st_mtime):
+        return False
+    return a.st_size > 1 << 16 or filecmp.cmp(one, two, shallow=False)  # saved twice within a second
+
+
+def move_tree(src: str, dst: str, live: Tuple[str, ...] = (), hold: Any = contextlib.nullcontext()) -> str:
     """Moves a folder, across drives if needed. A copy gets the name dst only after it checked out, and only
     then is the source deleted; when anything fails before that, just this call's own copy goes.
-    Returns the path of what is left of the source ("" when all of it is gone)."""
+    Returns the path of what is left of the source ("" when all of it is gone).
+
+    live: the folders in src (relative; "" is src) whose files may be written while the rest is copied, a setting
+    that is saved for one. Those files are compared once more before dst takes over; hold is a lock their writers
+    use, taken for that moment."""
     if os.path.lexists(dst):
         raise FileExistsError(f"{dst} already exists")
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     try:
-        os.rename(src, dst)  # same drive: instant, ownership untouched
+        with hold:
+            os.rename(src, dst)  # same drive: instant, ownership untouched
         return ""
     except OSError:
         pass
@@ -196,19 +228,27 @@ def move_tree(src: str, dst: str) -> str:
                 raise OSError(f"Copy failed: {out[-300:]}")
         else:
             shutil.copytree(src, copy, symlinks=True)
-        if tree_stats(src) != tree_stats(copy):
-            raise OSError("The copy does not match the original; nothing was moved.")
-        os.replace(copy, dst)  # fails when another folder with files took the name meanwhile
+        with hold:
+            _copy_changed(src, copy, live)
+            if tree_stats(src) != tree_stats(copy):
+                raise OSError("The copy does not match the original; nothing was moved.")
+            os.replace(copy, dst)  # fails when another folder with files took the name meanwhile
+            left = set_aside(src)
     except BaseException:
         remove_tree(copy)
         raise
-    # Out of the library first: a half-deleted original must not be found as the game.
-    old = _aside(src, "moved")
+    return "" if remove_tree(left) else left
+
+
+def set_aside(folder: str) -> str:
+    """Takes the rest of a moved game out of the library, where a half-deleted one must not be found as the game.
+    Returns where it is now; remove_left_copies() deletes it with the game's next move."""
+    aside = _aside(folder, "moved")
     try:
-        os.replace(src, old)
+        os.replace(folder, aside)
     except OSError:
-        old = src
-    return "" if remove_tree(old) else old
+        return folder
+    return aside
 
 
 def mount_filesystems() -> Dict[str, str]:

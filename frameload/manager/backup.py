@@ -20,7 +20,7 @@ from typing import Any, Dict, Iterator, List, Optional
 
 from ..config import ANCHOR_DIR, BACKUP_DIR
 from ..system import fsutil
-from .installed import InstalledManager
+from .installed import InstalledManager, require_drive
 
 SAVE_FOLDERS = ("internal", "external")
 EXCLUDE = "external/Android/obb"
@@ -96,6 +96,7 @@ class SaveBackupManager:
         dep = InstalledManager.get_game(package_name)
         if not dep:
             raise FileNotFoundError(f"Game {package_name} not found")
+        require_drive(dep)
         return os.path.join(dep.get("base", os.path.join(ANCHOR_DIR, package_name)), "lepton-data")
 
     @staticmethod
@@ -204,9 +205,9 @@ class SaveBackupManager:
     @staticmethod
     def backup_before_change(package_name: str, anchor: str = "") -> Optional[Dict[str, Any]]:
         """A backup taken by itself before an update, port or reinstall replaces the game's APK. AUTO_KEEP of
-        these stay per game (backups made by hand are never removed), and an older one goes only once a new
-        complete one is there. A failure is logged and never stops the install. None when there is no backup:
-        the game has no data yet, or it failed."""
+        these stay per game (backups made by hand are never removed), and a complete one goes only once a new
+        complete one is there; of the ones that lack files the newest AUTO_KEEP stay beside them. A failure is
+        logged and never stops the install. None when there is no backup: the game has no data yet, or it failed."""
         try:
             result = SaveBackupManager.backup_saves(package_name, anchor)
         except NoSaveData:
@@ -229,6 +230,12 @@ class SaveBackupManager:
             print(f"[FrameLoad] Saves of {package_name} backed up before the change: {result['filename']}")
         else:
             partial.append(result["filename"])
+            # With a file that can never be read no complete one comes to push them out.
+            for old in [n for n in names if n in partial][:-AUTO_KEEP]:
+                names.remove(old)
+                partial.remove(old)
+                with contextlib.suppress(OSError):
+                    os.remove(os.path.join(BACKUP_DIR, old))
             print(f"[FrameLoad] {package_name}, before the change: {result.get('warning')} ({result['filename']})")
         auto[package_name] = names
         if partial or INCOMPLETE in auto:
@@ -254,10 +261,29 @@ class SaveBackupManager:
         return results
 
     @staticmethod
-    def _check_archive(backup_path: str) -> int:
+    def _file_sizes(data_dir: str) -> Dict[str, int]:
+        """How big each file in a data folder is, by its name in a backup. Inside the container namespace, where
+        the app's private folders can be looked into too."""
+        out = ""
+        with contextlib.suppress(UnicodeError):
+            if fsutil.podman():
+                out = fsutil.unshare(["find", data_dir, "-type", "f", "-printf", "%s %P\\0"])[1]
+        sizes: Dict[str, int] = {}
+        for size, _, name in (entry.partition(" ") for entry in out.split("\0")):
+            if size.isdigit():
+                sizes[name] = int(size)
+        for root, _, files in os.walk(data_dir) if not sizes else ():
+            for name in files:
+                with contextlib.suppress(OSError):
+                    path = os.path.join(root, name)
+                    sizes[os.path.relpath(path, data_dir)] = os.lstat(path).st_size
+        return sizes
+
+    @staticmethod
+    def _check_archive(backup_path: str, present: Dict[str, int]) -> int:
         """Refuses archives with entries that would land outside the game's data folder, and damaged or cut
-        ones. Returns how many bytes its files take."""
-        size = 0
+        ones. Returns how many bytes more than now its files take: each replaces the present one (_file_sizes)."""
+        size = most = 0
         for member in read_archive(backup_path):
             name = member.name.replace("\\", "/")
             top = name.split("/", 1)[0]
@@ -267,8 +293,9 @@ class SaveBackupManager:
                 target = member.linkname.replace("\\", "/")
                 if target.startswith("/") or ".." in target.split("/"):
                     raise ValueError(f"Backup contains a link that points outside: {member.name}")
-            size += member.size
-        return size
+            size += member.size - (present.get(name.rstrip("/"), 0) if member.isfile() else 0)
+            most = max(most, size)
+        return most
 
     @staticmethod
     def restore_backup(package_name: str, backup_filename: str) -> bool:
@@ -284,13 +311,13 @@ class SaveBackupManager:
                 raise FileNotFoundError(f"The game's folder {os.path.dirname(data_dir)} is not there. If it is on a "
                                         "drive that is not connected, connect it first.")
             try:
-                size = SaveBackupManager._check_archive(backup_path)
+                size = SaveBackupManager._check_archive(backup_path, SaveBackupManager._file_sizes(data_dir))
             except DamagedBackup as e:
                 raise DamagedBackup(f"{e} Nothing was restored: the present saves are as they were.") from e
             os.makedirs(data_dir, exist_ok=True)
             free = shutil.disk_usage(data_dir).free
             if size > free:
-                raise OSError(f"Restoring this backup needs {size >> 20} MB, and the game's drive has {free >> 20} MB "
+                raise OSError(f"Restoring this backup needs {size >> 20} MB more, and the game's drive has {free >> 20} MB "
                               "free. Nothing was restored: the present saves are as they were.")
 
             if fsutil.podman():

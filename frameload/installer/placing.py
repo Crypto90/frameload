@@ -49,12 +49,24 @@ class InstalledElsewhere(RuntimeError):
 
 def installed_places(package: str) -> List[Dict[str, Any]]:
     """The library folders (InstalledManager.get_all_anchor_dirs) that hold this app: none or one, and more when an
-    older version installed it twice. The first is the one Play and every other action use."""
+    older version installed it twice or there is a copy. The first is the one Play and every other action use."""
     from ..manager.installed import InstalledManager
     if not fsutil.is_valid_package(package):
         return []
-    return [place for place in InstalledManager.get_all_anchor_dirs()
-            if os.path.isfile(os.path.join(place["path"], package, "deployment.json"))]
+    places = [place for place in InstalledManager.get_all_anchor_dirs()
+              if os.path.isfile(os.path.join(place["path"], package, "deployment.json"))]
+    game = InstalledManager.get_game(package) if len(places) > 1 else None
+    if game:
+        here = os.path.realpath(game["anchor"])
+        places.sort(key=lambda place: os.path.realpath(os.path.join(place["path"], package)) != here)
+    return places
+
+
+def _is_own_install(place: Dict[str, Any], package: str) -> bool:
+    """Whether what a library folder holds of an app was installed there, and is no copy or unfinished move."""
+    from ..manager.installed import read_record
+    dep = read_record(os.path.join(place["path"], package, "deployment.json"), place)
+    return not (dep and dep.get("moved_from"))
 
 
 def drive_for(package: str) -> str:
@@ -66,7 +78,7 @@ def drive_for(package: str) -> str:
 
 def choose_library(package: str, title: str, device_id: Optional[str] = None) -> Tuple[str, str]:
     """(library folder, drive) for an install. device_id is the drive the player chose, None when they chose none.
-    Raises InstalledElsewhere when the app is on another drive than the chosen one."""
+    Raises InstalledElsewhere when the app is on another drive than the chosen one, a copy of it there or not."""
     from ..manager.storage import StorageManager, default_device_id
     places = installed_places(package)
     if places and not device_id:
@@ -74,7 +86,8 @@ def choose_library(package: str, title: str, device_id: Optional[str] = None) ->
     device_id = device_id or default_device_id()
     library = StorageManager.resolve_anchor(device_id)
     for place in places:
-        if os.path.realpath(place["path"]) == os.path.realpath(library):
+        if os.path.realpath(place["path"]) == os.path.realpath(library) \
+                and (place is places[0] or _is_own_install(place, package)):
             return place["path"], place["device_id"]
     if places:
         raise InstalledElsewhere(title, places[0])
@@ -141,18 +154,27 @@ class Target:
     def check_room(self, files: Files) -> None:
         """Raises OSError with the missing amount when the new files do not fit beside the present ones."""
         from ..manager.storage import StorageManager, format_size
-        need = ROOM + sum(os.path.getsize(src) for src, _ in _to_copy(files) if not os.path.isdir(src))
-        folder = self.base
-        while not os.path.isdir(folder):
-            folder = os.path.dirname(folder)
-        free = shutil.disk_usage(folder).free
-        if need > free:
-            here = os.path.realpath(folder) + "/"
-            drives = [d for d in StorageManager.get_devices() if here.startswith(os.path.realpath(d["path"]) + "/")]
-            drive = max(drives, key=lambda d: len(d["path"]))["name"] if drives else folder
-            raise OSError(f"Not enough free space on {drive}. Installing {self.title} needs {format_size(need)}, and "
-                          f"{format_size(free)} are free. Free {format_size(need - free)} more, then try again. "
-                          "Nothing was changed.")
+        sizes = {self.base: ROOM}
+        for src, dst in _to_copy(files):
+            if not os.path.isdir(src):
+                folder = os.path.dirname(dst)
+                sizes[folder] = sizes.get(folder, 0) + os.path.getsize(src)
+        # Not every folder is on the game's drive: a player can keep the OBB files on another one through a link.
+        devices = [(os.path.realpath(d["path"]) + "/", d["name"]) for d in StorageManager.get_devices()]
+        needs: Dict[Tuple[int, str], List[Any]] = {}
+        for folder, size in sizes.items():
+            folder = os.path.realpath(folder)
+            while not os.path.isdir(folder):
+                folder = os.path.dirname(folder)
+            name = max((d for d in devices if (folder + "/").startswith(d[0])), key=lambda d: len(d[0]), default=("", ""))[1]
+            need = needs.setdefault((os.stat(folder).st_dev, name), [folder, 0])
+            need[1] += size
+        for (_, name), (folder, need) in needs.items():
+            free = shutil.disk_usage(folder).free
+            if need > free:
+                raise OSError(f"Not enough free space on {name or folder}. Installing {self.title} needs "
+                              f"{format_size(need)}, and {format_size(free)} are free. Free {format_size(need - free)} "
+                              "more, then try again. Nothing was changed.")
 
     def put(self, files: Files) -> None:
         """Copies the new files into the app. Until all of them are there, the installed version stays complete."""
@@ -188,7 +210,9 @@ def target(package: str, title: str, target_anchor: Optional[str] = None,
     target_anchor is a library folder the caller has settled on; otherwise see choose_library. Raises GameRunning
     when the app runs, GameBusy when something else is being done to it. A folder made for a new app goes again when
     its install fails."""
+    from ..manager.storage import StorageManager
     with fsutil.game_change(package, "updated", wait=WAIT):
+        StorageManager.ready_game(package)
         if target_anchor:
             library, device_id = target_anchor, device_id or "internal"
         else:
@@ -228,7 +252,8 @@ def _launch_lock(place: Target, package: str) -> Iterator[None]:
     lock = None
     if os.path.isdir(os.path.join(place.base, "lepton-app")):
         with contextlib.suppress(OSError):
-            lock = open(os.path.join(place.base, LAUNCH_LOCK), "a", encoding="utf-8")
+            # Unbuffered: close() would write text again that found no room on a full drive, and fail.
+            lock = open(os.path.join(place.base, LAUNCH_LOCK), "ab", buffering=0)
     try:
         end = time.monotonic() + WAIT
         while _is_held(lock) or (place.record and _runs(place.base, place.record.get("appid"))):
@@ -242,7 +267,8 @@ def _launch_lock(place: Target, package: str) -> Iterator[None]:
             _write_lock(lock, "")
     finally:
         if lock:
-            lock.close()
+            with contextlib.suppress(OSError):  # never in place of what the install itself had to say
+                lock.close()
 
 
 def _is_held(lock: Any) -> bool:
@@ -261,8 +287,7 @@ def _write_lock(lock: Any, text: str) -> None:
     if lock:
         with contextlib.suppress(OSError):
             lock.truncate(0)
-            lock.write(text)
-            lock.flush()
+            lock.write(text.encode())
 
 
 def _remove_incoming(base: str) -> None:

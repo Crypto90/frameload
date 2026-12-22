@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import resource
 import subprocess
 import sys
 import tempfile
@@ -111,6 +112,19 @@ class TestGameChange(unittest.TestCase):
             with fsutil.game_change("com.a", "moved"):
                 self.assertIn("being moved", self.attempt())
             self.assertEqual(self.attempt(), "")
+
+    def test_a_full_drive_changes_neither_the_result_nor_the_reason(self):
+        with fsutil.game_change("com.b", "moved"):
+            pass  # its lock file holds text already
+        soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (0, hard))  # every write to a file fails, as on a full drive
+        self.addCleanup(resource.setrlimit, resource.RLIMIT_FSIZE, (soft, hard))
+        for package in ("com.a", "com.b"):
+            with fsutil.game_change(package, "uninstalled"):
+                self.assertIn("This game is being ", self.attempt(package))
+            with self.assertRaisesRegex(RuntimeError, "Free 3 GB more"), fsutil.game_change(package, "updated"):
+                raise RuntimeError("Free 3 GB more")
+            self.assertEqual(self.attempt(package), "")
 
     def test_no_package_name(self):
         for bad in ("", None, "..", "a/b", "../a"):

@@ -358,12 +358,13 @@ def port_apk(apk_path: str, package: str, log: Log) -> str:
 
 def port_installed_game(package: str, log: Log) -> Dict[str, Any]:
     """Ports a game that is already installed and replaces its APK. Saves and OBB files stay."""
-    from ..manager.installed import InstalledManager
+    from ..manager.installed import InstalledManager, require_drive
     from .lepton_quest import LeptonInstaller
 
     dep = InstalledManager.get_game(package)
     if not dep or dep.get("kind", "quest") != "quest":
         raise PortingError(f"{package} is not an installed Quest game.")
+    require_drive(dep)
     base = dep.get("base") or dep.get("anchor")
     anchor = dep.get("anchor") or base
     current = os.path.join(base, "lepton-app", "game.apk")
