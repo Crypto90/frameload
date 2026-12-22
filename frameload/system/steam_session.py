@@ -131,8 +131,8 @@ def resync_shortcuts() -> int:
     for game in InstalledManager.list_installed():
         anchor = game.get("anchor", "")
         launch_script = os.path.join(anchor, "launch.sh")
-        if not os.path.isfile(launch_script):
-            continue
+        if not os.path.isfile(launch_script) or (InstalledManager.get_game(game["package"]) or {}).get("moved_from"):
+            continue  # its shortcut still names another folder, and moves along (StorageManager.repair_returned_games)
         art_dir = os.path.join(anchor, "artwork")
         result = register_game_in_steam(
             title=game.get("title", game["package"]), launch_script_path=launch_script, anchor_dir=anchor,

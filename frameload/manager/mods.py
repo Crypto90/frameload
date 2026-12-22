@@ -8,7 +8,7 @@ import zipfile
 from typing import Any, Dict, List, Optional
 
 from ..config import ANCHOR_DIR
-from .installed import InstalledManager
+from .installed import InstalledManager, require_drive
 
 
 def _format_size(size_bytes: int) -> str:
@@ -43,6 +43,7 @@ class ModManager:
         dep = InstalledManager.get_game(package_name)
         if not dep:
             raise FileNotFoundError(f"Game {package_name} is not installed.")
+        require_drive(dep)
         anchor = dep.get("anchor", os.path.join(ANCHOR_DIR, package_name))
         return os.path.join(anchor, "lepton-data/external/Android/data", package_name, "files")
 

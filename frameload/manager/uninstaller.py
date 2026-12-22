@@ -1,6 +1,7 @@
 """Uninstallation coordinator for FrameLoad."""
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import signal
@@ -10,37 +11,71 @@ from typing import Any, Dict, List, Optional, Set
 from ..config import FRAMELOAD_DIR, HOME
 from ..system import fsutil
 from ..system.shortcuts import unregister_app_from_steam, unregister_game_from_steam
-from .installed import InstalledManager, former_places, read_record
+from .installed import InstalledManager, away, former_places, read_record
 
 
 class Uninstaller:
     @staticmethod
-    def uninstall(package_name: str, keep_saves: bool = False) -> Dict[str, Any]:
+    def uninstall(package_name: str, keep_saves: bool = False, device_id: str = "") -> Dict[str, Any]:
         """Completely uninstalls a game, container, and Steam shortcuts. Raises ValueError for anything that is
-        not a package name and fsutil.GameBusy while something else is being done to the game."""
+        not a package name and fsutil.GameBusy while something else is being done to the game.
+
+        One folder is deleted per call: the game's, or with device_id the one on that drive (the Storage tab lists
+        each drive, copies included). `warning` names what is left on other drives."""
         if not fsutil.is_valid_package(package_name):
             raise ValueError("Nothing was uninstalled: that is not the package name of a game. `frameload list` "
                              "shows the names, in [brackets].")
         with fsutil.game_change(package_name, "uninstalled"):
-            dep = InstalledManager.get_game(package_name)
-            for place in InstalledManager.get_all_anchor_dirs():
-                folder = os.path.join(place["path"], package_name)
+            game = InstalledManager.get_game(package_name)
+            home = os.path.realpath(game["anchor"]) if game else ""
+            places = {os.path.join(place["path"], package_name): place for place in InstalledManager.get_all_anchor_dirs()}
+            places = {folder: place for folder, place in places.items() if os.path.lexists(folder)}
+            for folder, place in places.items():
+                is_game = os.path.realpath(folder) == home
                 # Without a record that can be read: what is left of a game, on whichever drive it is.
-                if os.path.lexists(folder) and (not dep or os.path.realpath(dep["anchor"]) == os.path.realpath(folder)):
-                    return Uninstaller._uninstall(package_name, folder, dep, keep_saves)
-            raise FileNotFoundError(f"Game {package_name} is not installed.")
+                if not (place["device_id"] == device_id if device_id else is_game or not game):
+                    continue
+                dep = game if is_game else read_record(os.path.join(folder, "deployment.json"), place)
+                stays = away(game) if is_game else home  # the game itself, when this is only a copy of it
+                res = Uninstaller._uninstall(package_name, folder, dep, keep_saves, game if stays else None)
+                if res["success"]:
+                    res["warning"] = " ".join(filter(None, [res["warning"], Uninstaller._what_is_left(
+                        res["title"], package_name, folder, stays, list(places))]))
+                return res
+            raise FileNotFoundError(f"Game {package_name} is not {'on that drive' if game and device_id else 'installed'}.")
 
     @staticmethod
-    def _uninstall(package_name: str, folder: str, dep: Optional[Dict[str, Any]], keep_saves: bool) -> Dict[str, Any]:
-        """folder: <library folder>/<package>, the only thing this deletes."""
-        found, dep = bool(dep), dep or {"package": package_name, "anchor": folder}
+    def _what_is_left(title: str, package_name: str, deleted: str, stays: str, folders: List[str]) -> str:
+        """For the player: where the game still is after one of its folders was deleted. stays: the game itself, when
+        that folder was only a copy of it."""
+        if stays:
+            out = "" if os.path.isdir(stays) else ", on a drive that is not connected"
+            return f"Only the copy in {deleted} was deleted. {title} itself is in {stays}{out}."
+        left = InstalledManager.get_game(package_name)
+        texts = [f"Another copy of {title} is in {left['anchor']} ({left['device_name']}) and in your library now. "
+                 "Uninstall it too if you do not need it."] if left else []
+        for folder in folders:
+            if os.path.lexists(folder) and not (left and os.path.realpath(folder) == os.path.realpath(left["anchor"])):
+                texts.append(f"More files of {title} are in {folder}. Delete that folder if you do not need them.")
+        return " ".join(texts)
+
+    @staticmethod
+    def _uninstall(package_name: str, folder: str, dep: Optional[Dict[str, Any]], keep_saves: bool,
+                   original: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """folder: <library folder>/<package>, the only thing this deletes. original: the game, when the folder is
+        only a copy of it. Its container, session and Steam pictures stay then."""
+        found, dep = bool(dep), dict(dep or {"package": package_name, "anchor": folder})
+        if original and dep.get("appid") == original.get("appid"):
+            dep["appid"] = 0
         appid = dep.get("appid")
         title = dep.get("title", package_name)
         result = {"success": False, "error": "", "package": package_name, "title": title, "warning": "",
                   "steam_shortcut_removed": False}
-        if os.path.islink(folder) or not os.path.isdir(folder):
-            return {**result, "error": f"{title} was not uninstalled: {folder} is not a folder but a link or a file. "
-                                       "Delete it, and the folder it leads to, by hand."}
+        # A player can keep a game's folder elsewhere and have a link to it here: then only the link is FrameLoad's.
+        linked = os.path.realpath(folder) if os.path.islink(folder) else ""
+        if not linked and not os.path.isdir(folder):
+            return {**result, "error": f"{title} was not uninstalled: {folder} is not a folder but a file. "
+                                       "Delete it by hand."}
 
         # 1. Stop container if running (noted, so its session is not taken for a crash)
         if appid:
@@ -76,17 +111,29 @@ class Uninstaller:
                         "error": f"The save backup of {title} failed, so it was not uninstalled: {problem.rstrip('.')}."}
 
         # 3. Remove game directory (Lepton's containers own some of the files)
-        removed = fsutil.remove_tree(folder)
+        if linked:
+            with contextlib.suppress(OSError):
+                os.remove(folder)
+        removed = not os.path.lexists(folder) if linked else fsutil.remove_tree(folder)
         if removed:
             for place in InstalledManager.get_all_anchor_dirs():
                 fsutil.remove_left_copies(place["path"], package_name)
-            if os.path.isdir(base) and os.path.realpath(base) != os.path.realpath(folder):
+            if linked:
+                result["warning"] = (f"The files and saves of {title} are still in {linked}. Delete that folder if you "
+                                     "do not need them.")
+            elif os.path.isdir(base) and os.path.realpath(base) != os.path.realpath(folder):
                 result["warning"] = (f"The files and saves of {title} are still in {base}, where FramePort put them. "
                                      "Delete that folder if you do not need them.")
 
         # 4. Unregister from Steam
-        steam_removed = [unregister_game_from_steam(os.path.join(place, "launch.sh"), appid) for place in former_places(dep)]
-        if removed:
+        steam_removed = []
+        try:
+            for place in former_places(dep):
+                steam_removed.append(unregister_game_from_steam(os.path.join(place, "launch.sh"), appid))
+        except OSError as e:  # a full drive: the game is gone all the same
+            result["warning"] = (f"{result['warning']} {title} is still shown in your Steam library ({e.strerror or e}): "
+                                 "remove it there.").strip()
+        if removed and not original:
             from . import sessions
             sessions.forget(package_name)  # its last session's record and kept logs
 
@@ -191,8 +238,10 @@ class Uninstaller:
             # Uninstall every game, then delete the library folders of all drives except what has to stay
             kept: Set[str] = set()
             places = InstalledManager.get_all_anchor_dirs()
-            for place in places:
-                kept |= Uninstaller._uninstall_library(place, places, keep_backups, summary)
+            # Copies of a game first: its own save backup is then the newer one.
+            for only_copies in ((True, False) if keep_backups else (False,)):
+                for place in places:
+                    kept |= Uninstaller._uninstall_library(place, places, keep_backups, summary, kept, only_copies)
             summary["games_kept_count"] = sum(1 for path in kept if os.path.isdir(path))
             for place in places:
                 Uninstaller._remove_games_folder(place["path"], kept)
@@ -257,11 +306,13 @@ class Uninstaller:
 
     @staticmethod
     def _uninstall_library(place: Dict[str, Any], places: List[Dict[str, Any]], keep_saves: bool,
-                           summary: Dict[str, Any]) -> Set[str]:
-        """Uninstalls whatever is in one library folder, games whose record cannot be read included. Returns the
-        real paths that have to stay: a game something else is being done to and, with keep_saves, everything
-        whose saves could not be backed up. Why goes to the summary."""
+                           summary: Dict[str, Any], stay: Set[str], only_copies: bool = False) -> Set[str]:
+        """Uninstalls whatever is in one library folder, games whose record cannot be read included, except what is in
+        stay already. Returns the real paths that have to stay: a game something else is being done to and, with
+        keep_saves, everything whose saves could not be backed up. Why goes to the summary."""
         library, kept = place["path"], set()
+        if os.path.realpath(library) in stay:
+            return kept
         try:
             names = sorted(os.listdir(library))
         except FileNotFoundError:
@@ -271,7 +322,9 @@ class Uninstaller:
             return {os.path.realpath(library)}
         for name in names:
             folder = os.path.join(library, name)
-            if name.startswith(".") or not os.path.isdir(folder):
+            if name.startswith(".") or not os.path.isdir(folder) or os.path.realpath(folder) in stay:
+                continue
+            if only_copies and not InstalledManager.is_copy({"package": name, "anchor": folder}, places):
                 continue
             res: Dict[str, Any] = {}
             stays = [folder]

@@ -66,7 +66,8 @@ class GameLauncher:
 
     @staticmethod
     def _launch(package_name: str) -> Dict[str, Any]:
-        dep = InstalledManager.get_game(package_name)
+        from .storage import StorageManager
+        dep = StorageManager.ready_game(package_name)
         if not dep:
             raise FileNotFoundError(f"Game {package_name} is not installed.")
         try:

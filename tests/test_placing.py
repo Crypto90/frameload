@@ -4,6 +4,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import resource
 import shutil
 import subprocess
 import sys
@@ -186,6 +187,16 @@ class TestFailedInstall(LibraryCase):
             self.install(2, self.obb(2))
         self.assert_unchanged()
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "backups")))  # a failed try costs no older backup
+
+    def test_a_full_drive_does_not_replace_the_reason(self):
+        write(self.folder(".launch.lock"), "")  # as launch.sh leaves it
+        self.free = 0
+        soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        apk = self.apk(2)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (0, hard))  # every write to a file fails, as on a full drive
+        self.addCleanup(resource.setrlimit, resource.RLIMIT_FSIZE, (soft, hard))
+        with self.assertRaisesRegex(OSError, "Not enough free space on Internal Storage.* Nothing was changed"):
+            LeptonInstaller.install_quest_game(PKG, "Game", apk)
 
     def test_a_copy_that_fails_leaves_the_game_as_it_was(self):
         with fills_up_at(3), self.assertRaisesRegex(OSError, "filled up .* Nothing was changed"):
@@ -637,9 +648,42 @@ class TestDrive(LibraryCase):
 
     def test_two_copies_an_older_version_made_are_both_updated_where_they_are(self):
         shutil.copytree(self.folder(drive=CARD), self.folder())
+        write(self.folder("deployment.json"), json.dumps({**self.dep(), "anchor": self.folder(), "base": self.folder()}))
         self.assertEqual(self.install(2, device_id=CARD)["anchor"], self.folder(drive=CARD))
         self.assertEqual(self.install(3, device_id=INTERNAL)["anchor"], self.folder())
         self.assertEqual(self.install(4)["anchor"], self.folder())  # the one that Play starts
+        write(self.folder(".last_played", drive=CARD), "1700000000\n")  # from its own tile in Steam
+        self.assertEqual(self.install(5)["anchor"], self.folder(drive=CARD))
+
+    def test_an_update_never_goes_into_a_copy_or_an_unfinished_move(self):
+        shutil.copytree(self.folder(drive=CARD), self.folder(), ignore=shutil.ignore_patterns("lepton-data"))
+        before = snapshot(self.libraries[INTERNAL])
+        self.assertEqual(placing.drive_for(PKG), CARD)
+        self.assertEqual(self.install(2)["anchor"], self.folder(drive=CARD))
+        with self.assertRaises(placing.InstalledElsewhere):
+            self.install(3, device_id=INTERNAL)
+        self.assertEqual(snapshot(self.libraries[INTERNAL]), before)
+
+    def test_each_drive_needs_room_for_what_goes_there(self):
+        obb = os.path.join(self.tmp, INTERNAL, "obb-of-game")
+        shutil.move(self.folder("lepton-app", "obb", drive=CARD), obb)
+        os.symlink(obb, self.folder("lepton-app", "obb", drive=CARD))
+        release = self.obb(2)
+        write(os.path.join(release, "big.obb"), b"x" * (2 << 20))
+        free = {}
+        usage = shutil.disk_usage(self.tmp)
+        self.patch(placing.shutil, "disk_usage", lambda path: usage._replace(
+            free=free[INTERNAL if path.startswith(os.path.realpath(os.path.join(self.tmp, INTERNAL))) else CARD]))
+        free.update({INTERNAL: 1 << 20, CARD: 1 << 30})
+        with self.assertRaisesRegex(OSError, r"Not enough free space on Internal Storage\. Installing Game needs 2\.\d\d MB, "
+                                             r"and 1\.00 MB are free"):
+            self.install(2, release)
+        free.update({INTERNAL: 3 << 20, CARD: 33 << 20})
+        self.install(2, release)
+        self.assertTrue(os.path.isfile(os.path.join(obb, "big.obb")))
+        free.update({INTERNAL: 1 << 30, CARD: 1 << 20})
+        with self.assertRaisesRegex(OSError, r"Not enough free space on microSD Card \(SD\)"):
+            self.install(3, release)
 
     def test_a_game_whose_files_frameport_put_on_a_card(self):
         base = os.path.join(self.tmp, CARD, "FramePort", PKG)

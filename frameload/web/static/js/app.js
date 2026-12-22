@@ -3178,7 +3178,7 @@ async function executeBatchMove() {
     const res = await fetch("/api/storage/batch-move", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ packages: packages, target_device_id: targetDeviceId })
+      body: JSON.stringify({ packages: packages, target_device_id: targetDeviceId, device_id: state.storage.activeDeviceId })
     });
     const data = await res.json();
     if (data.success) {
@@ -3263,7 +3263,7 @@ async function executeBatchUninstall() {
     const res = await fetch("/api/storage/batch-uninstall", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ packages: packages, keep_saves: keepSaves })
+      body: JSON.stringify({ packages: packages, keep_saves: keepSaves, device_id: state.storage.activeDeviceId })
     });
     const data = await res.json();
 

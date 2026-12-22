@@ -21,7 +21,7 @@ from ..config import ANCHOR_DIR, Config
 from ..installer import hand_tracking
 from ..system import fsutil, steamvr_settings
 from ..installer.apk_analysis import inspect_apk
-from .installed import InstalledManager
+from .installed import InstalledManager, require_drive
 
 LEPTON_KINDS = ("quest", "flat")
 REFRESH_RATES = (0, 72, 80, 90, 96, 108, 120, 144)
@@ -273,11 +273,13 @@ class TuningManager:
     def update_dep(package_name: str, change: Callable[[Dict[str, Any]], Any]) -> Dict[str, Any]:
         """Changes a game's record (deployment.json) and returns it. change(dep) gets the record as it is on the drive
         now and sets only its own keys, so whatever somebody else saved since the caller read it stays. Written only
-        when something changed. FileNotFoundError when the game was uninstalled meanwhile: it must not come back.
+        when something changed. FileNotFoundError when the game was uninstalled meanwhile: it must not come back. Also
+        when its card is out: the record on the card would not have the change.
 
         The launcher is written from the record: call apply_tuning_to_game(package_name) afterwards, without a dep."""
         with record_lock(package_name):
             dep = TuningManager._dep(package_name)
+            require_drive(dep)
             before = copy.deepcopy(dep)
             change(dep)
             if dep != before:
