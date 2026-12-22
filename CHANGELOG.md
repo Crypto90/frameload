@@ -9,10 +9,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **If you use the VR game mirror, update.** What a mirror sends is handled much more strictly now: each game is unpacked in a folder of its own (`data/releases/`), a sync keeps only the game list, covers and notes, only 7z archives without links are unpacked, and the mirror's certificate is checked.
+- Names that come from a game, a memory card, a song or a catalog are always shown as plain text, in every look. Mods and songs with an apostrophe in their name can be deleted again.
+- A damaged or incomplete request to FrameLoad's server is refused and changes nothing, and a request about one game has to name that game.
+- Settings can no longer be written as a whole over the network; each one has its own checked route. **`porting.frameport_cli` in `config.json` is now `porting.frameport_command`**; a value under the old name is no longer used, and System > Quest Game Porting tells you when there is one.
+- **FrameLoad says what pairing means.** System > Phone & PC Access and the pairing page tell you that a paired device has full control of FrameLoad and can also install and start programs on the headset. Pair only devices you trust.
+
 ### Changed
 - **The VR game mirror is off until you turn it on.** The switch is under System > Mirror Manager. While it is off, FrameLoad contacts no mirror: Browse lists no VR games, downloads and update checks skip it, and cover art is no longer looked up there. Turning it off cancels downloads still coming from it, paused ones included, and stops a running sync. **After this update it is off for everyone who had not applied a mirror config of their own**; turn it on once to keep using it. 2D apps, Install File, uploads and porting work as before.
 - **Remove My Config** (was Reset to Built-in) turns the mirror off. It used to bring FrameLoad's default mirror back at the next start.
 - **A mirror config of your own is the only mirror used.** FrameLoad could fall back to its default mirror when the config's password was plain text or its file was missing, and asked `vrpirates.wiki` for covers although you had chosen another mirror.
+- **A game that is running is never updated under you.** A download that finishes while its game runs shows **Ready: Installs when you close** it, and installs by itself a few seconds after you do. Other downloads go on meanwhile. Install File and porting ask you to close the game first, and Play says so while a game is being updated.
+- **Install File knows where an app already is.** Inspect chooses the drive the app is on. A second copy on another drive, which would start without your saves, is refused; to change the drive, move the app in the Storage tab.
+- **One change to a game at a time.** While a game is being moved, updated, uninstalled or backed up, a second request for it says so, also between the dashboard, a paired phone and `frameload` in a terminal.
+- **Games that FramePort keeps in a folder of its own on a card are not moved by FrameLoad.** Such a move lost the way to their files and saves. Move them with FramePort.
+- **Installs named after their APK file (FrameLoad v1.3.1 and older) get their package's name** when FrameLoad starts, so their buttons work again. Saves and the Steam shortcut stay.
+- **The one-line installer updates an existing FrameLoad.** Run it again to get the newest version or to repair a broken install. It names the old and the new version, restarts FrameLoad and checks which version answers. While a game runs it does not restart FrameLoad, and tells you how to do that later.
+- **Compatibility list:** the team's tested settings always stand. For other games, settings are recommended only after five headsets played well with them on at least two different days, and a tested game's status changes only after as many reports. A new game appears once three headsets have reported it or the site's owner approved it, and a game's icon only after approval.
+- **The website no longer shows single sessions**, only results per game and version. The privacy policy and the text under **Share compatibility reports** name everything a report contains.
+
+### Fixed
+- **Moving a game can no longer lose it.** The copy becomes the game only after it was checked, a failed move removes nothing but its own copy, and a move that was cut off is finished or cleaned up later.
+- **A save backup counts only when it can be read back to its end.** On a full drive, Backup Saves said "Backup saved" for a file that could not be opened. It now says that it failed and why. A backup that lacks files is kept, with a warning. Automatic backups replace an older one only once a new complete one is there, and a damaged backup is refused before the present saves change.
+- **A failed update no longer breaks the game.** FrameLoad checks the free space first and tells you how much is missing. New files replace the old ones only when all of them have been copied.
+- **Updates stay on the drive the app is on.** Update All and updates from links installed apps from a microSD card a second time on the default drive, without their data.
+- **A microSD card that comes back under another path** keeps its games working: FrameLoad corrects their launcher and Steam shortcut. Uninstalling such a game with **keep saves** backs its saves up again.
+- **Uninstalling with saves kept stops when a game's save folder is missing**, for example because its card is out, instead of taking that for "nothing saved yet". Removing FrameLoad with its games leaves every folder whose saves it could not back up, and names it.
+- **Settings are no longer lost when the drive is full.** FrameLoad keeps the old settings, says that the drive is full, and keeps a good copy as `config.json.bak` that takes over when `config.json` is damaged. A wrong value in the file no longer keeps FrameLoad from working.
+- **A download goes on by itself after the connection was lost**, also after a short sleep or a change of Wi-Fi. It used to give up after about three seconds. The Downloads tab shows it as **Interrupted** with the reason, and other downloads go ahead in the meantime. This is for apps from the app sources and install links.
+- **A download that ended early is continued** instead of thrown away or installed half.
+- Pause and Resume in quick succession, a double Retry or a second Install no longer download and install an app twice. Cancel works until the install begins, and tells you when it is too late.
+- **Games that need Meta's runtime get their What Happened window.** For a Quest game that was not ported, the Launch Log, Copy Log, Save Log and Send to GitHub failed and its last session was not recorded.
+- **An hour of play is no longer "could not start"** because of one log line about something optional. What Happened names the real ending, and the compatibility list no longer gets a "broken" vote for it.
+- **The fix after a GPU hang stays.** FrameLoad could turn foveated rendering off after a hang and lose that again in the same moment. Settings you save while FrameLoad records a session, or updates, ports or moves the game, stay as well.
+- **Live View goes on when a viewer's computer goes to sleep.** A closed laptop lid, a locked phone or lost Wi-Fi could stop it for everyone until FrameLoad was restarted.
+- **A FramePort update no longer brings an old adapter back into your games.** If that happened on your headset, the next port installs FramePort again first. Games ported in between can be ported again with `frameload port <package>`.
+- The installer said "successfully installed" although nothing was installed, or although FrameLoad's server had not started. `frameload-installer.sh` notices when it was not downloaded completely.
+- `frameload --kill` stops only FrameLoad's own server. After a restart of the headset it could end another program. `frameload uninstall` refuses anything that is not a package name, and exits with an error when nothing was uninstalled.
+- Clean Cache also removes unpacked releases whose install failed. Pictures that cannot be loaded show the plain cover in every look. Windows and Linux apps can be installed on the internal storage when another drive is the default.
 
 ---
 
