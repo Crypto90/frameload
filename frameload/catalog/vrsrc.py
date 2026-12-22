@@ -10,6 +10,8 @@ rclone v1.72.1 is used to match VRCD's exact Go TLS fingerprint.
 """
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import os
 import shutil
@@ -39,6 +41,15 @@ RCLONE_DOWNLOAD_URLS = {
     "darwin_arm64": f"https://github.com/rclone/rclone/releases/download/v{RCLONE_VERSION}/rclone-v{RCLONE_VERSION}-osx-arm64.zip",
     "darwin_amd64": f"https://github.com/rclone/rclone/releases/download/v{RCLONE_VERSION}/rclone-v{RCLONE_VERSION}-osx-amd64.zip",
     "windows_amd64": f"https://github.com/rclone/rclone/releases/download/v{RCLONE_VERSION}/rclone-v{RCLONE_VERSION}-windows-amd64.zip",
+}
+
+# SHA-256 of those files (rclone's release, checked against its signed SHA256SUMS): nothing else is ever run.
+RCLONE_SHA256 = {
+    "linux_arm64":   "66ce9c7fbdf6ba38991fa2ac193ed051bd6d04aeec693900c848154bf549484f",
+    "linux_amd64":   "b5c9b2fb6ada8a400c5fc5d48cd112dc1adea21a3b73b03857059374dd8a78d0",
+    "darwin_arm64":  "2a2fa94f66b90bfcdab8100011260dad7e1d59d67e6c2f80a251cd9e5f80ce05",
+    "darwin_amd64":  "c349fd4c584374af58fc2c71f55a768e86aaebfc5924c36967db896e205e8058",
+    "windows_amd64": "ab532febe55e4dd1229588a7ff1d22d76df390de729379da1e6d5c5ea5ae4c32",
 }
 
 # API key extracted from VR CyberDeck v1.8.3 .asar bundle
@@ -106,11 +117,18 @@ def install_rclone(status_cb: Optional[Callable[[str], None]] = None) -> bool:
     if status_cb:
         status_cb(f"Downloading rclone v{RCLONE_VERSION} for {key}...")
 
+    zip_path = os.path.join(BIN_DIR, "rclone_dl.zip")
     try:
-        zip_path = os.path.join(BIN_DIR, "rclone_dl.zip")
         req = urllib.request.Request(url, headers={"User-Agent": "FrameLoad/1.0"})
+        digest = hashlib.sha256()
         with urllib.request.urlopen(req, timeout=120) as resp, open(zip_path, "wb") as f:
-            shutil.copyfileobj(resp, f)
+            for block in iter(lambda: resp.read(1024 * 1024), b""):
+                digest.update(block)
+                f.write(block)
+        if digest.hexdigest() != RCLONE_SHA256[key]:
+            if status_cb:
+                status_cb("The downloaded rclone is not the file FrameLoad expects, so it was not used.")
+            return False
 
         if status_cb:
             status_cb("Extracting rclone...")
@@ -127,11 +145,6 @@ def install_rclone(status_cb: Optional[Callable[[str], None]] = None) -> bool:
             current_mode = os.stat(RCLONE_BIN).st_mode
             os.chmod(RCLONE_BIN, current_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
 
-        try:
-            os.remove(zip_path)
-        except OSError:
-            pass
-
         if status_cb:
             status_cb("rclone installed successfully.")
         return rclone_available()
@@ -140,6 +153,9 @@ def install_rclone(status_cb: Optional[Callable[[str], None]] = None) -> bool:
         if status_cb:
             status_cb(f"Failed to install rclone: {e}")
         return False
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(zip_path)
 
 
 # ---------------------------------------------------------------------------
