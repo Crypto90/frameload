@@ -812,9 +812,10 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             if not isinstance(body.get("enabled"), bool):
                 self.send_json({"error": "enabled must be true or false"}, status=HTTPStatus.BAD_REQUEST)
                 return
-            self.mirror.set_enabled(body["enabled"])
+            warning = self.mirror.set_enabled(body["enabled"])
             canceled = 0 if body["enabled"] else self.downloader.cancel_mirror_tasks()
-            self.send_json({"success": True, "enabled": mirror_enabled(), "canceled_downloads": canceled})
+            self.send_json({"success": True, "enabled": mirror_enabled(), "canceled_downloads": canceled,
+                            "saved": not warning, "message": warning})
         elif path == "/api/mirrors/apply":
             # Accept a vrp-public.json dict with baseUri + password
             config_json = body.get("config", body)  # supports {config:{...}} or direct
@@ -829,10 +830,10 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             result = self.mirror.test_mirror_connection()
             self.send_json(result)
         elif path == "/api/mirrors/clear":
-            self.mirror.clear_mirror_config()
+            warning = self.mirror.clear_mirror_config()
             canceled = self.downloader.cancel_mirror_tasks()
-            self.send_json({"success": True, "canceled_downloads": canceled,
-                            "message": "Your mirror config was removed and the VR game mirror is off."})
+            self.send_json({"success": True, "canceled_downloads": canceled, "saved": not warning,
+                            "message": f"Your mirror config was removed and the VR game mirror is off. {warning}".strip()})
         elif path == "/api/mirrors/install-rclone":
             messages = []
             ok = self.mirror.install_rclone(lambda m: messages.append(m))
@@ -1734,6 +1735,7 @@ def run_server(host: str = "0.0.0.0", port: int = 5050) -> None:
                 power.KeepAwake.update(power.busy_reason(downloader) if keep_awake_while_busy() else "")
             except Exception as e:
                 print(f"[FrameLoad] Keep-awake check failed: {e}")
+            Config.get().save_held()  # the mirror that was turned off while the drive was full
             time.sleep(10)
 
     threading.Thread(target=keep_awake_loop, daemon=True, name="keep-awake").start()

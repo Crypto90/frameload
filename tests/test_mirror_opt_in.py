@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import errno
 import http.client
 import io
 import json
@@ -191,6 +192,32 @@ class TestSwitch(MirrorCase):
             self.assertEqual((bool(mirror.base_url), bool(mirror.games)), (on, on))
 
 
+    def test_a_choice_made_while_config_json_is_read_is_kept(self):
+        # The dashboard under a name added with `frameload allow-host` reads the file with every request.
+        real = config_module._read_settings
+        for change, enabled, own in ((lambda: mirror.apply_mirror_config(CUSTOM), True, True),
+                                     (lambda: mirror.set_enabled(False), False, True),
+                                     (lambda: mirror.set_enabled(True), True, True),
+                                     (lambda: mirror.clear_mirror_config(), False, False)):
+            mirror = VrpMirror()
+            self.config.save()
+            threads = []
+
+            def read(path):
+                saved = real(path)
+                if not threads:
+                    threads.append(threading.Thread(target=change))
+                    threads[0].start()
+                    time.sleep(0.1)
+                return saved
+
+            with patch.object(config_module, "_read_settings", read):
+                self.config.load()
+                threads[0].join(10)
+            self.assertEqual((self.saved_config()["enabled"], bool(self.saved_config()["custom_mirrors"])), (enabled, own))
+            self.assertEqual(mirror_enabled(), enabled)
+
+
 class TestNothingIsContactedWhileOff(MirrorCase):
     def test_sync_and_connection_test(self):
         mirror = VrpMirror()
@@ -353,6 +380,64 @@ class TestApi(MirrorCase):
         self.assertEqual(self.call("POST", "/api/mirrors/enabled", {"enabled": False})[1]["enabled"], False)
         self.assertEqual(self.call("GET", "/api/catalog?kind=vr")[1]["total_count"], 0)
 
+    def test_off_works_on_a_full_drive_too(self):
+        """Off for the running program, whatever cannot be written; and the player is told."""
+        full = patch("frameload.system.fsutil.os.fsync", side_effect=OSError(errno.ENOSPC, "No space left on device"))
+        downloader = Downloader.get()
+        for path, body in (("/api/mirrors/enabled", {"enabled": False}), ("/api/mirrors/clear", {})):
+            self.call("POST", "/api/mirrors/apply", CUSTOM)
+            mirror = server_module._mirror_instance
+            task = DownloadTask(id="m1", game=CatalogGame(**GAME, id="m1"), status="paused")
+            with full, patch.object(downloader, "tasks", {"m1": task}):
+                status, answer = self.call("POST", path, body)
+            self.assertEqual((status, answer["success"], answer["canceled_downloads"]), (200, True, 1), path)
+            self.assertEqual(answer["saved"], False)
+            self.assertRegex(answer["message"], "after a restart of FrameLoad .* on again.*Storage")
+            self.assertEqual(task.status, "canceled")
+            self.assertTrue(self.saved_config()["enabled"])  # a restart would bring it back
+            own = self.call("GET", "/api/mirrors")[1]
+            self.assertEqual((own["enabled"], own["active_base_url"], own["catalog_game_count"]), (False, "", 0))
+            self.assertEqual(own["has_custom_mirror"], path.endswith("enabled"))
+
+            # Nothing brings it back: another setting that cannot be saved, or config.json being read again.
+            with full, self.assertRaises(config_module.SettingsNotSaved):
+                self.config["ui"] = {"skin": "c", "daylight": "dark"}
+            self.assertFalse(mirror_enabled())
+            self.config.load()
+            self.assertFalse(mirror_enabled())
+            self.assertEqual(bool(self.config["mirrors"]["custom_mirrors"]), path.endswith("enabled"))
+            self.assertFalse(mirror.parse_gamelist_file())
+
+            with full:  # on is a promise: it has to be saved
+                status, answer = self.call("POST", "/api/mirrors/enabled", {"enabled": True})
+                self.assertEqual((status, "drive is full" in answer["error"]), (507, True))
+                self.assertFalse(mirror_enabled())
+                self.assertEqual(mirror.base_url, "")
+                self.config.save_held()  # the server's loop
+            self.assertTrue(self.saved_config()["enabled"])
+            self.config.save_held()  # there is room again
+            saved = self.saved_config()
+            self.assertEqual((saved["enabled"], bool(saved["custom_mirrors"])), (False, path.endswith("enabled")))
+            answer = self.call("POST", "/api/mirrors/enabled", {"enabled": True})[1]
+            self.assertTrue(answer["enabled"] and self.saved_config()["enabled"])
+            self.config.load()
+            self.assertTrue(mirror_enabled())  # and nothing of the earlier choice is left
+            self.config.raw["mirrors"] = copy.deepcopy(DEFAULT_CONFIG["mirrors"])
+
+    def test_removing_the_config_makes_room_first(self):
+        # What it deletes can be all the space that saving needs.
+        self.call("POST", "/api/mirrors/apply", CUSTOM)
+        real = config_module.write_json
+
+        def write_json(path, data):
+            if os.path.exists(self.cache):
+                raise OSError(errno.ENOSPC, "No space left on device")
+            real(path, data)
+
+        with patch.object(config_module, "write_json", write_json):
+            answer = self.call("POST", "/api/mirrors/clear", {})[1]
+        self.assertEqual((answer["saved"], self.saved_config()["enabled"]), (True, False))
+
     def test_the_switch_takes_only_true_or_false(self):
         for body in ({}, {"enabled": "true"}, {"enabled": 1}, {"enabled": None}):
             self.assertEqual(self.call("POST", "/api/mirrors/enabled", body)[0], 400, body)
@@ -399,6 +484,7 @@ class TestDashboard(unittest.TestCase):
             script = f.read()
         switch = re.search(r"async function setMirrorEnabled\(.*?\n}", script, re.S).group(0)
         self.assertIn('apiPost("/api/mirrors/enabled", { enabled })', switch)
+        self.assertIn("data.saved === false", switch)
         self.assertIn("!state.mirrorEnabled", re.search(r"function catalogEmptyMessage\(.*?\n}", script, re.S).group(0))
         self.assertIn("confirmDialog", re.search(r"async function clearMirrorConfig\(.*?\n}", script, re.S).group(0))
         # confirmDialog's own fallback is the only native dialog

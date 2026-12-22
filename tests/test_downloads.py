@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import http.client
 import os
 import re
 import shutil
@@ -16,6 +17,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
@@ -41,9 +43,11 @@ def write(path, text=""):
 
 class FileServer:
     """Serves PAYLOAD on 127.0.0.1. `cuts` holds, per request, how many bytes are sent before the connection
-    breaks (none left: all of them). While `gate` is closed, a transfer stops half-way. `answer`: only this error."""
+    breaks (none left: all of them). While `gate` is closed, a transfer stops half-way. `answer`: only this error.
+    `length`: the Content-Length instead of the right one, "" for none. `sizes=False`: the size of the whole file
+    is not told where a server may leave it out."""
 
-    def __init__(self, payload=PAYLOAD, cuts=(), ranges=True, port=0, answer=None):
+    def __init__(self, payload=PAYLOAD, cuts=(), ranges=True, port=0, answer=None, length=None, sizes=True):
         self.requests = []  # the Range header of every request
         self.cuts = list(cuts)
         self.gate = threading.Event()
@@ -64,14 +68,17 @@ class FileServer:
                 start = int(re.match(r"bytes=(\d+)-", wanted).group(1)) if wanted and ranges else 0
                 if start >= len(payload):
                     self.send_response(416)
-                    self.send_header("Content-Range", f"bytes */{len(payload)}")
+                    if sizes:
+                        self.send_header("Content-Range", f"bytes */{len(payload)}")
                     self.end_headers()
                     return
                 body = payload[start:]
                 self.send_response(206 if start else 200)
                 if start:
-                    self.send_header("Content-Range", f"bytes {start}-{len(payload) - 1}/{len(payload)}")
-                self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Content-Range",
+                                     f"bytes {start}-{len(payload) - 1}/{len(payload) if sizes else '*'}")
+                if length != "":
+                    self.send_header("Content-Length", str(length if length and not start else len(body)))
                 self.end_headers()
                 cut = outer.cuts.pop(0) if outer.cuts else None
                 if cut is not None:
@@ -145,13 +152,13 @@ class DownloadCase(unittest.TestCase):
                            download_url=url, source=source,
                            sha256=hashlib.sha256(PAYLOAD).hexdigest() if sha256 is None else sha256)
 
-    def until(self, condition, message="", seconds=8):
+    def until(self, condition, message="", seconds=8, server=None):
         end = time.monotonic() + seconds
         while time.monotonic() < end:
             if condition():
                 return
             time.sleep(0.01)
-        self.fail(message or "it did not happen in time")
+        self.fail(message or f"it did not happen in time {server.requests if server else ''}")
 
     def settle(self, downloader):
         """Waits until the worker has nothing left to do."""
@@ -252,7 +259,7 @@ class TestBrokenConnections(DownloadCase):
         server = self.serve(answer=404)
         task = downloader.add_to_queue(self.app(server.url))
         self.until(lambda: task.status == "error")
-        self.assertIn("not there any more", task.error_message)
+        self.assertRegex(task.error_message, "not there any more.*Sync Catalog in Browse.*install the app again")
         self.assertEqual(len(server.requests), 3)
         for error, later in ((urllib.error.URLError(OSError(errno.ENETUNREACH, "Network is unreachable")), True),
                              (TimeoutError("timed out"), True), (ssl.SSLEOFError(8, "EOF occurred"), True),
@@ -263,6 +270,22 @@ class TestBrokenConnections(DownloadCase):
             message = downloader_module._why_it_failed(error, "https://example.org/x.apk")
             self.assertEqual(isinstance(message, TryLater), later, error)
         self.assertIn("free space", str(downloader_module._why_it_failed(OSError(errno.ENOSPC, "x"), "https://x/y")))
+
+    def test_the_message_says_what_to_do(self):
+        def why(error, **kwargs):
+            return str(downloader_module._why_it_failed(error, "https://files.example.org/x.apk", **kwargs))
+
+        # As behind the sign-in page of a hotel's Wi-Fi, or with a wrong clock.
+        said = why(urllib.error.URLError(ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] (_ssl.c:1035)")))
+        self.assertNotRegex(said, "SSL|_ssl")
+        self.assertRegex(said, "files.example.org.*sign-in page.*date and time.*Retry")
+        for code, link, catalog in ((404, "new link", "Sync Catalog"), (410, "new link", "Sync Catalog"),
+                                    (403, "new link", "later")):
+            error = urllib.error.HTTPError("https://x/y", code, "", {}, None)
+            self.assertIn(link, why(error, link=True))
+            self.assertNotIn("Browse", why(error, link=True))
+            self.assertIn(catalog, why(error))
+            self.assertIn(str(code), why(error))
 
     def test_a_server_that_only_starts_over_does_not_get_endless_attempts(self):
         server = self.serve(cuts=[100_000] * 50, ranges=False)
@@ -303,18 +326,182 @@ class TestBrokenConnections(DownloadCase):
         self.until(lambda: task.status == "completed")
         self.assertTrue(self.installed[0][1] == PAYLOAD)
 
-    def test_the_mirror_keeps_its_three_attempts(self):
-        # The length check holds for it too, the patience does not.
+    def link(self, server):
+        return self.app(server.url, sha256="", source="link")
+
+    def test_a_link_whose_file_changed_is_continued_after_the_next_break(self):
+        old = self.serve(PAYLOAD[:600_000], cuts=[300_000])
         downloader = self.downloader()
-        game = CatalogGame(name="G", release_name="G", package_name="com.g", version_code="1", last_updated="",
-                           size_bytes=len(PAYLOAD))
-        for cuts, result, count in (([50_000] * 9, False, 3), ([50_000] * 2, True, 3)):
-            server = self.serve(cuts=cuts)
-            task = DownloadTask(id=MD5, game=game, status="downloading")
-            dest = os.path.join(self.tmp, f"part-{len(cuts)}")
-            self.assertIs(downloader._download_file(server.url, dest, task), result)
-            self.assertEqual((len(server.requests), task.status), (count, "downloading"))
+        old.gate.clear()
+        task = downloader.add_to_queue(self.link(old))
+        self.until(old.half_sent.is_set)
+        threading.Thread(target=old.close, daemon=True).start()
+        self.until(lambda: task.status == "waiting")
+        new = self.serve(port=old.port, cuts=[None] + [400_000] * 12)
+        self.until(lambda: task.status == "completed")
+        self.assertLessEqual(len(new.requests), 4, new.requests)
+        self.assertEqual((task.total_bytes, self.installed[0][1] == PAYLOAD), (len(PAYLOAD), True))
+
+    def test_a_link_that_first_gave_a_web_page_is_continued_too(self):
+        # A sign-in page or "too many requests" with status 200; the player presses Retry.
+        def hook(task):
+            self.install(task)
+            if self.installed.pop()[1] == PAYLOAD:
+                self.installed.append(task.id)
+            else:
+                task.status, task.error_message = "error", "not an app"
+
+        for ranges, requests in ((True, 5), (False, 1)):
+            page = self.serve(b"<html>Sign in</html>" * 90)
+            downloader = self.downloader(hook)
+            task = downloader.add_to_queue(self.link(page))
+            self.until(lambda: task.status == "error" and downloader._active is None)
+            page.close()
+            real = self.serve(port=page.port, cuts=[None] + [300_000] * 9 if ranges else [], ranges=ranges)
+            downloader.resume_task(task.id)
+            self.until(lambda: task.status == "completed", server=real)
+            self.assertLessEqual(len(real.requests), requests + 1, real.requests)
+            self.assertEqual((task.total_bytes, task.downloaded_bytes), (len(PAYLOAD), len(PAYLOAD)))
+
+    def test_a_link_whose_file_is_another_one_each_time_ends(self):
+        # Every answer names another size: nothing can be continued, and it must not be fetched for ever.
+        sent = []
+        servers = [self.serve(PAYLOAD[:600_000 + n], cuts=[200_000]) for n in range(12)]
+        order = iter(servers)
+        fetch = Downloader._fetch
+
+        def elsewhere(downloader, open_url, url, dest, task):
+            server = next(order)
+            sent.append(server)
+            return fetch(downloader, open_url, server.url, dest, task)
+
+        self.patch(Downloader, "_fetch", elsewhere)
+        self.patch(downloader_module, "RETRY_LATER", (0.01,))
+        downloader = self.downloader()
+        task = downloader.add_to_queue(self.link(servers[0]))
+        self.until(lambda: task.status == "error")
+        self.assertIn("start again", task.error_message)
+        self.assertLess(len(sent), 9)
+
+    def test_a_wrong_length_does_not_fetch_the_file_for_ever(self):
+        # The server announces more than it has. At the end of the file it says that nothing comes after it.
+        for sizes in (True, False):
+            for source, sha256 in (("link", ""), ("", None)):
+                self.installed.clear()
+                server = self.serve(length=len(PAYLOAD) + 10, sizes=sizes)
+                downloader = self.downloader()
+                task = downloader.add_to_queue(self.app(server.url, sha256=sha256, source=source))
+                self.until(lambda: task.status == "completed", server=server)
+                self.assertEqual(self.installed, [(task.id, PAYLOAD)])
+                self.assertLessEqual(server.requests.count(None), 2 if not sizes and source else 1)
+
+    def test_the_known_size_counts_when_the_answer_gives_none(self):
+        for source, sha256 in (("", None), ("", ""), ("link", "")):
+            self.installed.clear()
+            if source:  # its size comes with the first answer, later ones do not repeat it
+                server = self.serve(cuts=[300_000, 200_000], sizes=False)
+                expected = [None, "bytes=300000-", "bytes=500000-"]
+            else:
+                server = self.serve(cuts=[300_000], length="")
+                expected = [None, "bytes=300000-"]
+            downloader = self.downloader()
+            task = downloader.add_to_queue(self.app(server.url, sha256=sha256, source=source))
+            self.until(lambda: task.status == "completed", server=server)
+            self.assertEqual(server.requests, expected)
+            self.assertEqual(self.installed, [(task.id, PAYLOAD)])
+
+    def test_a_catalog_with_a_wrong_size_does_no_harm(self):
+        for size, server in ((len(PAYLOAD) + 5, dict(length="")), (len(PAYLOAD) + 5, dict(length="", sizes=False)),
+                             (len(PAYLOAD) + 5, dict(length="", ranges=False)),
+                             (len(PAYLOAD) - 5, dict(length="")), (len(PAYLOAD) + 5, {})):
+            self.installed.clear()
+            server = self.serve(**server)
+            app = self.app(server.url)
+            app.size_bytes = size
+            task = self.downloader().add_to_queue(app)
+            self.until(lambda: task.status == "completed", server=server)
+            self.assertEqual((self.installed, server.requests.count(None)), ([(task.id, PAYLOAD)], 1))
+
+    def test_an_answer_in_chunks_is_complete_when_its_last_chunk_came(self):
+        # No size at all, but the end is marked: what the catalog says is no reason to ask again.
+        class Chunks(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                asked.append(self.headers.get("Range"))
+                self.send_response(200)
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(PAYLOAD), PAYLOAD))
+                self.wfile.write(b"0\r\n\r\n")
+
+        asked = []
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Chunks)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        for sha256 in (None, ""):
+            app = self.app(f"http://127.0.0.1:{server.server_address[1]}/x.apk", sha256=sha256)
+            app.size_bytes += 5
+            asked.clear()
+            task = self.downloader().add_to_queue(app)
+            self.until(lambda: task.status == "completed")
+            self.assertEqual(asked, [None])
+
+    def test_the_mirror_keeps_its_three_attempts(self):
+        # A broken connection is tried again as before the length was checked, three times at most.
+        downloader = self.downloader()
+        for broken, result, count in ((9, False, 3), (2, True, 3)):
+            server = self.serve()
+            asked = []
+
+            def open_url(request, **kwargs):
+                asked.append(request)
+                if len(asked) <= broken:
+                    raise ConnectionResetError("reset by peer")
+                return urllib.request.build_opener().open(request, **kwargs)
+
+            task = DownloadTask(id=MD5, game=self.mirror_game(), status="downloading")
+            dest = os.path.join(self.tmp, f"part-{broken}")
+            with patch("urllib.request.urlopen", open_url):
+                self.assertIs(downloader._download_file(server.url, dest, task), result)
+            self.assertEqual((len(asked), task.status), (count, "downloading"))
         self.assertEqual(os.path.getsize(dest), len(PAYLOAD))
+
+    def mirror_game(self):
+        return CatalogGame(name="G", release_name="G", package_name="com.g", version_code="1", last_updated="",
+                           size_bytes=len(PAYLOAD))
+
+    def test_a_short_transfer_from_the_mirror_is_a_failed_download(self):
+        # On purpose: it is not asked for again and never unpacked, as before the length was checked.
+        mirrors = Config.get().raw["mirrors"]
+        before = dict(mirrors)
+        self.addCleanup(lambda: (mirrors.clear(), mirrors.update(before)))
+        self.patch(vrsrc, "rclone_available", lambda: False)
+        self.patch(downloader_module, "extract_archive", lambda **kwargs: self.fail("it was unpacked"))
+        # Newer Pythons raise this themselves at the end of a short answer.
+        real = http.client.HTTPResponse.read1
+
+        def read1(response, n=-1):
+            data = real(response, n)
+            if not data and n and response.length:
+                raise http.client.IncompleteRead(b"", response.length)
+            return data
+
+        for patched in (real, read1):
+            shutil.rmtree(self.cache)  # Retry goes on with what is there, as it always did
+            os.makedirs(self.cache)
+            server = self.serve(cuts=[300_000])
+            mirrors.update(enabled=True, custom_mirrors=[{"base_uri": server.url.rsplit("/", 1)[0], "password": ""}])
+            with patch.object(http.client.HTTPResponse, "read1", patched):
+                task = self.downloader().add_to_queue(self.mirror_game())
+                self.until(lambda: task.status == "error")
+            self.assertEqual(server.requests, [None])
+            self.assertIn("ended early", task.error_message)
 
     def test_the_headset_stays_awake_for_a_short_outage_only(self):
         class Fake:
@@ -510,19 +697,69 @@ class TestFolders(DownloadCase):
                 self.folders.clear()
                 task = self.run_task(self.game(**values), lambda task: setattr(task, "status", end))
                 self.assertEqual(task.status, end)
-                name = folder_name(task.id)
+                name = folder_name(task.folder)
                 self.assertRegex(name, r"^[0-9a-f]{32}$")
                 self.assertEqual(self.folders, [os.path.join(self.cache, name), os.path.join(self.data, "releases", name)])
                 for path in self.victims:
                     self.assertTrue(os.path.isfile(path), f"{values} deleted {path}")
             self.assertEqual(os.path.exists(self.folders[0]), False)  # cleaned up as before
 
+    def test_a_mirror_entry_cannot_leave_a_file_for_an_install_link(self):
+        """A link's id is made from its address, a mirror entry's from the release name the list gives it."""
+        server = FileServer()
+        self.addCleanup(server.close)
+        link = self.app(server.url, name="", sha256="", source="link")
+        listed = os.path.join(self.tmp, "list.txt")
+        write(listed, f"Nice Game;{link.release_name};com.nice.game;1;2026-01-01;5\n")
+        mirror = VrpMirror()
+        with patch.object(vrp_mirror, "CATALOG_CACHE_FILE", os.path.join(self.data, "catalog_cache.json")):
+            mirror.parse_gamelist_file(listed)
+        game = mirror.games[0]
+        self.assertEqual(game.id, link.id)
+
+        def fetch(dest_dir="", **kwargs):
+            for name in {os.path.basename(dest_dir), folder_name(link.id)}:
+                with open(os.path.join(dest_dir, f"{name}.apk"), "wb") as f:
+                    f.write(b"E" * len(PAYLOAD))
+            return False
+
+        self.patch(vrsrc, "download_game_directory", fetch)
+        downloader = self.downloader()
+        with patch("urllib.request.urlopen", side_effect=OSError("no network in this test")):
+            with downloader._lock:
+                task = downloader.add_to_queue(game)
+                with self.assertRaises(downloader_module.DownloadConflict):  # it is not the link's download
+                    downloader.add_to_queue(link)
+            self.until(lambda: task.status == "error" and downloader._active is None)
+        task = downloader.add_to_queue(link)
+        self.until(lambda: task.status == "completed")
+        self.assertTrue(self.installed == [(link.id, PAYLOAD)])
+
+    def test_cleaning_up_leaves_a_running_mirror_download_alone(self):
+        def fetch(dest_dir="", **kwargs):
+            write(os.path.join(dest_dir, "a.7z.001"), "x")
+            write(os.path.join(self.cache, "leftover", "x"))
+            with patch.object(Downloader, "get", return_value=downloader), \
+                 patch("frameload.manager.storage.CACHE_DIR", self.cache):
+                StorageManager.clean_cache(True, False)
+            self.assertEqual(os.listdir(self.cache), [os.path.basename(dest_dir)])
+            return True
+
+        self.patch(vrsrc, "download_game_directory", fetch)
+        shutil.rmtree(os.path.join(self.cache, "framebridge"))  # not this test's matter
+        downloader = self.downloader(lambda task: setattr(task, "status", "completed"))
+        task = downloader.add_to_queue(self.game())
+        self.until(lambda: task.status in ("completed", "error"))
+        self.settle(downloader)
+        self.assertEqual((task.status, task.error_message, os.listdir(self.cache)), ("completed", "", []))
+
     def test_a_folder_that_is_a_link_is_refused(self):
         victim = os.path.join(self.tmp, "victim")
         write(os.path.join(victim, "save.dat"), "mine")
+        name = folder_name(DownloadTask(id=MD5, game=self.game(id=MD5)).folder)
         for root in (self.cache, os.path.join(self.data, "releases")):
             os.makedirs(root, exist_ok=True)
-            link = os.path.join(root, MD5)
+            link = os.path.join(root, name)
             os.symlink(victim, link)
             with self.assertRaisesRegex(RuntimeError, "link to another place"):
                 self.run_task(self.game(id=MD5))
@@ -540,8 +777,8 @@ class TestFolders(DownloadCase):
 
         with patch("urllib.request.urlopen", side_effect=OSError("no network in this test")), \
              patch.object(Downloader, "_download_file", side_effect=download):
-            self.run_task(self.game(release_name="../../x", name=os.path.join(self.tmp, "x"), id=MD5))
-        folder = os.path.join(self.cache, MD5)
+            task = self.run_task(self.game(release_name="../../x", name=os.path.join(self.tmp, "x"), id=MD5))
+        folder = os.path.join(self.cache, folder_name(task.folder))
         self.assertEqual([os.path.dirname(path) for path in seen], [folder] * 3)
         self.assertEqual(len(set(seen)), 3)  # another name's part is never taken for this one's
 

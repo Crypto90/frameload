@@ -3736,7 +3736,8 @@ async function setMirrorEnabled(enabled) {
   mirrorSwitching = true;
   try {
     const data = await apiPost("/api/mirrors/enabled", { enabled });
-    showToast(data.enabled ? "The VR game mirror is on. Press Sync Catalog in Browse to load its games."
+    if (data.saved === false) showToast(`The VR game mirror is off.${canceledDownloads(data)} ${data.message}`, "warning");
+    else showToast(data.enabled ? "The VR game mirror is on. Press Sync Catalog in Browse to load its games."
       : `The VR game mirror is off.${canceledDownloads(data)}`, "success");
   } catch (e) {
     if (check) check.checked = !enabled;
@@ -3943,7 +3944,7 @@ async function clearMirrorConfig() {
     { yes: "Remove", danger: true })) return;
   try {
     const data = await apiPost("/api/mirrors/clear", {});
-    showToast((data.message || "Mirror cleared") + canceledDownloads(data), "success");
+    showToast((data.message || "Mirror cleared") + canceledDownloads(data), data.saved === false ? "warning" : "success");
     mirrorChanged();
     const resultEl = document.getElementById("mirror-test-result");
     if (resultEl) resultEl.style.display = "none";
