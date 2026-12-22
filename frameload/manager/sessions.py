@@ -49,6 +49,7 @@ START_LINES = 25              # lines of dashboard.log / the OpenXR client log i
 SHOW_LINES = 10
 COPY_MAX_CHARS = 60000        # what Copy Log puts on the clipboard (fits a GitHub issue)
 EVIDENCE_LINES = 40
+START_SECONDS = 180           # a game that drew and ran this long did start, whatever its log says
 BACKTRACE_LINES = 120
 SHOWN_LINES = 400
 
@@ -609,7 +610,7 @@ def classify(pkg: str, title: str, lines: Sequence[str], crash: Sequence[str] = 
              kernel: Sequence[str] = (), rc: Optional[int] = None, start: float = 0, end: float = 0,
              marker: Optional[Dict[str, Any]] = None, is_vr: bool = True, guard_state: Optional[Dict[str, Any]] = None,
              tombstone_file: bool = False, launch_error: str = "", interrupted: bool = False) -> Dict[str, Any]:
-    """How a session ended: {outcome, popup, headline, cause, advice, evidence, findings}."""
+    """How a session ended: {outcome, popup, headline, cause, advice, evidence, findings}, and whether the game drew."""
     from . import launchlog
 
     t = title or pkg
@@ -617,10 +618,16 @@ def classify(pkg: str, title: str, lines: Sequence[str], crash: Sequence[str] = 
     lines = [ANSI_RE.sub("", ln).replace("\r", "") for ln in lines]
     pids = game_pids(pkg, lines, system)
     own = game_lines(lines, pids)
-    findings = launchlog.diagnose(own + ([launch_error] if launch_error else []))
+    try:
+        findings = launchlog.diagnose(own + ([launch_error] if launch_error else []))
+    except Exception as e:  # how the session ended is known without it
+        print(f"[FrameLoad] Could not read the launch log of {pkg}: {e}")
+        findings = []
     guard_state = guard_state or {}
     after = f", {_duration(duration)} after it started" if duration else ""
-    out: Dict[str, Any] = {"findings": findings, "evidence": [], "cause": "", "advice": ""}
+    # Lepton's copy of the log can stop early; Android's own log has the rest.
+    drew = bool(guard_state.get("drew")) or any(FRAME_SEEN_RE.search(ln) for ln in [*own, *system])
+    out: Dict[str, Any] = {"findings": findings, "evidence": [], "cause": "", "advice": "", "drew": drew}
 
     def done(outcome: str, headline: str, cause: str = "", advice: str = "", evidence: Iterable[str] = ()) -> Dict[str, Any]:
         out.update(outcome=outcome, headline=headline, cause=cause, advice=advice,
@@ -656,13 +663,23 @@ def classify(pkg: str, title: str, lines: Sequence[str], crash: Sequence[str] = 
         return done("closed_by_steam", f"{t} was closed by Steam",
                     f"Its launcher was told to end it (Steam's Exit game, or the system){after}.")
 
+    # Games log such a line about something optional and go on (Unity asks for OpenXR 1.1 first, then for 1.0), so it
+    # is why a game did not start only when it never drew, or ended soon and nothing below says why. A 2D app reports
+    # no picture: its time tells.
+    ran = duration >= START_SECONDS and (drew or not is_vr)
     failed = [f for f in findings if f["title"] in START_FAILURES]
-    if launch_error or failed or (rc is not None and rc != 0):
+
+    def start_failed() -> Dict[str, Any]:
+        out["findings"] = findings
         cause = launch_error or (failed[0]["title"] if failed else f"Its launcher ended with error code {rc}.")
         advice = failed[0]["advice"] if failed else "The launch log says more about why."
-        evidence = [ln for ln in own if any(re.search(p, ln) for p, _, title_, _a in launchlog.RULES
-                                            if title_ in START_FAILURES)][-8:] or own[-12:]
+        evidence = launchlog.matching_lines(own, START_FAILURES)[-8:] or own[-12:]
         return done("start_failed", f"{t} could not start", cause, advice, evidence)
+
+    if launch_error or ((failed or rc) and not ran and not drew):
+        return start_failed()
+    # Otherwise it is a note beside how the session really ended.
+    out["findings"] = [dict(f, severity="warn") if f in failed else f for f in findings]
 
     comm = {pkg[-15:], pkg[:15]}
     oom = [ln for ln in kernel if KERNEL_OOM_RE.search(ln) and any(c in ln for c in comm)]
@@ -712,12 +729,14 @@ def classify(pkg: str, title: str, lines: Sequence[str], crash: Sequence[str] = 
                     "If it crashes at the same point again, copy the log and include it when you ask for help.",
                     evidence)
 
-    drew = any(FRAME_SEEN_RE.search(ln) for ln in own) or bool(guard_state.get("drew"))
+    if (failed or rc) and not ran:
+        return start_failed()
     if duration and ((is_vr and duration < 60 and not drew) or (not is_vr and duration < 15)):
         return done("closed_early", f"{t} closed right after it started",
                     f"It ended {_duration(duration)} after it started" + (" and never showed a VR picture." if is_vr else "."),
                     "The launch log usually says why. Copy it and include it when you ask for help.", own[-12:])
-    return done("quit", f"{t} closed", f"It closed normally{after}.")
+    return done("quit", f"{t} closed",
+                f"It closed{after}. Its launcher ended with error code {rc}." if rc else f"It closed normally{after}.")
 
 
 # --------------------------------------------------------------------------- recording sessions
@@ -858,13 +877,15 @@ def _store(pkg: str, dep: Dict[str, Any], session: Dict[str, Any], guard_state: 
         if fix in ("foveation_off", "gpu_sysmem"):
             result["auto_fix"] = fix
 
+    # Stopped to be moved or uninstalled, which goes on right now: nothing is written into its folder.
+    leaving = result["outcome"] == "stopped_frameload" and marker.get("kind") in ("move", "uninstall")
     # Lepton's copy of the log can stop early; Android's own log (its dump, or the copy Stop took) has the rest.
     android = lines + dumps.get("main_log", []) + dumps.get("system_log", [])
-    asked_rate = learn_refresh_rate(pkg, dep, android)
+    asked_rate = 0 if leaving else learn_refresh_rate(pkg, dep, android)
     from . import quality
     # Pacing lines from one source only (both copies hold the same windows): the fuller one.
     paced = max((lines, dumps.get("main_log", [])), key=lambda src: len(quality.pacing(src)))
-    quality_note = "" if quiet or interrupted else quality.adjust(
+    quality_note = "" if quiet or interrupted or leaving else quality.adjust(
         pkg, dep, paced, (guard_state or {}).get("gpu_p80"), result["outcome"], asked_rate)
 
     lepton = LEPTON_VERSION_RE.search("\n".join(lines[:400]))
@@ -876,7 +897,7 @@ def _store(pkg: str, dep: Dict[str, Any], session: Dict[str, Any], guard_state: 
         "cause": result["cause"], "advice": result["advice"], "findings": result["findings"],
         "evidence": result["evidence"], "quit_note": result.get("quit_note", ""),
         "signal": result.get("signal", ""), "thread": result.get("thread", ""), "library": result.get("library", ""),
-        "frames": {"fps": gs.get("fps"), "last_frame_age": gs.get("last_frame_age"), "drew": gs.get("drew"),
+        "frames": {"fps": gs.get("fps"), "last_frame_age": gs.get("last_frame_age"), "drew": result.get("drew") or gs.get("drew"),
                    "gpu": gs.get("gpu"), "limit": gs.get("limit", "")},
         "stop": marker if result["outcome"] in ("guard_memory", "guard_frozen", "stopped_player", "stopped_frameload") else None,
         "sources": sources, "lepton": f"{lepton.group(1)} (rootfs {lepton.group(2)})" if lepton else "",
@@ -944,9 +965,9 @@ def learn_refresh_rate(pkg: str, dep: Dict[str, Any], lines: List[str]) -> int:
     if not rate or rate == dep.get("game_refresh_rate") or dep.get("installed_by", "frameload") != "frameload":
         return rate
     try:
+        TuningManager.update_dep(pkg, lambda game: game.update(game_refresh_rate=rate))
+        TuningManager.apply_tuning_to_game(pkg)
         dep["game_refresh_rate"] = rate
-        TuningManager._write_dep(dep)
-        TuningManager.apply_tuning_to_game(pkg, dep=dep)
         print(f"[FrameLoad] {pkg} asked for {rate} Hz: SteamVR gets that rate before its next start")
     except Exception as e:
         print(f"[FrameLoad] Could not keep the refresh rate {pkg} asked for: {e}")
@@ -958,6 +979,7 @@ def _fix_after_gpu_hang(pkg: str, dep: Dict[str, Any]) -> str:
     ("foveation_off"), then Turnip drawing straight to memory ("gpu_sysmem", TU_DEBUG=sysmem: Epic Roller Coasters
     hung in its tile rendering with foveation off). "tried" when both are set (or the player chose another driver
     workaround), "" for a game this does not apply to (2D, or a launcher FramePort wrote)."""
+    from .installed import InstalledManager
     from .tuning import LEPTON_KINDS, TuningManager
 
     if not dep.get("is_vr", True) or dep.get("kind", "quest") not in LEPTON_KINDS \
@@ -971,6 +993,9 @@ def _fix_after_gpu_hang(pkg: str, dep: Dict[str, Any]) -> str:
             change, fix = {"gpu_driver": "sysmem"}, "gpu_sysmem"
         else:
             return "tried"
+        now = TuningManager.effective_settings(InstalledManager.get_game(pkg) or dep)
+        if any(now.get(key) != current.get(key) for key in change):
+            return ""  # the player changed it while the evidence was copied: that is what the next start tries
         TuningManager.save_game_tuning(pkg, change)
     except Exception as e:
         print(f"[FrameLoad] Could not change the graphics settings of {pkg} after a GPU hang: {e}")

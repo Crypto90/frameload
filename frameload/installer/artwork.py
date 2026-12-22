@@ -21,7 +21,7 @@ import zipfile
 import zlib
 from typing import Any, Dict, List, Optional, Tuple
 
-from ..config import DATA_DIR
+from ..config import DATA_DIR, has_own_mirror, mirror_enabled
 
 THUMB_DIR = os.path.join(DATA_DIR, ".meta/thumbnails")
 MISS_TTL = 7 * 24 * 3600
@@ -389,8 +389,9 @@ class ArtworkManager:
         candidates = [
             f"https://raw.githubusercontent.com/Android-XR-Bridge/OVRPort/main/assets/covers/{safe_pkg}.jpg",
             f"https://raw.githubusercontent.com/spoopyghosty0/frameport/main/catalog/artwork/{safe_pkg}/poster.png",
-            f"https://vrpirates.wiki/thumbnails/{safe_pkg}.jpg",
         ]
+        if mirror_enabled() and not has_own_mirror():  # asking for a cover names the player's game to that site
+            candidates.append(f"https://vrpirates.wiki/thumbnails/{safe_pkg}.jpg")
         for url in candidates:
             data = _download(url)
             if data:

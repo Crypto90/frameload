@@ -13,6 +13,7 @@ FRAMEPORT_HOME keeps FramePort's data inside FrameLoad's folder and out of the u
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -26,10 +27,13 @@ import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..config import CACHE_DIR, FRAMELOAD_DIR, Config
+from ..system.fsutil import GameBusy
+from . import placing
 from .apk_analysis import inspect_apk
 
 FRAMEPORT_REPO = "spoopyghosty0/frameport"
 RELEASE_API = f"https://api.github.com/repos/{FRAMEPORT_REPO}/releases/latest"
+RELEASE_BY_VERSION = f"https://api.github.com/repos/{FRAMEPORT_REPO}/releases/tags/v{{version}}"
 VENV_DIR = os.path.join(FRAMELOAD_DIR, "frameport-venv")
 FRAMEPORT_HOME = os.path.join(FRAMELOAD_DIR, "frameport-home")
 STAGING_DIR = os.path.join(CACHE_DIR, "port-source")
@@ -58,7 +62,7 @@ def _venv_cli() -> str:
 
 def find_cli() -> Optional[List[str]]:
     """The FramePort command to run: a configured one, FrameLoad's own install, or one on PATH."""
-    configured = Config.get().get("porting", {}).get("frameport_cli")
+    configured = Config.get().get("porting", {}).get("frameport_command")
     if configured:
         return [str(c) for c in configured] if isinstance(configured, list) else [str(configured)]
     if os.path.isfile(_venv_cli()):
@@ -150,14 +154,18 @@ def status() -> Dict[str, Any]:
 
 def latest_wheel() -> Tuple[str, str]:
     """(version, download URL) of FramePort's command-line wheel in its newest release."""
-    req = urllib.request.Request(RELEASE_API, headers={"User-Agent": "FrameLoad", "Accept": "application/vnd.github+json"})
+    return _release_wheel(RELEASE_API)
+
+
+def _release_wheel(url: str) -> Tuple[str, str]:
+    req = urllib.request.Request(url, headers={"User-Agent": "FrameLoad", "Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(req, timeout=30) as resp:
         release = json.load(resp)
     for asset in release.get("assets", []):
         name = asset.get("name", "")
         if name.startswith("frameport-") and name.endswith("-py3-none-any.whl"):
             return release.get("tag_name", ""), asset["browser_download_url"]
-    raise PortingError("FramePort's latest release has no command-line wheel.")
+    raise PortingError("FramePort's release has no command-line wheel.")
 
 
 def _keys_dir() -> str:
@@ -209,16 +217,17 @@ def _install_without_optional(pip: List[str], venv_python: str, wheel: str, log:
     return code, out
 
 
-def _pip_install(wheel: str, log: Log) -> None:
-    """Installs or upgrades FramePort's wheel in FrameLoad's own Python environment."""
+def _pip_install(wheel: str, log: Log, again: bool = False) -> None:
+    """Installs or upgrades FramePort's wheel in FrameLoad's own Python environment. again: the version that is
+    installed already, to get its files back (pip's --upgrade alone does nothing then)."""
     venv_python = os.path.join(os.path.dirname(_venv_cli()), "python.exe" if os.name == "nt" else "python")
     if not os.path.isfile(venv_python):
         code, out = _run([sys.executable or "python3", "-m", "venv", VENV_DIR], log, 300)
         if code:
             raise PortingError("Could not create a Python environment for FramePort: " + out[-400:])
     pip = [venv_python, "-m", "pip", "install", "--disable-pip-version-check", "--no-cache-dir", "--upgrade"]
-    code, out = _run(pip + [wheel], log, 1800)
-    if code:
+    code, out = _run(pip + (["--force-reinstall", "--no-deps"] if again else []) + [wheel], log, 1800)
+    if code and not again:
         code, out = _install_without_optional(pip, venv_python, wheel, log)
     if code or not os.path.isfile(_venv_cli()):
         raise PortingError("pip could not install FramePort: " + out[-600:])
@@ -260,6 +269,28 @@ def update(log: Log, wheel: str, version: str) -> Dict[str, Any]:
     return result
 
 
+def repair_adapter(version: str, log: Log) -> None:
+    """Installs FrameLoad's own FramePort again when an older FrameLoad left FramePort 1.4.0's adapter in it
+    (framebridge_patch.has_old_adapter). Done once per FramePort version; when it could not be installed, the next
+    port after RETRY_SECONDS tries again. The port goes on either way."""
+    from . import framebridge_patch
+
+    if not version or not framebridge_patch.has_old_adapter(VENV_DIR):
+        return
+    last = _state().get("adapter_repair") or {}
+    if last.get("version") == version and (last.get("done") or time.time() - last.get("time", 0) < RETRY_SECONDS):
+        return
+    attempt = {"version": version, "time": time.time()}
+    _save_state(adapter_repair=attempt)
+    log(f"FramePort {version} still has the adapter of FramePort 1.4.0. Installing FramePort {version} again...")
+    try:
+        _pip_install(_release_wheel(RELEASE_BY_VERSION.format(version=version))[1], log, again=True)
+    except (OSError, http.client.HTTPException, ValueError, KeyError, PortingError) as e:
+        log(f"That did not work, so this game gets the old adapter: {e}")
+        return
+    _save_state(adapter_repair={**attempt, "done": True})
+
+
 def _stage(apk_path: str, package: str) -> str:
     """A folder holding only this game's APK, the layout `frameport scan` expects."""
     folder = os.path.join(STAGING_DIR, package)
@@ -292,8 +323,10 @@ def port_apk(apk_path: str, package: str, log: Log) -> str:
 
     if cli[0] == _venv_cli():  # FrameLoad's own FramePort: its adapter may get FrameLoad's patches
         from . import framebridge_patch
+        version = _cli_version(cli)
         try:
-            framebridge_patch.ensure(_cli_version(cli), VENV_DIR, log)
+            repair_adapter(version, log)
+            framebridge_patch.ensure(version, VENV_DIR, log)
         except OSError as e:
             log(f"FrameBridge patch skipped: {e}")
 
@@ -326,19 +359,30 @@ def port_apk(apk_path: str, package: str, log: Log) -> str:
 
 def port_installed_game(package: str, log: Log) -> Dict[str, Any]:
     """Ports a game that is already installed and replaces its APK. Saves and OBB files stay."""
-    from ..manager.installed import InstalledManager
+    from ..manager.installed import InstalledManager, require_drive
     from .lepton_quest import LeptonInstaller
 
     dep = InstalledManager.get_game(package)
     if not dep or dep.get("kind", "quest") != "quest":
         raise PortingError(f"{package} is not an installed Quest game.")
+    require_drive(dep)
     base = dep.get("base") or dep.get("anchor")
     anchor = dep.get("anchor") or base
     current = os.path.join(base, "lepton-app", "game.apk")
     original = os.path.join(base, UNPORTED_APK)
     source = original if os.path.isfile(original) else current
+    if placing.is_running(package):  # known now, not after minutes of converting
+        raise placing.GameRunning(dep.get("title", package), package)
 
     ported = port_apk(source, package, log)
+
+    # Converting takes minutes: what was built from an APK that is gone by now must not replace the present one.
+    now = InstalledManager.get_game(package)
+    if not now or now.get("time") != dep.get("time") or now.get("anchor") != dep.get("anchor"):
+        shutil.rmtree(os.path.dirname(ported), ignore_errors=True)
+        if not now:
+            raise PortingError(f"{dep.get('title', package)} was uninstalled while it was being ported.")
+        raise GameBusy(f"{dep.get('title', package)} was updated or moved while it was being ported. Port it again.")
 
     # Keep the untouched APK: a later FramePort version may port the game better.
     if not os.path.isfile(original):
@@ -366,16 +410,12 @@ def needs_port(game: Dict[str, Any]) -> bool:
 
 def _set_flags(package: str, **flags: Any) -> None:
     """Records porting state (port_pending, port_failed, port_error) in a game's deployment.json."""
-    from ..manager.installed import InstalledManager
+    from ..manager.tuning import TuningManager
 
-    dep = InstalledManager.get_game(package)
-    if not dep or all(dep.get(key) == value for key, value in flags.items()):
-        return
-    dep.update(flags)
-    path = os.path.join(dep["anchor"], "deployment.json")
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        json.dump({k: v for k, v in dep.items() if k not in ("device_name", "is_external")}, f, indent=2)
-    os.replace(path + ".tmp", path)
+    try:
+        TuningManager.update_dep(package, lambda dep: dep.update(flags))
+    except FileNotFoundError:  # uninstalled meanwhile
+        pass
 
 
 def _set_pending(package: str, pending: bool, requested: bool = False) -> None:
@@ -394,13 +434,13 @@ def pending_games() -> List[Dict[str, Any]]:
 
     With automatic porting on that is every such game, wherever it came from; with it off, only
     games a player asked to port (games queued while it was still on wait until it is on again)."""
-    from ..manager.installed import InstalledManager
+    from ..manager.installed import InstalledManager, away
 
     automatic = is_auto()
     found = []
     for game in InstalledManager.list_installed():
         dep = InstalledManager.get_game(game["package"]) or {}
-        if needs_port(dep) and not dep.get("port_failed") and (automatic or dep.get("port_requested")):
+        if needs_port(dep) and not away(dep) and not dep.get("port_failed") and (automatic or dep.get("port_requested")):
             found.append({"package": game["package"], "title": dep.get("title", game["package"])})
     return found
 
@@ -431,14 +471,14 @@ def headset_of(dep: Dict[str, Any]) -> str:
 
 def quest2_games(frameport_version: str) -> List[Dict[str, Any]]:
     """Games FrameLoad ported that still report a Quest 2 and have not been ported again with this FramePort."""
-    from ..manager.installed import InstalledManager
+    from ..manager.installed import InstalledManager, away
 
     if not frameport_version or _version_tuple(frameport_version) < QUEST3_SINCE:
         return []
     found = []
     for game in InstalledManager.list_installed():
         dep = InstalledManager.get_game(game["package"]) or {}
-        if dep.get("kind") != "quest" or dep.get("installed_by") != "frameload" or not dep.get("framebridge"):
+        if away(dep) or dep.get("kind") != "quest" or dep.get("installed_by") != "frameload" or not dep.get("framebridge"):
             continue
         if dep.get("identity_ported_with") == frameport_version or headset_of(dep) != "quest2":
             continue
@@ -460,6 +500,9 @@ def port_as_quest3(log: Log, frameport_version: str) -> List[str]:
         try:
             port_installed_game(game["package"], log)
             done.append(game["package"])
+        except GameBusy as e:  # it was started meanwhile: tried again later
+            log(str(e))
+            continue
         except Exception as e:  # the old build still works: keep it
             log(f"{game['title']}: {e}")
         # Recorded once the attempt is over: a port cut off by a restart is tried again.
@@ -471,7 +514,7 @@ def stuck_games(frameport_version: str) -> List[Dict[str, Any]]:
     """Games FrameLoad ported whose last session never showed a picture and whose build lacks FrameLoad's FrameBridge
     patch (framebridge_patch.py): ported again with it once per patched build (SWORDS of GARGANTUA)."""
     from ..manager import sessions
-    from ..manager.installed import InstalledManager
+    from ..manager.installed import InstalledManager, away
     from . import framebridge_patch
 
     build = framebridge_patch.find_build(frameport_version) if frameport_version else None
@@ -480,7 +523,7 @@ def stuck_games(frameport_version: str) -> List[Dict[str, Any]]:
     found = []
     for game in InstalledManager.list_installed():
         dep = InstalledManager.get_game(game["package"]) or {}
-        if dep.get("kind") != "quest" or dep.get("installed_by") != "frameload" or not dep.get("framebridge") \
+        if away(dep) or dep.get("kind") != "quest" or dep.get("installed_by") != "frameload" or not dep.get("framebridge") \
                 or dep.get("patch_ported_with") == build["tag"]:
             continue
         record = sessions.last_record(game["package"]) or {}
@@ -506,6 +549,9 @@ def port_with_patch(log: Log, frameport_version: str) -> List[str]:
         try:
             port_installed_game(game["package"], log)
             done.append(game["package"])
+        except GameBusy as e:
+            log(str(e))
+            continue
         except Exception as e:
             log(f"{game['title']}: {e}")
         _set_flags(game["package"], patch_ported_with=game["tag"])
@@ -517,6 +563,8 @@ def port_and_record(package: str, log: Log) -> Dict[str, Any]:
     repeat a port that takes minutes and fails the same way until FramePort changes or the user asks."""
     try:
         return port_installed_game(package, log)
+    except GameBusy:
+        raise  # says nothing about the port: it is tried again
     except Exception as e:
         _set_flags(package, port_failed=True, port_error=str(e)[:500], port_pending=False, port_requested=False)
         raise

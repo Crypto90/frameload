@@ -56,7 +56,7 @@ The fonts of the looks are bundled with FrameLoad (SIL Open Font License, see `f
 **[frameload.crypto90.de](https://frameload.crypto90.de/#compatibility)** lists which games and apps work on the Steam Frame: **Working**, **Partial**, **Not working** or **Untested**, each with notes and the settings that work best. It starts with the FrameLoad team's own tests on the headset and grows from players' reports.
 
 - FrameLoad shows each game's status on its card in the library and on its page, with a link to the game's entry. Switch this off under **System → Compatibility List**.
-- Turn on **Share compatibility reports** there to add your sessions. After each session your headset sends the game, how long it ran, whether it showed its picture, how it ended and its settings, plus the game's icon while the list has none. It sends no name, account or log; the site keeps your headset's random id and your address only as one-way hashes.
+- Turn on **Share compatibility reports** there to add your sessions. After each session your headset sends the game (name, version, engine), when it ended and how long it ran, whether it showed its picture, its frame rate, how it ended, a fix FrameLoad made, its settings, whether it contains FrameBridge, and the versions of FrameLoad, SteamOS and Lepton, with a random id made on the headset, plus the game's icon while the list has none. It sends no name, account or log; the list keeps your headset's random id and your address only as one-way hashes and publishes only results per game, from three headsets on, never single sessions. A report counts 24 hours after it was sent, and a new game appears once three headsets have reported it.
 - The list can be read by anyone through its [API](https://frameload.crypto90.de/api.php). The site's source is in [`website/`](website/).
 
 ## ⚡ Features
@@ -82,10 +82,10 @@ The fonts of the looks are bundled with FrameLoad (SIL Open Font License, see `f
   | *Needs porting first* | Built for Meta's runtime, no launcher activity, or a VR app that declares a newer Android than API 30 |
   | *Cannot run* | 32-bit only, a 2D app that needs a newer Android than Lepton's (Android 11, API 30), delivered as split APKs, or checks its own signature |
 - **Browse** has two catalogs:
-  - VR games from the catalog mirror set under System → Mirror Manager
+  - VR games from a mirror. It is **off until you turn it on** under System → Mirror Manager, and FrameLoad contacts no mirror while it is off. The mirror is run by third parties, not by FrameLoad: you are responsible for having the right to download what it offers. Turned on without a mirror config of your own, FrameLoad uses its default mirror, and it also asks `vrpirates.wiki` for covers of apps that bring none (the request names the app).
   - 2D apps from F-Droid, IzzyOnDroid, Guardian Project and repositories you add
 
-  Downloads can be paused, resume after an interruption and install by themselves when they finish. The Downloads tab shows each one with its picture, its state (Downloading, Unpacking, Installing, Installed, Failed) and the time left.
+  Downloads can be paused and install by themselves when they finish; an update that finishes while its game runs is installed when you close the game. When the connection is lost, downloads from the app sources and from install links go on by themselves once it is back. The Downloads tab shows each one with its picture, its state (Downloading, Interrupted, Unpacking, Ready, Installing, Installed, Failed) and the time left.
 - **2D apps:**
   - **Sources:** F-Droid (the default), IzzyOnDroid (apps as their developers release them) and Guardian Project (Orbot, Tor Browser and other privacy apps). Choose one in Browse, or **All sources**, where an app listed by several sources appears once and its page shows the others.
   - **Your own repositories:** **Sources** → **Add a Repository** takes any F-Droid repository address (`https://…` or `fdroidrepos://…`, with or without `?fingerprint=`). FrameLoad downloads its app list, checks its signature and shows its signing key before you add it. Only public https addresses are accepted. Sources are added, removed or hidden on the headset itself; a paired phone or PC sees the list only.
@@ -121,9 +121,9 @@ The fonts of the looks are bundled with FrameLoad (SIL Open Font License, see `f
 ### 💾 Storage: internal, microSD and USB
 - **Only real drives are listed:** the internal storage, a microSD card and USB drives. Drives are classified by the bus the kernel reports, so the Frame's own system partitions never appear.
 - **FAT, exFAT and NTFS:** cards in these formats are shown but cannot hold games. Lepton needs a Linux filesystem such as ext4.
-- **Choosing a drive:** with more than one drive that can hold games, installing from Browse asks where to put the game, like Steam does. It can remember your choice as the default.
-- **Moving games:** **Move Drive** on a game's page asks which drive to move it to and shows each drive's free space against the game's size. The copy is checked before the original is removed.
-- **The Storage tab** shows each drive's space split into games, saves, shaders and other, and lists every game's size. You can select several games to move or uninstall them, clean the download cache, or reset the shader caches of the installed games on every drive.
+- **Choosing a drive:** with more than one drive that can hold games, installing from Browse asks where to put the game, like Steam does. It can remember your choice as the default. An app you already have stays on its drive when it is updated; to change the drive, move it.
+- **Moving games:** **Move Drive** on a game's page asks which drive to move it to and shows each drive's free space against the game's size. The copy is checked before the original is removed, and until the move is done nothing else can be done to the game. Games that FramePort keeps in its own folder on a card are moved with FramePort.
+- **The Storage tab** shows each drive's space split into games, saves, shaders and other, and lists every game's size. A second folder of a game, such as a copy you made on another drive, is marked **(copy)**; uninstalling it there leaves the game itself alone. You can select several games to move or uninstall them, clean the download cache, or reset the shader caches of the installed games on every drive.
 
 ### 🧊 Freeze Guard, Keep Awake and Performance
 - **Freeze Guard:** a game that uses up the headset's memory, or whose picture freezes, can leave the whole headset unresponsive, even the Steam button. FrameLoad prevents that with three switches, all on by default:
@@ -135,7 +135,7 @@ The fonts of the looks are bundled with FrameLoad (SIL Open Font License, see `f
 - **Performance:** System → Performance shows CPU, memory, swap, GPU clock and temperatures live. Every look keeps free space, CPU and memory in view: Big Picture in its bottom bar, Spatial in its status dock, Command Center in its side bar, the others in the top bar. Pressing one opens Storage or Performance.
 
 ### 📱 Phone & PC access
-- Open `http://<headset-ip>:5050` on another device on the same network. Pair it once with a six-digit code shown in the headset, and it can browse, install and upload like the headset can.
+- Open `http://<headset-ip>:5050` on another device on the same network. Pair it once with a six-digit code shown in the headset, and it can browse, install and upload like the headset can. Pair only devices you trust: a paired device has full control of FrameLoad and can also install and start programs on the headset.
 
 ### 🧩 Saves, mods and logs
 - **Save backups** hold the app's private storage, where most games save, and its shared storage. Uninstalling a game in the dashboard makes a backup first; if the backup fails, the game stays installed until you choose to uninstall it without one.
@@ -173,7 +173,7 @@ On the Steam Frame, open a terminal (Konsole in Desktop Mode, or SSH) and run:
 curl -fsSL https://raw.githubusercontent.com/Crypto90/frameload/main/install.sh | bash
 ```
 
-This puts FrameLoad in `~/Applications/FrameLoad` and sets it up. It makes a git checkout when git is available, and otherwise downloads the latest release. Run it as your normal user, not with `sudo`.
+This puts FrameLoad in `~/Applications/FrameLoad` and sets it up. It makes a git checkout when git is available, and otherwise downloads the latest release. Run it again to update or repair FrameLoad (see [Updating](#-updating)). Run it as your normal user, not with `sudo`.
 
 **Or with the release installer.** It needs no git. Run it as a file, not through a pipe:
 
@@ -229,6 +229,8 @@ To install it, press **Review & Update** in the banner (or the **Update** chip) 
 - **A git install** updates with `git pull` from `main`, so it also gets fixes between releases. If files you changed in the FrameLoad folder are in the way, the update stops and names them; nothing is stashed or overwritten, and nothing restarts.
 - **A release install** downloads the new release archive and checks it against the release's `SHA256SUMS`. If it does not match, nothing is changed.
 
+**From a terminal**, run the command from [Install](#-install) again. It updates a git install with `git pull` and any other with the latest release, names the old and the new version, and restarts FrameLoad. `frameload-installer.sh`, or `git pull` followed by `bash ~/Applications/FrameLoad/install.sh`, do the same. If a game is running, the new version is installed but FrameLoad is not restarted: the old version keeps running until you close the game and run `bash ~/Applications/FrameLoad/install.sh`, or restart the headset. Your games, settings and save backups are not touched.
+
 ---
 
 ## 🧹 Uninstalling
@@ -263,7 +265,7 @@ If you installed into another folder, run `curl -fsSL https://raw.githubusercont
 - the browser profile of FrameLoad's window
 - `~/Applications/FrameLoad`
 
-Installed games and their Steam shortcuts stay unless you choose to delete the games. When you delete them and keep the save backups, a game whose saves cannot be backed up stays installed; `uninstall.sh` and `frameload uninstall-app` name it, and the in-headset uninstall writes it to the service's log (`journalctl --user -u frameload`). With a FrameLoad older than v1.3.7 installed, `uninstall.sh` uses that version's rules for the games, so update first if you delete games and keep backups. While Steam is running it keeps its own copy of the shortcut list and can write FrameLoad's entry back when it exits; if FrameLoad is still in your library after a Steam restart, remove it there (Manage → Remove non-Steam game).
+Installed games and their Steam shortcuts stay unless you choose to delete the games. When you delete them and keep the save backups, a game whose saves cannot be backed up stays installed, and so does a folder in the library that is not named like a game; `uninstall.sh` and `frameload uninstall-app` name it, and the in-headset uninstall writes it to the service's log (`journalctl --user -u frameload`). With a FrameLoad older than v1.3.7 installed, `uninstall.sh` uses that version's rules for the games, so update first if you delete games and keep backups. While Steam is running it keeps its own copy of the shortcut list and can write FrameLoad's entry back when it exits; if FrameLoad is still in your library after a Steam restart, remove it there (Manage → Remove non-Steam game).
 
 The signing keys of ported games are always copied to `~/Documents/FrameLoad-signing-keys` first. An update of a ported game must be signed with the same key, and FrameLoad's next porting setup imports the keys again.
 
@@ -320,7 +322,7 @@ Two switches on the **Quest Game Porting** card in System turn off the automatic
 
 One of FramePort's dependencies cannot be installed on the Frame: it needs a C compiler, which SteamOS does not ship. So FramePort's "Unity: turn off MSAA" fix is unavailable there; everything else works. Whether a given game runs after porting is decided by FramePort's patches for it, so game-specific fixes belong in FramePort's catalog.
 
-Command line: `frameload port --setup`, `frameload port <package>`, `frameload port --status`. To use an existing FramePort install instead, set `porting.frameport_cli` in `config.json`.
+Command line: `frameload port --setup`, `frameload port <package>`, `frameload port --status`. To use an existing FramePort install instead, set `porting.frameport_command` in `config.json`.
 
 ### Steam's menu over a game that just started
 
@@ -448,6 +450,7 @@ Requests from the headset itself are trusted. Every other device must be paired 
 - The six-digit code is shown in the headset under **System → Phone & PC Access**.
 - A code is valid for five minutes, works once, and is withdrawn after five wrong tries.
 - Only someone at the headset can create codes or remove paired devices.
+- A paired device has full control of FrameLoad, installing and starting programs included.
 
 The dashboard answers under an IP address, `localhost` and the headset's own name. To use another host name, run `frameload allow-host <name>` on the Frame; `--remove` undoes it.
 
@@ -463,7 +466,8 @@ The folders are made writable for the container. Whether a game loads them is up
 ### Save backups
 
 **Backup Saves** on a game's page writes `~/.local/share/frameload/backups/<package>_save_<date>_<time>.tar.gz`. It holds the app's private storage (`internal/`) and its shared storage (`external/`, without OBB files).
-- Uninstalling one game in the dashboard makes a backup first. The Storage tab's batch uninstall asks whether to make one. A game whose backup fails is not uninstalled: its page says why and asks before removing it without a backup, and the batch uninstall keeps it selected so you can untick the backup and try again. A game that has not saved anything yet is uninstalled without one. Windows and Linux apps keep their data in their own folder, which backups do not cover, so they are only uninstalled after that question.
+- Uninstalling one game in the dashboard makes a backup first. The Storage tab's batch uninstall asks whether to make one. A game whose backup fails is not uninstalled: its page says why and asks before removing it without a backup, and the batch uninstall keeps it selected so you can untick the backup and try again. A game that has not saved anything yet is uninstalled without one; when its save folder is missing (its card is out, say), it is not uninstalled until you say so. Windows and Linux apps keep their data in their own folder, which backups do not cover, so they are only uninstalled after that question.
+- Every backup is read back to its end before it counts. One that could not be finished, for example on a full drive, is deleted and reported. One that lacks files is kept, and the message names the first of them.
 - Restoring is not in the dashboard yet. To restore by hand, install the game again if it was uninstalled, make sure it is stopped, and run:
 
 ```bash
@@ -515,9 +519,9 @@ frameload list
 frameload install <file-or-folder> [--title "Name"] [--obb <file-or-folder>] [--device <drive-id>] [--flat]
 frameload launch <package>
 frameload stop [<package>]                       # all running games without a package
-frameload uninstall <package> [--keep-saves]     # --keep-saves: write a save backup first (stops if it fails)
+frameload uninstall <package> [--keep-saves]     # --keep-saves: write a save backup first (stops with exit code 1 if it fails)
 frameload storage                                # drives and their ids, as JSON
-frameload move <package> <internal|drive-id|folder>
+frameload move <package> <internal|drive-id|folder>   # internal also goes on with a copy there when the card with the game is gone
 frameload sync-shortcuts                         # rewrite every game's Steam shortcut, add FrameLoad's if missing (while Steam is stopped)
 
 # Porting (FramePort)
@@ -537,7 +541,7 @@ frameload inject-mod <package> <zip-or-folder> [--name "Song"] [--subpath <folde
 frameload handle-url "frameload://launch?package=<package>"
 frameload allow-host <name> [--remove]
 
-# Browse catalog
+# VR game mirror (only while it is on: System > Mirror Manager)
 frameload sync
 frameload search "<name>"
 
@@ -571,11 +575,11 @@ frameload uninstall-app [--yes] [--purge-games] [--purge-backups]
 
 | Path | What is there |
 | :--- | :--- |
-| `config.json` | Settings (see [Configuration](#-configuration)) |
+| `config.json` | Settings (see [Configuration](#-configuration)); `config.json.bak` is the last good copy, used when `config.json` is damaged, and `config.json.broken` is a damaged one FrameLoad set aside |
 | `paired_devices.json` | Paired phones and PCs (only hashes of their session tokens) |
 | `backups/` | Save backups |
 | `cache/` | Downloads in progress, porting work folders, update downloads |
-| `data/` | Catalog data, cover thumbnails, and the unpacked copy of each game downloaded from Browse (kept after install; safe to delete once the game is installed) |
+| `data/` | Catalog data, cover thumbnails, and in `releases/` the unpacked copy of a VR game while it is being installed (deleted after a successful install unless `download.delete_cache_after_install` is off) |
 | `data/sessions/` | How each game's last session ended (`<package>.json`) and the logs kept from it (`<package>/`, at most about 7 MB per game; removed when the game is uninstalled) |
 | `data/github_token`, `data/github_reports.json` | Your GitHub token for Send to GitHub (readable by your user only), and which sessions and problems were sent to which issue |
 | `data/fdroid_cache.json`, `data/app_sources/` | The downloaded app lists of F-Droid and of the other 2D app sources (one file per source) |
@@ -614,12 +618,13 @@ Almost everything is set in the dashboard. FrameLoad keeps its settings in `~/.l
 | :--- | :--- | :--- |
 | `ui.skin` / `ui.daylight` | `"a"` / `"light"` | The look (`a`-`f`) and Daylight's mode (System → Appearance) |
 | `ui.close_on_vr_start` | `false` | Close FrameLoad's window when a VR game shows its first picture (System → Starting Games) |
+| `mirrors.enabled` | `null` | Use the VR game mirror (System → Mirror Manager). `null` means you have not chosen: off, unless you had applied a mirror config of your own before this setting existed |
 | `app_sources.disabled` | `[]` | 2D app sources hidden from Browse (Browse → Sources → Show in Browse) |
 | `app_sources.custom` | `[]` | Repositories you added: `id`, `name`, `url`, `fingerprint` (the SHA-256 of the key their app list must be signed with) and `added` |
 | `app_sources.order` | `["fdroid", "izzyondroid", "guardian"]` | Order of the sources; an app listed by several sources is shown from the first one in **All sources** unless it is installed from another |
 | `porting.auto` | `true` | Port Quest games automatically after installing them |
 | `porting.auto_setup` | `true` | Download and update the porting tools automatically |
-| `porting.frameport_cli` | `""` | Use this FramePort executable instead of FrameLoad's own copy (a path, or a list such as `["python3", "-m", "frameport"]`) |
+| `porting.frameport_command` | `null` | Use this FramePort executable instead of FrameLoad's own copy (a path, or a list such as `["python3", "-m", "frameport"]`). Only set here, by hand. It was called `porting.frameport_cli` up to v1.6.0; that name is no longer used |
 | `guard.enabled`, `guard.memory_limit` | `true` | Freeze Guard's memory watchdog and its memory limit |
 | `guard.stop_frozen`, `guard.frozen_seconds` | `true`, `30` | Stop a game whose picture froze, and after how long (15, 30, 60 or 120 s) |
 | `guard.report_crashes` | `true` | Open "What happened" when a game crashes or is stopped |

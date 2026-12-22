@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -64,6 +65,17 @@ class TestCompatReports(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
+    def test_a_game_the_list_takes_no_reports_for(self):
+        compat_reports.save_settings({"share": True})
+        for code, said, never in ((403, "takes no reports for this game", "HTTP Error"), (500, "HTTP Error 500", "no reports")):
+            answer = urllib.error.HTTPError("https://x", code, "No", {}, None)
+            with patch.object(compat_reports, "_urlopen", side_effect=answer):
+                self.assertIsNone(compat_reports.send(record(), {"package": PKG}))
+            last = compat_reports.settings()["last_report"]
+            self.assertEqual(last["package"], PKG)
+            self.assertIn(said, last["error"])
+            self.assertNotIn(never, last["error"])
+
     def test_rating_matches_the_website(self):
         self.assertEqual(compat_reports.rating(record()), "working")
         self.assertEqual(compat_reports.rating(record(duration=40)), "partial")
@@ -105,14 +117,20 @@ class TestCompatReports(unittest.TestCase):
             json.dump({"icon": state}, f)
         return {"package": PKG, "title": "Red Matter 2", "anchor": os.path.join(self.tmp, "game")}
 
-    def test_the_icon_goes_along_only_while_the_list_has_none(self):
+    def test_the_icon_goes_along_only_while_the_list_wants_one(self):
         dep = self.write_art("composed")
         with patch("frameload.manager.tuning.TuningManager.effective_settings", return_value={}):
+            compat_reports._state["list"] = {PKG: {"status": "working", "icon": None}}
             body = compat_reports.payload(record(), dep)
             self.assertEqual(body["icon"], "iVBORw0KGgppY29u")
+            # Waiting for approval or removed: the list names a neutral picture.
+            compat_reports._state["list"] = {PKG: {"status": "working", "icon": "https://x/assets/img/no-icon.svg"}}
+            self.assertNotIn("icon", compat_reports.payload(record(), dep))
             compat_reports._state["list"] = {PKG: {"status": "working", "icon": "https://x/icon.php?package=" + PKG}}
             self.assertNotIn("icon", compat_reports.payload(record(), dep))
-            compat_reports._state["list"] = {}
+            compat_reports._state["list"] = {}  # the site takes icons of listed games only
+            self.assertNotIn("icon", compat_reports.payload(record(), dep))
+            compat_reports._state["list"] = {PKG: {"status": "working", "icon": None}}
             # A placeholder FrameLoad drew from the title is not the game's icon.
             self.assertNotIn("icon", compat_reports.payload(record(), self.write_art("generated")))
 

@@ -53,7 +53,7 @@ page_start('FrameLoad', 'Install and play Quest games and Android apps on the Va
   <div class="section-head">
     <div>
       <h2>Compatibility list</h2>
-      <p class="muted">Tested by the FrameLoad team and rated from anonymous session reports of headsets that share them. Each headset's latest session counts once.</p>
+      <p class="muted">Tested by the FrameLoad team and rated from anonymous session reports of headsets that share them. Each headset's latest session counts once, from 24 hours after it was sent, and results show from <?= STATUS_MIN_HEADSETS ?> headsets on.</p>
     </div>
   </div>
 
@@ -115,12 +115,12 @@ page_start('FrameLoad', 'Install and play Quest games and Android apps on the Va
             </span>
             <small><?= $game['reports'] ?> report<?= $game['reports'] === 1 ? '' : 's' ?></small>
           <?php else: ?>
-            <small class="muted">Team test<?= $game['tested_at'] ? ' · ' . h(relative_time($game['tested_at'])) : '' ?></small>
+            <small class="muted"><?= $game['tested_at'] ? 'Team test · ' . h(relative_time($game['tested_at'])) : 'Not tested yet' ?></small>
           <?php endif; ?>
         </span>
       </a>
     <?php endforeach; ?>
-    <p class="empty" id="empty" hidden>No game matches. Played one that is missing? Turn on <em>Share compatibility reports</em> in FrameLoad and it appears here after your next session.</p>
+    <p class="empty" id="empty" hidden>No game matches. Played one that is missing? Turn on <em>Share compatibility reports</em> in FrameLoad: it appears here once <?= LISTING_MIN_HEADSETS ?> headsets have reported it. Each report counts 24 hours after it was sent.</p>
   </div>
 </section>
 
@@ -141,6 +141,6 @@ page_start('FrameLoad', 'Install and play Quest games and Android apps on the Va
 
 <section class="share wrap">
   <h2>Help the list grow</h2>
-  <p class="muted">In FrameLoad, open <strong>System</strong> and turn on <strong>Share compatibility reports</strong>. After each session your headset sends how it went: the game, how long it ran, whether it showed its picture, how it ended and the settings it used. No name, account or log is sent, and the site keeps your headset's random id and your connection's address only as one-way hashes (the address just to stop abuse). The <a href="/api.php">reporting API</a> is open.</p>
+  <p class="muted">In FrameLoad, open <strong>System</strong> and turn on <strong>Share compatibility reports</strong>. After each session your headset sends the game (name, version, engine), when it ended and how long it ran, whether it showed its picture, its frame rate, how it ended, a fix FrameLoad made, its settings, whether it contains FrameBridge, and the versions of FrameLoad, SteamOS and Lepton, with a random id made on the headset; the game's icon goes along while the list has none. No name, account or log is sent. A report counts 24 hours after it was sent. Only results per game are published, and only once <?= STATUS_MIN_HEADSETS ?> headsets have reported it. The site keeps your headset's random id and your connection's address only as one-way hashes (the address just to stop abuse, for a day). The <a href="/api.php">reporting API</a> is open.</p>
 </section>
 <?php page_end();

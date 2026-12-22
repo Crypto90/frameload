@@ -107,7 +107,7 @@
     if (tab === "downloads") {
       const all = state.downloads || [];
       const busy = all.filter(t => BUSY.includes(t.status));
-      const waiting = all.filter(t => t.status === "queued" || t.status === "pending").length;
+      const waiting = all.filter(t => ["queued", "waiting", "waiting_for_game", "pending"].includes(t.status)).length;
       if (!busy.length && !waiting) return all.length ? "Nothing is downloading right now." : "Downloads and installs from Browse show up here.";
       const parts = [];
       if (busy.length) parts.push(`${busy.length} downloading${busy[0].speed_formatted ? ` at ${busy[0].speed_formatted}` : ""}`);
@@ -259,13 +259,13 @@
   // The app's own launcher icon; Steam's square icon when the APK had none.
   function iconImg(ctx, g, cls) {
     const fallback = ctx.esc(ctx.art(g, "icon"));
-    return `<img class="${cls}" src="${ctx.esc(ctx.art(g, "apk_icon"))}" alt="" draggable="false" decoding="async" loading="lazy" onerror="this.onerror=null; this.src='${fallback}';">`;
+    return `<img class="${cls}" src="${ctx.esc(ctx.art(g, "apk_icon"))}" alt="" draggable="false" decoding="async" loading="lazy" data-fallback="${fallback}">`;
   }
 
   // Wide art: the hero picture as a soft backdrop with the app's icon on it, so a title never
   // appears twice and a cropped banner never cuts one off.
   function art(ctx, g) {
-    return `<img class="f-art-bg" src="${ctx.esc(ctx.art(g, "hero"))}" alt="" draggable="false" decoding="async" loading="lazy" onerror="this.onerror=null; this.src='/static/assets/fallback_cover.svg';">${iconImg(ctx, g, "f-art-ic")}`;
+    return `<img class="f-art-bg" src="${ctx.esc(ctx.art(g, "hero"))}" alt="" draggable="false" decoding="async" loading="lazy" data-fallback>${iconImg(ctx, g, "f-art-ic")}`;
   }
 
   function nowCard(g, ctx) {

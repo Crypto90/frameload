@@ -25,7 +25,6 @@ Every game session that ends is handed to sessions.finalize(), whatever the swit
 from __future__ import annotations
 
 import glob
-import json
 import math
 import os
 import re
@@ -35,6 +34,7 @@ import time
 from collections import deque
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
+from .. import config
 from ..config import HOME, STEAM_DIR
 from ..system import perf
 from . import sessions as records
@@ -80,44 +80,43 @@ def snap_frozen_seconds(value: Any) -> int:
     return min(FROZEN_CHOICES, key=lambda c: (abs(c - number), -c))
 
 
-def held_flock_inodes(proc: str = "/proc") -> set:
-    """Inodes of files someone holds an flock on. Reading /proc/locks takes no lock itself, so it
-    can never make a launch.sh think its game is already starting."""
-    inodes = set()
+def held_flocks(proc: str = "/proc") -> Dict[int, str]:
+    """The files someone holds an flock on (inode) and the process that took it. Reading /proc/locks takes no
+    lock itself, so it can never make a launch.sh think its game is already starting."""
+    held = {}
     try:
         with open(os.path.join(proc, "locks"), "r", encoding="utf-8", errors="replace") as f:
             for line in f:
                 parts = line.replace("->", " ").split()
                 if len(parts) >= 6 and parts[1] == "FLOCK":
                     try:
-                        inodes.add(int(parts[5].rsplit(":", 1)[-1]))
+                        held.setdefault(int(parts[5].rsplit(":", 1)[-1]), parts[4])
                     except ValueError:
                         continue
     except OSError:
         pass
-    return inodes
+    return held
+
+
+def held_flock_inodes(proc: str = "/proc") -> set:
+    return set(held_flocks(proc))
 
 
 def installed_games() -> List[Dict[str, Any]]:
     """package, title, appid, folder, VR or not and FrameBridge or not of every installed game, without
     asking podman."""
-    from .installed import InstalledManager
+    from .installed import InstalledManager, read_record
     games = []
     try:
         anchors = InstalledManager.get_all_anchor_dirs()
     except Exception:
         anchors = []
     for anchor in anchors:
-        for dep_path in glob.glob(os.path.join(anchor.get("path") or "", "*", "deployment.json")):
-            try:
-                with open(dep_path, "r", encoding="utf-8") as f:
-                    dep = json.load(f)
-            except (OSError, ValueError):
-                continue
-            if isinstance(dep, dict):
-                base = str(dep.get("base") or os.path.dirname(dep_path))
-                games.append({"package": dep.get("package") or os.path.basename(os.path.dirname(dep_path)),
-                              "title": dep.get("title") or "", "appid": dep.get("appid"), "base": base,
+        for dep_path in glob.glob(os.path.join(glob.escape(anchor.get("path") or ""), "*", "deployment.json")):
+            dep = read_record(dep_path, anchor)
+            if dep:
+                games.append({"package": dep["package"],
+                              "title": dep.get("title") or "", "appid": dep.get("appid"), "base": dep["base"],
                               "vr": bool(dep.get("is_vr", dep.get("kind", "quest") == "quest")),
                               "framebridge": bool(dep.get("framebridge"))})
     return games
@@ -145,18 +144,28 @@ def container_pacing(appid: Any) -> Optional[bytes]:
 
 
 def running_games(games: List[Dict[str, Any]], proc: str = "/proc") -> List[Dict[str, Any]]:
-    """The games whose launch.sh holds its launch lock right now."""
-    held = held_flock_inodes(proc)
+    """The games whose launch.sh holds its launch lock right now. FrameLoad takes that lock too while it replaces
+    a game's files, together with the game's change lock (fsutil.game_change): such a game does not run."""
+    held = held_flocks(proc)
     if not held:
         return []
     out = []
     for game in games:
         try:
-            if os.stat(os.path.join(game["base"], ".launch.lock")).st_ino in held:
-                out.append(game)
+            holder = held.get(os.stat(os.path.join(game["base"], ".launch.lock")).st_ino)
         except OSError:
             continue
+        if holder and holder not in (str(os.getpid()), _changed_by(game.get("package"), held)):
+            out.append(game)
     return out
+
+
+def _changed_by(package: Any, held: Dict[int, str]) -> Optional[str]:
+    """The process that is changing a game right now: this one, or `frameload` in a terminal."""
+    try:
+        return held.get(os.stat(os.path.join(config.DATA_DIR, "locks", str(package))).st_ino)
+    except OSError:
+        return None
 
 
 GPU_HISTORY = 720  # GPU shares kept per session (one per tick)

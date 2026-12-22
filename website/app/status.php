@@ -9,10 +9,16 @@ const KNOWN_OUTCOMES = [
     'quit', 'stopped_player', 'stopped_frameload', 'closed_by_steam', 'start_failed', 'closed_early',
     'crashed', 'gpu_hang', 'out_of_memory', 'guard_memory', 'guard_frozen', 'interrupted',
 ];
+// The rule against floods of made-up reports: a report counts for anything public only once the site has had it for
+// COUNTS_AFTER, and then the numbers of headsets below apply. Until then app/admin.php shows the owner what it will change.
+const COUNTS_AFTER = 86400;
 const REPORT_WINDOW = 120 * 86400; // reports older than this no longer count
 const MIN_PLAY_SECONDS = 120;      // a working session showed its picture at least this long
-const STATUS_MIN_HEADSETS = 3;     // headsets whose reports outvote the team's test, per game and per version
-const SETTINGS_MIN_HEADSETS = 2;   // headsets that played well with settings before the site recommends them
+const STATUS_MIN_HEADSETS = 3;     // headsets before results are published, for a game and for each of its versions
+const LISTING_MIN_HEADSETS = 3;    // headsets that reported a new game before it is listed, or sent a title before it is shown
+const TEAM_MIN_HEADSETS = 5;       // headsets with another result than the team's before it replaces the team's
+const SETTINGS_MIN_HEADSETS = 5;   // headsets that played well with settings before the site recommends them
+const NO_VOTES = ['working' => 0, 'partial' => 0, 'broken' => 0];
 
 /** One session: working, partial or broken. */
 function rate_report(string $outcome, int $duration, bool $drew, string $autoFix): string
@@ -51,6 +57,53 @@ const SETTING_DEFAULTS = ['foveation' => 'gaze', 'gpu_driver' => 'default'];
 // How a session speaks for the settings it ran with: a hang, crash or freeze is against them.
 const AGAINST_SETTINGS = ['gpu_hang', 'crashed', 'guard_frozen', 'start_failed', 'closed_early', 'could_not_start'];
 
+/** SQL condition for the reports that count; $waiting: as if those that still wait for COUNTS_AFTER counted, too. */
+function counting(bool $waiting = false): string
+{
+    return sprintf('created_at BETWEEN %d AND %d', time() - REPORT_WINDOW, time() - ($waiting ? 0 : COUNTS_AFTER));
+}
+
+/** SQL condition for the new games that enough headsets reported to list them. */
+function listing_due(bool $waiting = false): string
+{
+    return "state = 'new' AND (SELECT COUNT(DISTINCT install_hash) FROM reports WHERE package = games.package AND "
+        . counting($waiting) . ') >= ' . LISTING_MIN_HEADSETS;
+}
+
+/** SQL to limit a query to these games; null: all of them. */
+function among(PDO $pdo, ?array $packages): string
+{
+    return $packages === null ? '' : 'AND package IN (' . implode(',', array_map([$pdo, 'quote'], $packages)) . ')';
+}
+
+/**
+ * The reports that decide: of those that count each headset's latest of a game, and of each version etc. with $per.
+ * So a headset's older report stands until its newer one counts.
+ */
+function latest_reports(PDO $pdo, ?array $packages, bool $waiting, string $per = ''): PDOStatement
+{
+    $counting = counting($waiting) . ' ' . among($pdo, $packages);
+    return $pdo->query("SELECT package, version_code, outcome, rating, drew, fps, foveation, gpu_driver, created_at FROM reports
+        WHERE id IN (SELECT MAX(id) FROM reports WHERE $counting GROUP BY package, install_hash $per)");
+}
+
+/**
+ * Whether these votes are enough for a status of their own. A result unlike the team's ($team, null for a game the
+ * team did not test) takes TEAM_MIN_HEADSETS headsets that did not see what the team saw.
+ */
+function reports_decide(array $votes, ?string $team): bool
+{
+    $headsets = array_sum($votes);
+    return $headsets >= STATUS_MIN_HEADSETS && ($team === null || status_from_votes($votes) === $team
+        || $headsets - $votes[$team] >= TEAM_MIN_HEADSETS);
+}
+
+/** The team's own values for the settings reports teach (app/seed.php). A game with any of them keeps the team's. */
+function team_settings(array $settings): array
+{
+    return array_intersect_key($settings, SETTING_DEFAULTS);
+}
+
 /** How well one session went with its settings: 1 good, 0 bad, 0.5 in between. */
 function settings_score(string $outcome, string $rating, bool $drew): float
 {
@@ -62,7 +115,7 @@ function settings_score(string $outcome, string $rating, bool $drew): float
 
 /**
  * The best settings among those reported: [] when the unchanged settings do best, null without evidence.
- * Only settings that at least SETTINGS_MIN_HEADSETS headsets played well with count, so one odd report decides nothing.
+ * Only settings that at least SETTINGS_MIN_HEADSETS headsets played well with count, so an odd report decides nothing.
  */
 function best_settings(array $combos): ?array
 {
@@ -80,7 +133,7 @@ function best_settings(array $combos): ?array
         }
     }
     if ($best === null || $bestScore < 0.5) {
-        return null;  // nothing has worked for enough headsets yet: the team's test stands
+        return null;  // nothing has worked for enough headsets yet
     }
     if ($best === $default) {
         return [];
@@ -97,30 +150,18 @@ function best_settings(array $combos): ?array
 /**
  * Recommended settings learnt from reports, per game: ['settings' => for the newest version with evidence,
  * 'by_version' => [version_code => settings]]. Each headset's latest session per version and settings counts once.
+ * For a game with team_settings() they are only a proposal, which app/admin.php shows the owner.
  */
-function derived_settings(PDO $pdo, ?array $packages = null): array
+function derived_settings(PDO $pdo, ?array $packages = null, bool $waiting = false): array
 {
-    $since = time() - REPORT_WINDOW;
-    $where = '';
-    $args = [$since];
-    if ($packages !== null) {
-        $where = 'AND package IN (' . implode(',', array_fill(0, count($packages), '?')) . ')';
-        $args = array_merge($args, array_values($packages));
-    }
-    $stmt = $pdo->prepare(<<<SQL
-        SELECT r.package, r.version_code, r.foveation, r.gpu_driver, r.outcome, r.rating, r.drew
-        FROM reports r JOIN (
-            SELECT MAX(id) AS id FROM reports
-            WHERE created_at >= ? AND foveation != '' $where
-            GROUP BY package, version_code, install_hash, foveation, gpu_driver
-        ) latest ON latest.id = r.id
-    SQL);
-    $stmt->execute($args);
     $combos = [];
-    foreach ($stmt as $row) {
+    foreach (latest_reports($pdo, $packages, $waiting, ', version_code, foveation, gpu_driver') as $row) {
+        if ($row['foveation'] === '') {
+            continue; // sent without its settings
+        }
         $combo = $row['foveation'] . '|' . ($row['gpu_driver'] ?: SETTING_DEFAULTS['gpu_driver']);
         $cell = &$combos[$row['package']][$row['version_code']][$combo];
-        $cell = $cell ?? [0.0, 0, 0];
+        $cell ??= [0.0, 0, 0];
         $score = settings_score($row['outcome'], $row['rating'], (bool)$row['drew']);
         $cell[0] += $score;
         $cell[1]++;
@@ -146,27 +187,14 @@ function derived_settings(PDO $pdo, ?array $packages = null): array
 }
 
 /** Votes per game and version code (newest first): each headset's latest report of that version counts once. */
-function version_votes(PDO $pdo, ?array $packages, int $since): array
+function version_votes(PDO $pdo, ?array $packages, bool $waiting): array
 {
-    $where = '';
-    $args = [$since];
-    if ($packages !== null) {
-        $where = 'AND package IN (' . implode(',', array_fill(0, count($packages), '?')) . ')';
-        $args = array_merge($args, array_values($packages));
-    }
-    $stmt = $pdo->prepare(<<<SQL
-        SELECT r.package, r.version_code, r.rating FROM reports r JOIN (
-            SELECT MAX(id) AS id FROM reports WHERE created_at >= ? AND version_code != '' $where
-            GROUP BY package, version_code, install_hash
-        ) latest ON latest.id = r.id
-    SQL);
-    $stmt->execute($args);
     $out = [];
-    foreach ($stmt as $row) {
-        $votes = &$out[$row['package']][(string)$row['version_code']];
-        $votes = $votes ?? ['working' => 0, 'partial' => 0, 'broken' => 0];
-        $votes[$row['rating']]++;
-        unset($votes);
+    foreach (latest_reports($pdo, $packages, $waiting, ', version_code') as $row) {
+        if ($row['version_code'] !== '') {
+            $out[$row['package']][$row['version_code']] ??= NO_VOTES;
+            $out[$row['package']][$row['version_code']][$row['rating']]++;
+        }
     }
     foreach ($out as &$versions) {
         uksort($versions, fn($a, $b) => (int)$b <=> (int)$a);
@@ -175,95 +203,82 @@ function version_votes(PDO $pdo, ?array $packages, int $since): array
     return $out;
 }
 
-/** Every listed game with its status; $packages limits the list. */
-function games_with_status(?array $packages = null): array
+/**
+ * Every listed game (IS_LISTED) with its status; $packages limits the list. What it returns may be shown to anyone:
+ * results of fewer than STATUS_MIN_HEADSETS headsets are left out, for they would be single sessions. $waiting is for
+ * the owner only: the list as it will be once the waiting reports count, new games included.
+ */
+function games_with_status(?array $packages = null, bool $waiting = false): array
 {
     $pdo = db();
-    $where = '';
-    $args = [];
-    if ($packages !== null) {
-        if (!$packages) {
-            return [];
-        }
-        $where = 'WHERE g.package IN (' . implode(',', array_fill(0, count($packages), '?')) . ')';
-        $args = array_values($packages);
-    }
-    $since = time() - REPORT_WINDOW;
-    // The latest report of each headset per game.
-    $sql = <<<SQL
-        SELECT g.*, r.rating, r.created_at AS reported_at, r.fps, r.frameload_version
-        FROM games g
-        LEFT JOIN (
-            SELECT package, install_hash, MAX(id) AS id FROM reports WHERE created_at >= $since
-            GROUP BY package, install_hash
-        ) latest ON latest.package = g.package
-        LEFT JOIN reports r ON r.id = latest.id
-        $where
-    SQL;
-    $stmt = $pdo->prepare($sql);
-    $stmt->execute($args);
-    $games = [];
-    foreach ($stmt as $row) {
+    $votes = $fps = $lastReport = [];
+    foreach (latest_reports($pdo, $packages, $waiting) as $row) {
         $pkg = $row['package'];
-        if (!isset($games[$pkg])) {
-            $games[$pkg] = [
-                'package' => $pkg,
-                'title' => $row['title'],
-                'engine' => $row['engine'],
-                'curated' => $row['curated_status'],
-                'note' => $row['curated_note'],
-                'settings' => json_decode($row['curated_settings'] ?: '{}', true) ?: [],
-                'settings_by_version' => [],
-                'settings_source' => $row['curated_settings'] && $row['curated_settings'] !== '{}' ? 'team' : '',
-                'tested_version' => $row['curated_version'],
-                'tested_frameload' => $row['curated_frameload'],
-                'tested_at' => $row['curated_at'] ? (int)$row['curated_at'] : null,
-                'votes' => ['working' => 0, 'partial' => 0, 'broken' => 0],
-                'last_report' => null,
-                'fps' => [],
-            ];
+        $votes[$pkg] ??= NO_VOTES;
+        $votes[$pkg][$row['rating']]++;
+        $lastReport[$pkg] = max($lastReport[$pkg] ?? 0, (int)$row['created_at']);
+        if ($row['fps']) {
+            $fps[$pkg][] = (float)$row['fps'];
         }
-        if ($row['rating']) {
-            $games[$pkg]['votes'][$row['rating']]++;
-            $games[$pkg]['last_report'] = max((int)$games[$pkg]['last_report'], (int)$row['reported_at']);
-            if ($row['fps']) {
-                $games[$pkg]['fps'][] = (float)$row['fps'];
+    }
+    $byVersion = version_votes($pdo, $packages, $waiting);
+    $derived = derived_settings($pdo, $packages, $waiting);
+    $where = '(' . IS_LISTED . ($waiting ? ' OR ' . listing_due(true) : '') . ') ' . among($pdo, $packages);
+    $games = [];
+    foreach ($pdo->query("SELECT * FROM games WHERE $where") as $row) {
+        $pkg = $row['package'];
+        $team = $row['curated_status'];
+        $shown = array_sum($votes[$pkg] ?? []) >= STATUS_MIN_HEADSETS;
+        $game = [
+            'package' => $pkg,
+            'title' => clean_title($row['title'], $pkg),
+            'icon_blocked' => (bool)$row['icon_blocked'],
+            'engine' => in_array($row['engine'], ENGINES, true) ? $row['engine'] : '',
+            'curated' => $team,
+            'note' => $row['curated_note'],
+            'settings' => json_decode($row['curated_settings'] ?: '{}', true) ?: [],
+            'settings_by_version' => [],
+            'settings_source' => $row['curated_settings'] && $row['curated_settings'] !== '{}' ? 'team' : '',
+            'tested_version' => $row['curated_version'],
+            'tested_frameload' => $row['curated_frameload'],
+            'tested_at' => $row['curated_at'] ? (int)$row['curated_at'] : null,
+            'votes' => $shown ? $votes[$pkg] : NO_VOTES,
+        ];
+        $game['reports'] = array_sum($game['votes']);
+        $game['community'] = status_from_votes($game['votes']);
+        // Each version on its own: an update can break a game that worked, or fix one that did not. 'decides': enough
+        // headsets for a verdict of its own.
+        $game['status_by_version'] = [];
+        foreach ($byVersion[$pkg] ?? [] as $version => $cell) {
+            if (array_sum($cell) >= STATUS_MIN_HEADSETS) {
+                $game['status_by_version'][(string)$version] = [
+                    'status' => status_from_votes($cell), 'reports' => array_sum($cell),
+                    'votes' => $cell, 'decides' => reports_decide($cell, $team),
+                ];
             }
         }
-    }
-    $byVersion = version_votes($pdo, $packages, $since);
-    foreach ($games as $pkg => &$game) {
-        $community = status_from_votes($game['votes']);
-        $game['community'] = $community;
-        $game['reports'] = array_sum($game['votes']);
-        // Each version on its own: an update can break a game that worked, or fix one that did not.
-        $game['status_by_version'] = [];
-        foreach ($byVersion[$pkg] ?? [] as $version => $votes) {
-            $game['status_by_version'][(string)$version] = [
-                'status' => status_from_votes($votes), 'reports' => array_sum($votes), 'votes' => $votes,
-            ];
-        }
-        $newest = array_key_first($game['status_by_version']);
+        $newest = array_key_first($byVersion[$pkg] ?? []);
         $game['status_version'] = null;
-        if ($newest !== null && $game['status_by_version'][$newest]['reports'] >= STATUS_MIN_HEADSETS) {
+        if ($newest !== null && ($game['status_by_version'][$newest]['decides'] ?? false)) {
             // Enough headsets on the newest version: they decide.
             $game['status'] = $game['status_by_version'][$newest]['status'];
             $game['status_version'] = (string)$newest;
-        } else {
-            // A maintainer's test stands until reports say otherwise; with reports, they decide.
-            $game['status'] = $game['reports'] >= STATUS_MIN_HEADSETS ? $community : ($game['curated'] ?: $community);
+        } else { // the team's test stands until enough reports say otherwise
+            $game['status'] = $team !== null && !reports_decide($game['votes'], $team) ? $team : $game['community'];
         }
-        $game['fps'] = $game['fps'] ? round(array_sum($game['fps']) / count($game['fps'])) : null;
-        $game['updated'] = max((int)$game['tested_at'], (int)$game['last_report']) ?: null;
-    }
-    unset($game);
-    // Settings learnt from reports replace the team's once headsets have reported with them.
-    foreach (derived_settings($pdo, $packages) as $pkg => $derived) {
-        if (isset($games[$pkg])) {
-            $games[$pkg]['settings'] = $derived['settings'];
-            $games[$pkg]['settings_by_version'] = $derived['by_version'];
-            $games[$pkg]['settings_source'] = 'reports';
+        // Nor may anything else point to one headset's session: the frame rate needs several, the time is only the day.
+        $rates = $fps[$pkg] ?? [];
+        $game['fps'] = count($rates) >= STATUS_MIN_HEADSETS ? round(array_sum($rates) / count($rates)) : null;
+        $game['updated'] = intdiv(max((int)$game['tested_at'], $shown ? $lastReport[$pkg] : 0), 86400) * 86400 ?: null;
+        // Settings learnt from reports, only for games the team gave none: the team's always win.
+        if (isset($derived[$pkg]) && !team_settings($game['settings'])) {
+            $game['settings_by_version'] = $derived[$pkg]['by_version'];
+            if ($derived[$pkg]['settings']) {
+                $game['settings'] += $derived[$pkg]['settings']; // beside what else the team noted ("FrameLoad x or newer")
+                $game['settings_source'] = 'reports';
+            }
         }
+        $games[$pkg] = $game;
     }
     uasort($games, fn($a, $b) => strcasecmp($a['title'], $b['title']));
     return $games;

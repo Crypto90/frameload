@@ -1,8 +1,9 @@
 <?php
 // POST /api/v1/report.php: one finished game session from a headset whose player turned on
 // "Share compatibility reports" in FrameLoad. Nothing personal is sent; the random install id and
-// the sender's address are stored only as HMACs, the address only for rate limiting. An optional
-// `icon` (base64 image) becomes the game's icon when it has none.
+// the sender's address are stored only as HMACs, the address only for rate limiting. The report changes nothing
+// public before the site has had it for 24 hours (COUNTS_AFTER). An optional `icon` (base64 image) waits for the owner's
+// approval.
 declare(strict_types=1);
 require __DIR__ . '/../../../app/bootstrap.php';
 
@@ -48,18 +49,24 @@ if ($sessionEnd < time() - 30 * 86400 || $sessionEnd > time() + 3600) {
 }
 
 $pdo = db();
-purge_old_data($pdo);
+if (game_state($pdo, $package) === 'blocked') {
+    json_out(['ok' => false, 'error' => 'the list takes no reports for this game'], 403);
+}
 $installHash = hmac('install:' . $installId);
 $ipHash = hmac('ip:' . client_ip());
 $hour = time() - 3600;
 $count = $pdo->prepare('SELECT COUNT(*) FROM reports WHERE ip_hash = ? AND created_at >= ?');
 $count->execute([$ipHash, $hour]);
-if ((int)$count->fetchColumn() >= config()['reports_per_hour_per_ip']) {
+$sent = (int)$count->fetchColumn();
+$count->closeCursor();  // an open read would make the write below fail at once when another report is being stored
+if ($sent >= config()['reports_per_hour_per_ip']) {
     json_out(['ok' => false, 'error' => 'too many reports, try later'], 429);
 }
 $count = $pdo->prepare('SELECT COUNT(*) FROM reports WHERE install_hash = ? AND created_at >= ?');
 $count->execute([$installHash, $hour]);
-if ((int)$count->fetchColumn() >= config()['reports_per_hour_per_install']) {
+$sent = (int)$count->fetchColumn();
+$count->closeCursor();
+if ($sent >= config()['reports_per_hour_per_install']) {
     json_out(['ok' => false, 'error' => 'too many reports, try later'], 429);
 }
 
@@ -73,32 +80,33 @@ $refresh = isset($settings['refresh_rate']) && in_array((int)$settings['refresh_
     ? (int)$settings['refresh_rate'] : null;
 $foveation = in_array($settings['foveation'] ?? '', ['gaze', 'fixed', 'off'], true) ? $settings['foveation'] : '';
 $gpuDriver = isset(GPU_DRIVER_LABELS[$settings['gpu_driver'] ?? '']) ? $settings['gpu_driver'] : '';
-$title = mb_substr(trim(strip_tags((string)($in['title'] ?? ''))), 0, 120) ?: $package;
+$title = clean_title(is_string($in['title'] ?? null) ? strip_tags($in['title']) : '', '');
+$title = $title === $package ? '' : $title;
 $engine = field($in, 'engine', '/^[A-Za-z0-9 ]{0,20}$/');
 $rating = rate_report($outcome, $duration, $drew, $autoFix);
 
-$pdo->beginTransaction();
-// A report adds a game nobody listed yet; it never renames a listed one.
-$pdo->prepare('INSERT OR IGNORE INTO games (package, title, engine, updated_at) VALUES (?, ?, ?, ?)')
-    ->execute([$package, $title, $engine, time()]);
+$pdo->exec('BEGIN IMMEDIATE');  // waits for its turn (busy_timeout)
+// A report adds a game nobody listed yet, without a title of its own; upkeep() lists and names it when it is time.
+$pdo->prepare("INSERT OR IGNORE INTO games (package, title, engine, updated_at, state, title_open) VALUES (?, ?, ?, ?, 'new', 1)")
+    ->execute([$package, $package, $engine, time()]);
 $stmt = $pdo->prepare(<<<SQL
     INSERT OR IGNORE INTO reports (package, version_code, version_name, install_hash, ip_hash, session_end, outcome,
         rating, duration, drew, fps, auto_fix, scale, refresh_rate, foveation, gpu_driver, framebridge,
-        frameload_version, os_build, lepton, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        frameload_version, os_build, lepton, created_at, title)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 SQL);
 $stmt->execute([
     $package, field($in, 'version_code', '/^\d{1,20}$/'), mb_substr(field($in, 'version_name', '/^[\w.+\- ]{0,40}$/u'), 0, 40),
     $installHash, $ipHash, $sessionEnd, $outcome, $rating, $duration, $drew ? 1 : 0, $fps, $autoFix,
     $scale, $refresh, $foveation, $gpuDriver, !empty($in['framebridge']) ? 1 : 0,
     field($in, 'frameload_version', '/^\d+\.\d+\.\d+$/'), field($in, 'os_build', '/^[\w.\- ]{0,40}$/'),
-    field($in, 'lepton', '/^[\w.() \-]{0,60}$/'), time(),
+    field($in, 'lepton', '/^[\w.() \-]{0,60}$/'), time(), $title,
 ]);
 $pdo->prepare('UPDATE games SET updated_at = ? WHERE package = ?')->execute([time(), $package]);
-$pdo->commit();
-// The game's launcher icon, which FrameLoad sends only while the list shows none.
+$pdo->exec('COMMIT');
+// The game's launcher icon, which FrameLoad sends only while the list has none.
 $iconError = isset($in['icon']) ? accept_icon_upload($pdo, $package, $in['icon'], $ipHash) : 'no icon';
 
 $game = games_with_status([$package])[$package] ?? null;
 json_out(['ok' => true, 'rating' => $rating, 'status' => $game['status'] ?? 'untested',
-          'duplicate' => $stmt->rowCount() === 0, 'icon' => $iconError === '' ? 'stored' : $iconError]);
+          'duplicate' => $stmt->rowCount() === 0, 'icon' => $iconError === '' ? 'waiting' : $iconError]);

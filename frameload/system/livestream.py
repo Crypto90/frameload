@@ -11,6 +11,7 @@ keyframe. The stream stops a few seconds after its last viewer leaves.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import queue
 import shutil
@@ -28,6 +29,7 @@ QUALITY = {"480p": (480, "1500k", 2_500_000), "720p": (720, "3M", 5_000_000), "1
 DEFAULT_QUALITY = "720p"
 FPS = 30  # software path; the hardware path takes an even share of the panel rate
 VIEWER_QUEUE = 240  # fragments (about 24 s) a slow viewer may lag before it is dropped
+VIEWER_TIMEOUT = 15.0  # seconds one write to a viewer may take (a closed laptop lid leaves the connection open)
 IDLE_STOP = 8.0  # seconds without viewers before the encoder stops
 INFO_PREFIX = "live: "
 VENC = os.path.join(DATA_DIR, "bin", "fp_venc")
@@ -212,9 +214,12 @@ exec nice -n 10 ffmpeg -nostdin -hide_banner -loglevel error \\
 
 class LiveStream:
     """One encoder for every viewer. subscribe() hands a viewer the init segment, the fragments since the last
-    keyframe and a queue of what follows."""
+    keyframe and a queue of what follows.
+
+    Nothing waits for a viewer or for the encoder while it holds `lock`: Stop, the other viewers and the reader need it."""
 
     lock = threading.Lock()
+    starting = threading.Lock()  # one start at a time: it waits for the encoder before it to end
     proc: Optional[subprocess.Popen] = None
     quality = ""
     init = b""
@@ -241,21 +246,24 @@ class LiveStream:
         from .screenshot import device
 
         quality = quality if quality in QUALITY else DEFAULT_QUALITY
-        with cls.lock:
-            if cls.proc is not None and cls.proc.poll() is None:
-                if cls.quality == quality:
+        with cls.starting:
+            with cls.lock:
+                if cls.quality == quality and cls.proc is not None and cls.proc.poll() is None:
                     return
-                cls._stop_locked()  # a viewer asked for another quality: everyone gets it
+                old = cls._detach()  # a viewer asked for another quality: everyone gets it
+            cls._end_encoder(old)
             path = device()
             if not path:
                 raise OSError("The headset view (SteamVR's v4l2cam, /dev/video99) is not available.")
-            cls.quality, cls.init, cls.track, cls.gop, cls.info, cls.error = quality, b"", None, [], {}, ""
-            cls.started, cls.sent, cls.idle_since = time.time(), 0, 0.0
-            cls.proc = subprocess.Popen(["bash", "-c", script(path, quality, venc())], stdout=subprocess.PIPE,
-                                        stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, start_new_session=True)
-            threading.Thread(target=cls._read, args=(cls.proc,), daemon=True, name="live-read").start()
-            threading.Thread(target=cls._errors, args=(cls.proc,), daemon=True, name="live-err").start()
-            threading.Thread(target=cls._watch, args=(cls.proc,), daemon=True, name="live-watch").start()
+            proc = subprocess.Popen(["bash", "-c", script(path, quality, venc())], stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, start_new_session=True)
+            with cls.lock:
+                cls.quality, cls.init, cls.track, cls.gop, cls.info, cls.error = quality, b"", None, [], {}, ""
+                cls.started, cls.sent, cls.idle_since = time.time(), 0, 0.0
+                cls.proc = proc
+            threading.Thread(target=cls._read, args=(proc,), daemon=True, name="live-read").start()
+            threading.Thread(target=cls._errors, args=(proc,), daemon=True, name="live-err").start()
+            threading.Thread(target=cls._watch, args=(proc,), daemon=True, name="live-watch").start()
 
     @classmethod
     def _read(cls, proc: subprocess.Popen) -> None:
@@ -281,11 +289,29 @@ class LiveStream:
                             q.put_nowait(payload)
                         except queue.Full:  # too far behind: it reconnects at a keyframe
                             cls.viewers.remove(q)
-                            q.put(None)
+                            cls._end_viewer(q)
         with cls.lock:
             if proc is cls.proc:
-                for q in cls.viewers:
-                    q.put(None)
+                cls._end_viewers()
+
+    @staticmethod
+    def _end_viewer(q: "queue.Queue[Optional[bytes]]") -> None:
+        """Puts the end into a viewer's queue without ever waiting for the viewer: a full queue is emptied first."""
+        while True:
+            try:
+                q.put_nowait(None)
+                return
+            except queue.Full:
+                with contextlib.suppress(queue.Empty):
+                    while True:
+                        q.get_nowait()
+
+    @classmethod
+    def _end_viewers(cls) -> None:
+        """Call with the lock held."""
+        viewers, cls.viewers = cls.viewers, []
+        for q in viewers:
+            cls._end_viewer(q)
 
     @classmethod
     def _errors(cls, proc: subprocess.Popen) -> None:
@@ -311,18 +337,26 @@ class LiveStream:
                     return
                 if cls.viewers:
                     cls.idle_since = 0.0
-                elif not cls.idle_since:
+                    continue
+                if not cls.idle_since:
                     cls.idle_since = time.time()
-                elif time.time() - cls.idle_since > IDLE_STOP:
-                    cls._stop_locked()
-                    return
+                if time.time() - cls.idle_since <= IDLE_STOP:
+                    continue
+                cls._detach()
+            cls._end_encoder(proc)
+            return
 
     @classmethod
-    def _stop_locked(cls) -> None:
+    def _detach(cls) -> Optional[subprocess.Popen]:
+        """Ends the stream for its viewers and returns its encoder, which the caller ends (_end_encoder) once it has
+        released the lock. Call with the lock held."""
         proc, cls.proc = cls.proc, None
-        for q in cls.viewers:
-            q.put(None)
-        cls.viewers = []
+        cls._end_viewers()
+        return proc
+
+    @staticmethod
+    def _end_encoder(proc: Optional[subprocess.Popen]) -> None:
+        """Waits up to 3 s for the encoder: call without the lock."""
         if proc is not None and proc.poll() is None:
             try:
                 os.killpg(proc.pid, signal.SIGTERM)
@@ -336,7 +370,8 @@ class LiveStream:
     @classmethod
     def stop(cls) -> None:
         with cls.lock:
-            cls._stop_locked()
+            proc = cls._detach()
+        cls._end_encoder(proc)
 
     @classmethod
     def subscribe(cls, quality: str, wait: float = 12.0) -> Tuple[bytes, List[bytes], "queue.Queue[Optional[bytes]]"]:

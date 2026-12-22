@@ -6,6 +6,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -14,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from axml_builder import manifest, write_apk  # noqa: E402
 
 from frameload.installer.lepton_quest import FLATSCREEN_MARKER, LeptonInstaller, find_obb_dir, find_release_obb  # noqa: E402
+from frameload.manager import tuning  # noqa: E402
 from frameload.manager.installed import InstalledManager  # noqa: E402
 from frameload.manager.tuning import (  # noqa: E402
     DEFAULTS, PRESETS, SETTINGS_SCHEMA, TuningManager, normalize_settings,
@@ -356,6 +358,114 @@ class TestInstallAndApply(TuningTestCase):
         self.assertEqual(self.read("win.game", "launch.sh"), "#!/bin/bash\nexec proton\n")
         with self.assertRaises(ValueError):
             TuningManager.save_game_tuning("win.game", {"scale": 1.2})
+
+
+class TestRecordChanges(TuningTestCase):
+    """deployment.json has several writers (the player, the end of a session, the compatibility list): each changes
+    its own keys of the record as it is now, never of a copy it read earlier."""
+
+    PKG = "com.studio.shared"
+
+    def setUp(self):
+        super().setUp()
+        self.install(self.PKG, libs=["libframe_settings.so"])
+        self.path = os.path.join(self.anchor_root, self.PKG, "deployment.json")
+
+    def dep(self):
+        return json.loads(self.read(self.PKG, "deployment.json"))
+
+    def test_only_the_changed_keys_are_written_and_nothing_when_none_changed(self):
+        before = self.dep()
+        self.assertEqual(TuningManager.update_dep(self.PKG, lambda dep: dep.update(game_refresh_rate=90))["game_refresh_rate"], 90)
+        self.assertEqual(self.dep(), dict(before, game_refresh_rate=90))
+        stat = os.stat(self.path)
+        TuningManager.update_dep(self.PKG, lambda dep: dep.update(game_refresh_rate=90))
+        self.assertEqual(os.stat(self.path).st_ino, stat.st_ino)
+
+        def fails(dep):
+            dep["settings"] = {"scale": 2.0}
+            raise ValueError("no")
+        with self.assertRaises(ValueError):
+            TuningManager.update_dep(self.PKG, fails)
+        self.assertEqual(self.dep()["game_refresh_rate"], 90)
+        self.assertEqual(self.dep()["settings"], {})
+
+    def test_changes_from_many_threads_are_all_kept(self):
+        def work(n):
+            for i in range(5):
+                TuningManager.update_dep(self.PKG, lambda dep: dep.update({f"t{n}_{i}": i}))
+                TuningManager.save_game_tuning(self.PKG, {("scale", "haptic_scale", "refresh_rate", "foveation")[n]:
+                                                          (1.5, 0.5, 120, "off")[n]})
+        threads = [threading.Thread(target=work, args=(n,), daemon=True) for n in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+            self.assertFalse(t.is_alive(), "they wait for each other")
+        dep = self.dep()
+        self.assertEqual([k for n in range(4) for i in range(5) for k in (f"t{n}_{i}",) if k not in dep], [])
+        self.assertEqual(dep["settings"], {"scale": 1.5, "haptic_scale": 0.5, "refresh_rate": 120, "foveation": "off"})
+        # The launcher and FrameBridge's file belong to the last record, whoever wrote them last.
+        self.assertIn("export VK_INSTANCE_LAYERS=''", self.read(self.PKG, "launch.sh"))
+        self.assertEqual(self.conf(self.PKG), {"scale": "1.50", "haptic_scale": "0.50", "refresh_rate": "120"})
+        self.assertEqual([n for n in os.listdir(os.path.dirname(self.path)) if n.endswith(".tmp")], [])
+
+    def test_an_uninstalled_game_does_not_come_back(self):
+        folder = os.path.dirname(self.path)
+        stale = self.dep()
+        shutil.rmtree(folder)
+        with self.assertRaises(FileNotFoundError):
+            TuningManager.update_dep(self.PKG, lambda dep: dep.update(game_refresh_rate=90))
+        with self.assertRaises(FileNotFoundError):
+            TuningManager.save_game_tuning(self.PKG, {"scale": 1.5})
+        self.assertFalse(TuningManager.sync_recommended(self.PKG))
+        self.assertFalse(TuningManager.apply_tuning_to_game(self.PKG, dep=stale))
+        self.assertFalse(os.path.exists(folder))
+        # Uninstalled while the change is made: the record was read, its folder is being deleted.
+        os.makedirs(folder)
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(stale, f)
+        with self.assertRaises(FileNotFoundError):
+            TuningManager.update_dep(self.PKG, lambda dep: (dep.update(game_refresh_rate=90), os.remove(self.path)))
+        self.assertEqual(os.listdir(folder), [])
+
+    def test_a_moved_game_is_changed_where_it_is_now(self):
+        stale = self.dep()
+        card = os.path.join(self.tmp, "card")
+        new = os.path.join(card, self.PKG)
+        shutil.move(os.path.dirname(self.path), new)
+        with open(os.path.join(new, "deployment.json"), "w", encoding="utf-8") as f:
+            json.dump(dict(stale, anchor=new, base=new, device_id="sd"), f)
+        old, self.anchor_root = self.anchor_root, card  # where get_game finds it
+        TuningManager.update_dep(self.PKG, lambda dep: dep.update(game_refresh_rate=90))
+        TuningManager.save_game_tuning(self.PKG, {"foveation": "off"})
+        self.assertEqual((self.dep()["device_id"], self.dep()["game_refresh_rate"], self.dep()["settings"]),
+                         ("sd", 90, {"foveation": "off"}))
+        self.assertIn(f"app_dir={new}\n", self.read(self.PKG, "launch.sh"))
+        self.assertFalse(os.path.exists(os.path.join(old, self.PKG)))
+
+    def test_a_setting_saved_while_the_list_is_applied_is_kept(self):
+        def recommended(dep):
+            if not self.saved:  # the player saves between the reading and the writing
+                self.saved = True
+                TuningManager.save_game_tuning(self.PKG, {"scale": 1.5})
+            return {"foveation": "off"}
+        self.saved = False
+        with patch.object(TuningManager, "recommended_settings", side_effect=recommended):
+            self.assertTrue(TuningManager.sync_recommended(self.PKG))
+        self.assertEqual((self.dep()["settings"], self.dep()["recommended_applied"]), ({"scale": 1.5}, {"foveation": "off"}))
+        self.assertEqual(self.conf(self.PKG), {"scale": "1.50"})
+
+    def test_a_record_from_an_old_version_gets_its_analysis_without_losing_a_setting(self):
+        TuningManager.update_dep(self.PKG, lambda dep: [dep.pop(k) for k in ("framebridge", "hand_tracking", "xr_runtime")])
+
+        def inspect(path):
+            TuningManager.update_dep(self.PKG, lambda dep: dep.update(settings={"scale": 1.5}))  # saved meanwhile
+            return real(path)
+        real = tuning.inspect_apk
+        with patch.object(tuning, "inspect_apk", side_effect=inspect):
+            TuningManager.get_game_tuning(self.PKG)
+        self.assertEqual((self.dep()["framebridge"], self.dep()["settings"]), (True, {"scale": 1.5}))
 
 
 if __name__ == "__main__":

@@ -8,12 +8,12 @@ const GITHUB_URL = 'https://github.com/Crypto90/frameload';
 const KOFI_URL = 'https://ko-fi.com/K3K314GUP';
 const INSTALL_COMMAND = 'curl -fsSLO https://github.com/Crypto90/frameload/releases/latest/download/frameload-installer.sh && bash frameload-installer.sh';
 
-// Statuses, best first. "untested": listed, but nobody has reported it yet.
+// Statuses, best first. "untested": listed, but neither the team nor enough headsets (STATUS_MIN_HEADSETS) tried it.
 const STATUSES = [
     'working' => ['label' => 'Working', 'blurb' => 'Starts, shows its picture and plays normally.'],
     'partial' => ['label' => 'Partial', 'blurb' => 'Plays, but with problems: a crash or hang later, or it needs a setting changed.'],
     'broken'  => ['label' => 'Not working', 'blurb' => 'Does not start or never shows a picture on the Steam Frame.'],
-    'untested' => ['label' => 'Untested', 'blurb' => 'No report yet.'],
+    'untested' => ['label' => 'Untested', 'blurb' => 'Not tested yet, neither by the team nor by enough headsets.'],
 ];
 
 function config(): array
@@ -59,6 +59,7 @@ function db(): PDO
         $pdo->prepare("INSERT INTO meta (key, value) VALUES ('curated_hash', ?)
                        ON CONFLICT(key) DO UPDATE SET value = excluded.value")->execute([$hash]);
     }
+    upkeep($pdo);
     return $pdo;
 }
 
@@ -76,7 +77,10 @@ function migrate(PDO $pdo): void
             curated_version TEXT NOT NULL DEFAULT '',
             curated_frameload TEXT NOT NULL DEFAULT '',
             curated_at INTEGER,
-            updated_at INTEGER NOT NULL
+            updated_at INTEGER NOT NULL,
+            state TEXT NOT NULL DEFAULT 'listed',
+            icon_blocked INTEGER NOT NULL DEFAULT 0,
+            title_open INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS reports (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -101,17 +105,55 @@ function migrate(PDO $pdo): void
             os_build TEXT NOT NULL DEFAULT '',
             lepton TEXT NOT NULL DEFAULT '',
             created_at INTEGER NOT NULL,
+            title TEXT NOT NULL DEFAULT '',
             UNIQUE (install_hash, package, session_end)
         );
         CREATE INDEX IF NOT EXISTS reports_package ON reports (package, created_at);
         CREATE INDEX IF NOT EXISTS reports_ip ON reports (ip_hash, created_at);
     SQL);
     // Columns added after the first release of the site.
-    $columns = array_column($pdo->query('PRAGMA table_info(reports)')->fetchAll(), 'name');
-    if (!in_array('gpu_driver', $columns, true)) {
-        $pdo->exec("ALTER TABLE reports ADD COLUMN gpu_driver TEXT NOT NULL DEFAULT ''");
+    add_column($pdo, 'reports', 'gpu_driver', "TEXT NOT NULL DEFAULT ''");
+    add_column($pdo, 'reports', 'title', "TEXT NOT NULL DEFAULT ''");
+    // The defaults keep every game a database already lists on the list, with its icon and title.
+    add_column($pdo, 'games', 'state', "TEXT NOT NULL DEFAULT 'listed'");
+    add_column($pdo, 'games', 'icon_blocked', 'INTEGER NOT NULL DEFAULT 0');
+    add_column($pdo, 'games', 'title_open', 'INTEGER NOT NULL DEFAULT 0');
+}
+
+function add_column(PDO $pdo, string $table, string $column, string $definition): void
+{
+    $exists = fn() => in_array($column, array_column($pdo->query("PRAGMA table_info($table)")->fetchAll(), 'name'), true);
+    if ($exists()) {
+        return;
+    }
+    try {
+        $pdo->exec("ALTER TABLE $table ADD COLUMN $column $definition");
+    } catch (PDOException $e) {
+        if (!$exists()) { // else a request at the same moment added it
+            throw $e;
+        }
     }
 }
+
+// games.state, where a game stands: 'new' (too few reports that count), 'listed' (by itself, see upkeep(), or by the
+// team), and by the owner's word (app/admin.php) 'approved', 'hidden' (reports are still kept) or 'blocked' (no reports
+// are taken). Only listed and approved games are shown and served.
+const IS_LISTED = "state IN ('listed', 'approved')";
+
+function game_state(PDO $pdo, string $package): ?string
+{
+    $stmt = $pdo->prepare('SELECT state FROM games WHERE package = ?');
+    $stmt->execute([$package]);
+    return $stmt->fetchColumn() ?: null;
+}
+
+function is_listed(PDO $pdo, string $package): bool
+{
+    return in_array(game_state($pdo, $package), ['listed', 'approved'], true);
+}
+
+// The engines FrameLoad tells apart (installer/apk_analysis.py _detect_engine). A game page shows no other word.
+const ENGINES = ['Unity', 'Unreal', 'Godot', 'Native'];
 
 // FrameLoad's "Graphics driver workaround" choices (manager/tuning.py TU_DEBUG_FLAGS).
 const GPU_DRIVER_LABELS = [
@@ -137,7 +179,39 @@ function client_ip(): string
 
 function valid_package(string $package): bool
 {
-    return (bool)preg_match('/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/', $package) && strlen($package) <= 200;
+    return (bool)preg_match('/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/D', $package) && strlen($package) <= 200;
+}
+
+/**
+ * A title fit for the public list: no control, bidi or invisible characters (joiners stay, emoji and some scripts
+ * need them), single spaces, at most 120 characters; $fallback when nothing visible is left.
+ */
+function clean_title(string $title, string $fallback): string
+{
+    $title = preg_replace([
+        '/[\x{AD}\x{61C}\x{180E}\x{200B}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2060}-\x{206F}\x{FEFF}\x{FFF9}-\x{FFFB}]+/u',
+        '/[\p{Cc}\p{Z}]+/u',
+    ], ['', ' '], $title) ?? '';
+    $title = trim(mb_substr(trim($title), 0, 120));
+    return preg_match('/[\p{L}\p{N}\p{P}\p{S}]/u', $title) ? $title : $fallback;
+}
+
+/** The titles headsets sent for a game, most headsets first: title, headsets. $waiting as in counting(). */
+function sent_titles(PDO $pdo, string $package, bool $waiting): array
+{
+    $stmt = $pdo->prepare("SELECT title, COUNT(DISTINCT install_hash) AS headsets FROM reports
+        WHERE package = ? AND title != '' AND " . counting($waiting) . ' GROUP BY title ORDER BY headsets DESC, MIN(id)');
+    $stmt->execute([$package]);
+    return $stmt->fetchAll();
+}
+
+/**
+ * Gives a game its title for good. Until then (games.title_open) it goes by its package name, because so far only
+ * single headsets named it.
+ */
+function set_title(PDO $pdo, string $package, string $title): void
+{
+    $pdo->prepare('UPDATE games SET title = ?, title_open = 0 WHERE package = ? AND title_open = 1')->execute([$title, $package]);
 }
 
 function json_out(array $data, int $status = 200): never
@@ -170,22 +244,38 @@ function relative_time(?int $time): string
 
 // Data minimisation (Art. 5 (1) c and e GDPR), as the privacy page states: the address hash is needed only for the
 // hourly rate limit and is blanked after a day; reports stop counting after REPORT_WINDOW (120 days) and are deleted
-// after REPORT_KEEP_DAYS. Runs at most once an hour, from the report and icon endpoints.
+// after REPORT_KEEP_DAYS.
 const IP_HASH_KEEP = 86400;
 const REPORT_KEEP_DAYS = 180;
 
-function purge_old_data(PDO $pdo): void
+/** Once an hour, by whichever request comes first: lists and names the games that are due, and deletes old data. */
+function upkeep(PDO $pdo): void
 {
-    $last = (int)$pdo->query("SELECT value FROM meta WHERE key = 'last_purge'")->fetchColumn();
-    if (time() - $last < 3600) {
+    $last = (string)$pdo->query("SELECT value FROM meta WHERE key = 'last_purge'")->fetchColumn();
+    if (time() - (int)$last < 3600) {
         return;
+    }
+    // Only one request gets the hour; the others go on at once.
+    $claim = $pdo->prepare("INSERT INTO meta (key, value) VALUES ('last_purge', ?)
+                            ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE value = ?");
+    $claim->execute([(string)time(), $last]);
+    if ($claim->rowCount() === 0) {
+        return;
+    }
+    $pdo->exec("UPDATE games SET state = 'listed' WHERE " . listing_due());
+    $open = $pdo->query('SELECT package FROM games WHERE title_open = 1 AND ' . IS_LISTED)->fetchAll(PDO::FETCH_COLUMN);
+    foreach ($open as $package) {
+        $sent = sent_titles($pdo, $package, false);
+        if ($sent && $sent[0]['headsets'] >= LISTING_MIN_HEADSETS) {
+            set_title($pdo, $package, $sent[0]['title']);
+        }
     }
     $pdo->prepare("UPDATE reports SET ip_hash = '' WHERE ip_hash != '' AND created_at < ?")->execute([time() - IP_HASH_KEEP]);
     $pdo->prepare('DELETE FROM reports WHERE created_at < ?')->execute([time() - REPORT_KEEP_DAYS * 86400]);
+    // A game that never made it onto the list goes with its last report.
+    $pdo->exec("DELETE FROM games WHERE state = 'new' AND package NOT IN (SELECT package FROM reports)");
     $pdo->exec('CREATE TABLE IF NOT EXISTS icon_uploads (ip_hash TEXT NOT NULL, created_at INTEGER NOT NULL)');
     $pdo->prepare('DELETE FROM icon_uploads WHERE created_at < ?')->execute([time() - IP_HASH_KEEP]);
-    $pdo->prepare("INSERT INTO meta (key, value) VALUES ('last_purge', ?)
-                   ON CONFLICT(key) DO UPDATE SET value = excluded.value")->execute([(string)time()]);
 }
 
 /** The site operator's details for the legal notice and privacy page (config.php 'operator'). */

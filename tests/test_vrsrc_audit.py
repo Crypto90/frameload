@@ -44,7 +44,8 @@ class TestVrsrcAudit(unittest.TestCase):
             f.write(content)
 
         mirror = VrpMirror()
-        parsed = mirror.parse_gamelist_file(mock_gamelist)
+        with patch("frameload.catalog.vrp_mirror.mirror_enabled", return_value=True):  # off lists no games
+            parsed = mirror.parse_gamelist_file(mock_gamelist)
         self.assertTrue(parsed)
         self.assertEqual(len(mirror.games), 2)
 

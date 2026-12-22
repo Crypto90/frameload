@@ -9,11 +9,13 @@ import time
 from typing import Any, Dict, List
 
 from ..config import ANCHOR_DIR
+from ..system.fsutil import GameBusy, game_change
 from ..system.steam_vdf import steam_gameid
 from .installed import InstalledManager
 
 
 CONTAINER_PREFIX = "lepton-steamlaunch-"
+START_WAIT = 2.0  # seconds Play waits for a change to the game that is about to end
 LAST_LAUNCH = ".last_launch"
 SHOW_LOG = "show.log"          # <base>/show.log: every press of Show, for the game's report
 SHOW_LOG_MAX = 32 * 1024
@@ -30,7 +32,17 @@ class GameLauncher:
         on the Frame, port a game built for Meta's runtime first, and start everything else.
 
         requested: a player pressed Play (Port & Play) in FrameLoad, which ports the game whatever the
-        automatic switches say. A link from elsewhere passes False and follows the switches."""
+        automatic switches say. A link from elsewhere passes False and follows the switches.
+
+        A game that is being updated, moved or backed up is not started: the answer says so."""
+        try:
+            with game_change(package_name, "started", wait=START_WAIT):
+                return GameLauncher._play(package_name, requested)
+        except GameBusy as e:
+            return {"success": False, "launched": False, "package": package_name, "error": str(e)}
+
+    @staticmethod
+    def _play(package_name: str, requested: bool) -> Dict[str, Any]:
         from ..installer import porting
 
         dep = InstalledManager.get_game(package_name)
@@ -48,8 +60,14 @@ class GameLauncher:
 
     @staticmethod
     def launch(package_name: str) -> Dict[str, Any]:
-        """Launches a game via Steam rungameid or direct launch script."""
-        dep = InstalledManager.get_game(package_name)
+        """Launches a game via Steam rungameid or direct launch script. GameBusy while it is being changed."""
+        with game_change(package_name, "started", wait=START_WAIT):
+            return GameLauncher._launch(package_name)
+
+    @staticmethod
+    def _launch(package_name: str) -> Dict[str, Any]:
+        from .storage import StorageManager
+        dep = StorageManager.ready_game(package_name)
         if not dep:
             raise FileNotFoundError(f"Game {package_name} is not installed.")
         try:

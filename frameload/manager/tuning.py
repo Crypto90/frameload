@@ -12,15 +12,16 @@ ro.product.model=Lepton), so there is no device spoofing, MSAA, CPU/GPU level or
 """
 from __future__ import annotations
 
-import json
+import copy
 import os
-from typing import Any, Dict, List, Optional
+import threading
+from typing import Any, Callable, Dict, List, Optional
 
 from ..config import ANCHOR_DIR, Config
 from ..installer import hand_tracking
-from ..system import steamvr_settings
+from ..system import fsutil, steamvr_settings
 from ..installer.apk_analysis import inspect_apk
-from .installed import InstalledManager
+from .installed import InstalledManager, require_drive
 
 LEPTON_KINDS = ("quest", "flat")
 REFRESH_RATES = (0, 72, 80, 90, 96, 108, 120, 144)
@@ -211,6 +212,22 @@ def _update_conf(path: str, values: Dict[str, Any], remove: List[str]) -> None:
         f.write("".join(ln + "\n" for ln in kept))
 
 
+# What _ensure_analysis reads from the APK of a game installed before it was recorded.
+ANALYSIS_KEYS = ("framebridge", "hand_tracking", "xr_runtime", "compat")
+
+_record_locks: Dict[str, Any] = {}
+
+
+def record_lock(package_name: str) -> Any:
+    """One thread at a time changes a game's record and the launcher written from it.
+
+    Not fsutil.game_change: a move or a backup holds that for minutes and refuses everybody else meanwhile, but a
+    session that ends must get its fix written, a game must start and a setting must be saved then too. This one is
+    held for moments only. It comes last: sessions and moves take it while they hold theirs, so nothing done under it
+    may wait for a session, a change to a game or a download."""
+    return _record_locks.setdefault(package_name, threading.RLock())
+
+
 class TuningManager:
     @staticmethod
     def get_presets() -> Dict[str, Dict[str, Any]]:
@@ -229,17 +246,18 @@ class TuningManager:
 
     @staticmethod
     def save_global_tuning(settings: Dict[str, Any]) -> Dict[str, Any]:
-        cfg = Config.get()
-        current = normalize_settings(cfg.raw.get("game_defaults", {}))
-        for key, value in (settings or {}).items():
-            if key not in SCHEMA_BY_KEY:
-                continue
-            value = _coerce(key, value)
-            if value == DEFAULTS[key]:
-                current.pop(key, None)
-            else:
-                current[key] = value
-        cfg["game_defaults"] = current
+        with Config.lock:
+            cfg = Config.get()
+            current = normalize_settings(cfg.raw.get("game_defaults", {}))
+            for key, value in (settings or {}).items():
+                if key not in SCHEMA_BY_KEY:
+                    continue
+                value = _coerce(key, value)
+                if value == DEFAULTS[key]:
+                    current.pop(key, None)
+                else:
+                    current[key] = value
+            cfg["game_defaults"] = current
         for game in InstalledManager.list_installed():
             if game.get("kind") in LEPTON_KINDS:
                 TuningManager.apply_tuning_to_game(game["package"])
@@ -253,13 +271,33 @@ class TuningManager:
         return dep
 
     @staticmethod
+    def update_dep(package_name: str, change: Callable[[Dict[str, Any]], Any]) -> Dict[str, Any]:
+        """Changes a game's record (deployment.json) and returns it. change(dep) gets the record as it is on the drive
+        now and sets only its own keys, so whatever somebody else saved since the caller read it stays. Written only
+        when something changed. FileNotFoundError when the game was uninstalled meanwhile: it must not come back. Also
+        when its card is out: the record on the card would not have the change.
+
+        The launcher is written from the record: call apply_tuning_to_game(package_name) afterwards, without a dep."""
+        with record_lock(package_name):
+            dep = TuningManager._dep(package_name)
+            require_drive(dep)
+            before = copy.deepcopy(dep)
+            change(dep)
+            if dep != before:
+                TuningManager._write_dep(dep)
+            return dep
+
+    @staticmethod
+    def _record_path(dep: Dict[str, Any]) -> str:
+        return os.path.join(dep.get("anchor", os.path.join(ANCHOR_DIR, dep.get("package", ""))), "deployment.json")
+
+    @staticmethod
     def _write_dep(dep: Dict[str, Any]) -> None:
-        anchor = dep.get("anchor", os.path.join(ANCHOR_DIR, dep.get("package", "")))
-        stored = {k: v for k, v in dep.items() if k not in ("device_name", "is_external")}
-        tmp = os.path.join(anchor, "deployment.json.tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(stored, f, indent=2)
-        os.replace(tmp, os.path.join(anchor, "deployment.json"))
+        """For update_dep only: anything else would write a copy that is no longer up to date."""
+        path = TuningManager._record_path(dep)
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f"Game {dep.get('package', '')} is not installed.")
+        fsutil.write_json(path, {k: v for k, v in dep.items() if k not in ("device_name", "is_external")})
 
     @staticmethod
     def _ensure_analysis(dep: Dict[str, Any]) -> bool:
@@ -277,6 +315,12 @@ class TuningManager:
             dep.setdefault("framebridge", False)
             dep.setdefault("hand_tracking", "none")
         return True
+
+    @staticmethod
+    def _keep_analysis(dep: Dict[str, Any], found: Dict[str, Any]) -> None:
+        """Puts what _ensure_analysis read into a record that still has none (an update brings its own)."""
+        if "framebridge" not in dep or "hand_tracking" not in dep:
+            dep.update({k: found[k] for k in ANALYSIS_KEYS if k in found})
 
     @staticmethod
     def recommended_settings(dep: Dict[str, Any]) -> Dict[str, Any]:
@@ -317,22 +361,22 @@ class TuningManager:
         current = TuningManager.recommended_settings(dep)
         if current == dep.get("recommended_applied", {}):
             return False
-        dep["recommended_applied"] = current
-        TuningManager._write_dep(dep)
-        TuningManager.apply_tuning_to_game(package_name, dep=dep)
+        TuningManager.update_dep(package_name, lambda now: now.update(recommended_applied=current))
+        TuningManager.apply_tuning_to_game(package_name)
         print(f"[FrameLoad] Recommended settings for {package_name}: {current or 'none'}")
         return True
 
     @staticmethod
     def restore_recommended(package_name: str) -> Dict[str, Any]:
         """Drops the game's own settings: it gets the defaults under System plus the list's recommendation."""
-        dep = TuningManager._dep(package_name)
-        if dep.get("kind", "quest") not in LEPTON_KINDS:
-            raise ValueError("Settings apply to Android apps running in Lepton only.")
-        dep["settings"] = {}
-        dep["recommended_applied"] = TuningManager.recommended_settings(dep)
-        TuningManager._write_dep(dep)
-        TuningManager.apply_tuning_to_game(package_name, dep=dep)
+        def change(dep: Dict[str, Any]) -> None:
+            if dep.get("kind", "quest") not in LEPTON_KINDS:
+                raise ValueError("Settings apply to Android apps running in Lepton only.")
+            dep["settings"] = {}
+            dep["recommended_applied"] = TuningManager.recommended_settings(dep)
+
+        TuningManager.update_dep(package_name, change)
+        TuningManager.apply_tuning_to_game(package_name)
         return TuningManager.get_game_tuning(package_name)
 
     @staticmethod
@@ -341,7 +385,7 @@ class TuningManager:
         dep = TuningManager._dep(package_name)
         if dep.get("kind", "quest") in LEPTON_KINDS and TuningManager._ensure_analysis(dep):
             try:
-                TuningManager._write_dep(dep)
+                TuningManager.update_dep(package_name, lambda now: TuningManager._keep_analysis(now, dep))
             except OSError:
                 pass
         result = TuningManager.effective_settings(dep)
@@ -375,24 +419,25 @@ class TuningManager:
         The game keeps only the values that differ from what it would get anyway (the defaults under
         System, else the built-in ones). A submitted value equal to that is removed from the game's own
         settings, so a later change of the defaults still reaches it. Keys not submitted stay as they are."""
-        dep = TuningManager._dep(package_name)
-        if dep.get("kind", "quest") not in LEPTON_KINDS:
-            raise ValueError("Settings apply to Android apps running in Lepton only.")
-        if not isinstance(settings, dict):
-            raise ValueError("settings must be an object")
+        def change(dep: Dict[str, Any]) -> None:
+            if dep.get("kind", "quest") not in LEPTON_KINDS:
+                raise ValueError("Settings apply to Android apps running in Lepton only.")
+            if not isinstance(settings, dict):
+                raise ValueError("settings must be an object")
 
-        inherited = TuningManager.inherited_settings(dep)
-        current = normalize_settings(dep.get("settings", {}), keep_defaults=True)
-        for key, value in settings.items():
-            if key not in SCHEMA_BY_KEY:
-                continue
-            value = _coerce(key, value)
-            if value == inherited[key]:
-                current.pop(key, None)
-            else:
-                current[key] = value
-        dep["settings"] = current
-        TuningManager._write_dep(dep)
+            inherited = TuningManager.inherited_settings(dep)
+            current = normalize_settings(dep.get("settings", {}), keep_defaults=True)
+            for key, value in settings.items():
+                if key not in SCHEMA_BY_KEY:
+                    continue
+                value = _coerce(key, value)
+                if value == inherited[key]:
+                    current.pop(key, None)
+                else:
+                    current[key] = value
+            dep["settings"] = current
+
+        TuningManager.update_dep(package_name, change)
         TuningManager.apply_tuning_to_game(package_name)
         return TuningManager.get_game_tuning(package_name)
 
@@ -454,12 +499,19 @@ class TuningManager:
     @staticmethod
     def apply_tuning_to_game(package_name: str, settings: Optional[Dict[str, Any]] = None,
                              dep: Optional[Dict[str, Any]] = None) -> bool:
-        """Writes a Lepton app's launcher, flat-window marker and FrameBridge settings."""
+        """Writes a Lepton app's launcher, flat-window marker and FrameBridge settings, from its record as it is now.
+        dep: a caller that has just written the whole record itself (an install, a move) passes it."""
+        with record_lock(package_name):
+            return TuningManager._apply(package_name, settings, dep or InstalledManager.get_game(package_name))
+
+    @staticmethod
+    def _apply(package_name: str, settings: Optional[Dict[str, Any]], dep: Optional[Dict[str, Any]]) -> bool:
         from ..installer.lepton_quest import LeptonInstaller
 
-        dep = dep or InstalledManager.get_game(package_name)
         if not dep or dep.get("kind", "quest") not in LEPTON_KINDS:
             return False
+        if not os.path.isfile(TuningManager._record_path(dep)):
+            return False  # uninstalled meanwhile: a launcher would bring its folder back
         if settings is not None:
             dep["settings"] = normalize_settings(settings, keep_defaults=True)
 
@@ -492,8 +544,14 @@ class TuningManager:
 
         if analysed or sorted(conf) != sorted(previous) or settings is not None:
             dep["framebridge_keys"] = sorted(conf)
+
+            def keep(now: Dict[str, Any]) -> None:
+                TuningManager._keep_analysis(now, dep)
+                now["framebridge_keys"] = dep["framebridge_keys"]
+                if settings is not None:
+                    now["settings"] = dep["settings"]
             try:
-                TuningManager._write_dep(dep)
+                TuningManager.update_dep(package_name, keep)
             except OSError:
                 pass
         return True

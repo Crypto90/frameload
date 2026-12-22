@@ -15,11 +15,13 @@ import os
 import shutil
 import stat
 import subprocess
+import time
 import urllib.request
 import zipfile
 from typing import Callable, Optional
 
 from ..config import DATA_DIR
+from .extractor import is_7z_name
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -198,6 +200,29 @@ def _make_env() -> dict:
     return env
 
 
+def _run_until_canceled(cmd: list, env: dict, timeout: float,
+                        cancel_check: Optional[Callable[[], bool]]) -> Optional[subprocess.CompletedProcess]:
+    """subprocess.run() that also ends the program when cancel_check says so (None then)."""
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+        try:
+            while not (cancel_check and cancel_check()):
+                try:
+                    out, err = proc.communicate(timeout=0.25)
+                    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() > deadline:
+                        raise
+            return None
+        finally:
+            if proc.poll() is None:
+                proc.terminate()  # rclone removes its partial file then
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+
+
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -207,8 +232,9 @@ def fetch_meta_archive(
     password: str,
     dest_path: str,
     status_cb: Optional[Callable[[str], None]] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
 ) -> bool:
-    """Download meta.7z from the vrSrc mirror using rclone.
+    """Download meta.7z from the vrSrc mirror using rclone. Ends early when cancel_check says so.
 
     rclone's Go TLS stack matches VR CyberDeck's TLS fingerprint, which is
     required to pass Cloudflare's bot protection on go.srcdl1.xyz.
@@ -237,19 +263,14 @@ def fetch_meta_archive(
         "--http-url", base_url.rstrip("/"),
         "--config", os.devnull,
         "--header", f"X-API-Key: {VRSRC_API_KEY}",
-        "--no-check-certificate",
         "--progress",
         "--stats", "2s",
     ]
 
     try:
-        result = subprocess.run(
-            cmd,
-            env=_make_env(),
-            capture_output=True,
-            text=True,
-            timeout=300,
-        )
+        result = _run_until_canceled(cmd, _make_env(), 300, cancel_check)
+        if result is None:
+            return False
 
         if result.returncode == 0 and os.path.isfile(dest_path):
             size_mb = os.path.getsize(dest_path) / (1024 * 1024)
@@ -314,7 +335,6 @@ def download_game_directory(
             "--http-url", clean_url,
             "--config", os.devnull,
             "--header", f"X-API-Key: {VRSRC_API_KEY}",
-            "--no-check-certificate",
             "-v",
             "--use-json-log",
             "--stats", "500ms",
@@ -355,14 +375,14 @@ def download_game_directory(
             # If files were successfully downloaded, stop and return True
             if proc.returncode == 0:
                 files = os.listdir(dest_dir)
-                if any(f.endswith(".7z") or ".7z." in f for f in files):
+                if any(is_7z_name(f) for f in files):
                     return True
         except Exception as e:
             print(f"[FrameLoad] Error in vrsrc download_game_directory ({src_path}): {e}")
 
     # Return True if any archive files exist in dest_dir
     files = os.listdir(dest_dir) if os.path.exists(dest_dir) else []
-    return any(f.endswith(".7z") or ".7z." in f for f in files)
+    return any(is_7z_name(f) for f in files)
 
 
 def test_connection(base_url: str, password: str) -> dict:
@@ -380,7 +400,6 @@ def test_connection(base_url: str, password: str) -> dict:
         "--http-url", base_url.rstrip("/"),
         "--config", os.devnull,
         "--header", f"X-API-Key: {VRSRC_API_KEY}",
-        "--no-check-certificate",
         "--contimeout", "10s",
         "--timeout", "15s",
     ]

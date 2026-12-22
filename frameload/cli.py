@@ -38,6 +38,10 @@ def print_ok(msg: str) -> None:
     print(f"{GREEN}✔ {msg}{RESET}")
 
 
+def print_warn(msg: str) -> None:
+    print(f"{YELLOW}! {msg}{RESET}")
+
+
 def print_info(msg: str) -> None:
     print(f"{CYAN}ℹ {msg}{RESET}")
 
@@ -50,6 +54,7 @@ class ColorArgumentParser(argparse.ArgumentParser):
 
 
 from .catalog.vrp_mirror import VrpMirror
+from .config import MIRROR_OFF, mirror_enabled
 from .installer.package_loader import PackageLoader
 from .manager.installed import InstalledManager
 from .manager.launcher import GameLauncher
@@ -198,7 +203,9 @@ def main() -> None:
             print_info(f"Moving {args.package} to {args.target_device}...")
             res = StorageManager.move_game(args.package, args.target_device)
             if res.get("success"):
-                print_ok("Move completed successfully.")
+                print_ok("Move completed successfully." if res.get("moved") else res.get("message", "Nothing to move."))
+                if res.get("warning"):
+                    print_warn(res["warning"])
             else:
                 print_err(f"Move failed: {res.get('error', 'Unknown error')}")
             print(json.dumps(res, indent=2))
@@ -214,9 +221,12 @@ def main() -> None:
             success = mirror.sync_catalog(status_callback=print)
             if success:
                 print_ok("Done.")
-            else:
+            elif mirror_enabled():  # when it is off, sync_catalog has just said so
                 print_err("Failed to sync catalog.")
         elif args.command == "search":
+            if not mirror_enabled():
+                print_err(MIRROR_OFF)
+                return
             mirror = VrpMirror()
             res = mirror.search(query=args.query)
             items = res.get("items", [])
@@ -282,9 +292,15 @@ def main() -> None:
             res = Uninstaller.uninstall(args.package, keep_saves=args.keep_saves)
             if res.get("success"):
                 print_ok(f"Successfully uninstalled {args.package}.")
+                if args.keep_saves:
+                    print_info(f"Save backup: {res['backup']}" if res.get("backup") else "It had not saved anything yet.")
+                if res.get("warning"):
+                    print_warn(res["warning"])
             else:
                 print_err(f"Failed to uninstall: {res.get('error', 'Unknown error')}")
             print(json.dumps(res, indent=2))
+            if not res.get("success"):
+                sys.exit(1)
         elif args.command == "uninstall-app":
             if not args.yes:
                 confirm = input(f"{YELLOW}⚠️  Are you sure you want to completely uninstall FrameLoad and remove all traces? [y/N]: {RESET}").strip().lower()

@@ -209,7 +209,7 @@
             </svg>
             Sync Catalog
           </button>
-          <span id="catalog-source-hint" style="color:var(--text-muted); font-size:0.85rem;">Browse public VR mirror</span>
+          <span id="catalog-source-hint" style="color:var(--text-muted); font-size:0.85rem;"></span>
         </div>
         <div class="control-group">
           <label style="font-size:0.85rem; color:var(--text-muted);">Catalog:</label>
@@ -341,6 +341,7 @@
             </div>
             <p id="inspect-pkg" style="font-size:0.8rem; color:var(--text-muted); font-family:monospace; margin-top:4px;">--</p>
             <p id="inspect-meta" style="font-size:0.8rem; color:var(--text-muted); margin-top:4px;">--</p>
+            <p id="inspect-installed" style="display:none; font-size:0.85rem; color:var(--text-strong); margin-top:8px;"></p>
             <div id="inspect-compat" style="display:none; margin-top:10px;"></div>
           </div>
           <div style="margin-bottom:18px;">
@@ -490,7 +491,7 @@
         <div class="sys-card">
           <h3 style="font-size:1.05rem; color:var(--accent-cyan); margin-bottom:12px;">Phone &amp; PC Access</h3>
           <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:12px; line-height:1.5;">
-            Open FrameLoad from another device on your Wi-Fi to upload games from it. Each device is approved once with a code shown here.
+            Open FrameLoad from another device on your Wi-Fi to upload games from it. Each device is approved once with a code shown here. Pair only devices you trust: a paired device gets full control of FrameLoad and can also install and start programs on this headset.
           </p>
           <p id="access-address" class="tuning-micro-note" style="margin-bottom:10px;"></p>
           <div id="access-code-box" style="display:none; margin-bottom:12px;">
@@ -532,7 +533,7 @@
             </label>
             <label style="display:flex; align-items:flex-start; gap:10px; cursor:pointer; font-size:0.9rem;">
               <input type="checkbox" id="compat-share-check" onchange="saveCompatList()" style="margin-top:4px;">
-              <span>Share compatibility reports<br><span class="tuning-micro-note">After each session: the game, how long it ran, whether it showed its picture, how it ended and its settings, with a random id made on this headset. No name, account or log. <a href="https://frameload.crypto90.de/datenschutz.php" target="_blank" rel="noopener" style="color:var(--accent-cyan);">Privacy policy</a></span></span>
+              <span>Share compatibility reports<br><span class="tuning-micro-note">After each session: the game (name, version, engine), when it ended and how long it ran, whether it showed its picture, its frame rate, how it ended, a fix FrameLoad made, its settings, whether it contains FrameBridge, and the versions of FrameLoad, SteamOS and Lepton, with a random id made on this headset. The game's icon goes along while the list has none. No name, account or log. A report counts on the site 24 hours after it was sent, and players' results show there only once 3 headsets have reported the game, never single sessions. <a href="https://frameload.crypto90.de/datenschutz.php" target="_blank" rel="noopener" style="color:var(--accent-cyan);">Privacy policy</a></span></span>
             </label>
           </div>
           <p id="compat-list-status" class="tuning-micro-note" aria-live="polite"></p>
@@ -575,7 +576,7 @@
             <span id="sys-update-badge" class="badge" style="background:rgb(var(--ok-rgb) / 0.15); color:var(--accent-emerald);">Up to Date</span>
           </div>
           <p style="margin-bottom:8px;"><strong>FrameLoad Version:</strong> <span id="sys-version">v1.0.0</span></p>
-          <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:14px;">Checks GitHub releases &amp; VRP mirror for on-device 1-click upgrades.</p>
+          <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:14px;">Checks GitHub for new FrameLoad versions. While the VR game mirror is on, your games are also compared with its list from your last Sync Catalog.</p>
           <div style="display:flex; gap:10px; flex-wrap:wrap;">
             <button class="btn-secondary compact" onclick="checkForUpdates(true)">Check for Updates</button>
             <button id="btn-system-update" class="btn-primary compact" style="display:none;" onclick="triggerAppUpdate()">Update Now</button>
@@ -636,11 +637,16 @@
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M4.22 4.22l2.12 2.12M17.66 17.66l2.12 2.12M2 12h3M19 12h3M4.22 19.78l2.12-2.12M17.66 6.34l2.12-2.12"></path></svg>
               Mirror Manager
             </h3>
-            <span id="mirror-status-badge" class="badge" style="background:rgb(var(--fg-rgb) / 0.08); color:var(--text-muted);">Built-in Catalog</span>
+            <span id="mirror-status-badge" class="badge" style="background:rgb(var(--fg-rgb) / 0.08); color:var(--text-muted);">Off</span>
           </div>
-          <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:6px;" id="mirror-status-text">
-            Using FrameLoad built-in catalog. Configure a VRP-compatible mirror for full live game access.
+          <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:10px; line-height:1.5;">
+            Lists VR games from a mirror on the internet in Browse. It is off until you turn it on, and FrameLoad contacts no mirror while it is off. The mirror is run by third parties, not by FrameLoad: you are responsible for having the right to download what it offers. Turned on without a config of your own, FrameLoad uses its default mirror and also asks vrpirates.wiki for covers your apps do not bring themselves.
           </p>
+          <label style="display:flex; align-items:center; gap:10px; min-height:40px; margin-bottom:6px; cursor:pointer; font-size:0.9rem;">
+            <input type="checkbox" id="mirror-enabled-check" onchange="setMirrorEnabled(this.checked)">
+            <span>Use the VR game mirror</span>
+          </label>
+          <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:6px; overflow-wrap:anywhere;" id="mirror-status-text"></p>
           <p style="font-size:0.8rem; color:var(--text-dim); margin-bottom:14px;">
             Get mirror config from: <a href="https://t.me/the_vrSrc" target="_blank" rel="noopener" style="color:var(--accent-cyan); text-decoration:none;">t.me/the_vrSrc</a>
           </p>
@@ -1041,13 +1047,13 @@
         <span style="color:var(--accent-cyan);">📡</span> Mirror Manager
       </h2>
       <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:20px; line-height:1.5;">
-        Configure a VRP-compatible mirror to access live game downloads. Get the current <code>vrp-public.json</code> config from the vrSrc community.
+        Use a VRP-compatible mirror of your own choice. Applying a config turns the VR game mirror on. Get the current <code>vrp-public.json</code> config from the vrSrc community.
       </p>
 
       <!-- Current Status -->
       <div id="mirror-modal-status" style="background:rgb(var(--fg-rgb) / 0.03); border:1px solid var(--border-subtle); border-radius:var(--radius-md); padding:14px; margin-bottom:20px; font-size:0.85rem;">
         <div style="display:flex; justify-content:space-between; align-items:center;">
-          <span><strong>Active Mirror:</strong> <span id="mirror-modal-url" style="color:var(--accent-cyan); font-family:monospace; font-size:0.8rem;">None (built-in catalog)</span></span>
+          <span><strong>Active Mirror:</strong> <span id="mirror-modal-url" style="color:var(--accent-cyan); font-family:monospace; font-size:0.8rem;">Off</span></span>
           <span id="mirror-modal-count" style="color:var(--text-muted);">0 games</span>
         </div>
       </div>
@@ -1094,7 +1100,7 @@
       <div id="mirror-test-result" style="display:none; border-radius:var(--radius-md); padding:10px 14px; margin-bottom:16px; font-size:0.83rem;"></div>
 
       <div style="display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap;">
-        <button class="btn-danger compact" onclick="clearMirrorConfig()" id="btn-clear-mirror" style="display:none;">Reset to Built-in</button>
+        <button class="btn-danger compact" onclick="clearMirrorConfig()" id="btn-clear-mirror" style="display:none;">Remove My Config</button>
         <div style="display:flex; gap:10px; margin-left:auto;">
           <button class="btn-secondary" onclick="closeMirrorModal()">Cancel</button>
           <button class="btn-secondary compact" onclick="testMirrorFromModal()" id="btn-modal-test">Test Connection</button>

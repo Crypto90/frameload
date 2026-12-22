@@ -6,10 +6,12 @@ import os
 import shutil
 from typing import Any, Dict, List, Optional
 
+from ..catalog.extractor import drop_links
 from ..config import DATA_DIR
-from .installed import InstalledManager
+from .installed import InstalledManager, away
 
-LAYOUT_VERSION = 14  # 14: APKs judged again against Lepton's Android 11 (API 30)
+LAYOUT_VERSION = 15  # 15: launch.sh says so when FrameLoad is just updating the game
+# 14: APKs judged again against Lepton's Android 11 (API 30)
 # 11: launch.sh sets the permissions a release's install.txt asks for (container_setup.txt)
 # 10: install.txt data placed in another game of the same version code is moved to its own
 # 9: a left-behind release's install.txt is carried out; 8: its OBB folder is moved in
@@ -83,14 +85,19 @@ def release_belongs_to(release: str, package: str) -> bool:
 
 
 def _releases_of(package: str, version_code: str, data_dir: Optional[str] = None) -> List[str]:
-    """Extracted mirror releases of this game and version that an install left in DATA_DIR."""
+    """Extracted mirror releases of this game and version that an install left in DATA_DIR. Up to v1.6.0 they
+    were unpacked into a folder there named after the release; newer ones are in DATA_DIR/releases."""
     data_dir = data_dir or DATA_DIR
     try:
         names = sorted(n for n in os.listdir(data_dir) if version_code and f" v{version_code}+" in n)
     except OSError:
         return []
-    paths = [os.path.join(data_dir, n) for n in names if os.path.isdir(os.path.join(data_dir, n))]
-    return [p for p in paths if release_belongs_to(p, package)]
+    paths = [os.path.join(data_dir, n) for n in names]
+    # Neither the release itself nor anything in it may be a link: it could lead out of DATA_DIR.
+    found = [p for p in paths if os.path.isdir(p) and not os.path.islink(p) and release_belongs_to(p, package)]
+    for path in found:
+        drop_links(path)
+    return found
 
 
 def move_misplaced_script_data(base: str, package: str, bases: Dict[str, str]) -> List[str]:
@@ -217,14 +224,15 @@ def migrate_game(game: Dict[str, Any], bases: Optional[Dict[str, str]] = None) -
 
     dep = InstalledManager.get_game(package)
     if dep:
+        judged: Dict[str, Any] = {"layout_version": LAYOUT_VERSION}
         # Judge the APK again: newer versions recognise more apps that cannot run.
         try:
             from ..installer.apk_analysis import inspect_apk
             analysis = inspect_apk(os.path.join(base, "lepton-app", "game.apk"))
             if analysis.compat.get("level") != (dep.get("compat") or {}).get("level"):
                 changes.append(f"compatibility is now: {analysis.compat.get('label', '')}")
-            dep.update(compat=analysis.compat, framebridge=analysis.framebridge,
-                       hand_tracking=analysis.hand_tracking, xr_runtime=analysis.xr_runtime)
+            judged.update(compat=analysis.compat, framebridge=analysis.framebridge,
+                          hand_tracking=analysis.hand_tracking, xr_runtime=analysis.xr_runtime)
         except Exception:
             pass
         # The app's own icon, which the dashboard draws Steam artwork from.
@@ -233,9 +241,7 @@ def migrate_game(game: Dict[str, Any], bases: Optional[Dict[str, str]] = None) -
             from ..installer.artwork import extract_apk_icon
             if extract_apk_icon(os.path.join(base, "lepton-app", "game.apk"), art_dir):
                 changes.append("found the app's icon for its Steam artwork")
-        dep["layout_version"] = LAYOUT_VERSION
-        with open(os.path.join(dep["anchor"], "deployment.json"), "w", encoding="utf-8") as f:
-            json.dump({k: v for k, v in dep.items() if k not in ("device_name", "is_external")}, f, indent=2)
+        TuningManager.update_dep(package, lambda now: now.update(judged))  # settings saved meanwhile stay
         if TuningManager.apply_tuning_to_game(package):
             changes.append("rewrote the launcher")
     return changes
@@ -257,7 +263,7 @@ def migrate_installs() -> Dict[str, List[str]]:
             continue
         dep = InstalledManager.get_game(game["package"]) or {}
         # Games installed by FramePort share the folder; their files are FramePort's to manage.
-        if dep.get("installed_by") != "frameload" or dep.get("layout_version", 1) >= LAYOUT_VERSION:
+        if dep.get("installed_by") != "frameload" or dep.get("layout_version", 1) >= LAYOUT_VERSION or away(dep):
             continue
         try:
             report[game["package"]] = migrate_game(game, bases)

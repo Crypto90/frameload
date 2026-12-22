@@ -103,7 +103,7 @@ class ProtocolHandler:
             if not pkg:
                 return {"success": False, "error": "Missing 'package' parameter in frameload://launch"}
             from ..manager.launcher import GameLauncher
-            from ..server import is_valid_package
+            from .fsutil import is_valid_package
             if not is_valid_package(pkg):
                 return {"success": False, "action": "launch", "error": f"Invalid package name: {pkg[:120]}"}
             # Like Play in the dashboard: an app that cannot run is refused, a Quest game is ported first,
@@ -119,6 +119,9 @@ class ProtocolHandler:
 
         if action == "sync":
             from ..catalog.vrp_mirror import VrpMirror
+            from ..config import MIRROR_OFF, mirror_enabled
+            if not mirror_enabled():  # a link never turns it on
+                return {"success": False, "action": "sync", "error": MIRROR_OFF}
             return {"success": VrpMirror().sync_catalog(), "action": "sync"}
 
         return {"success": False, "error": f"Unknown action: {action}"}

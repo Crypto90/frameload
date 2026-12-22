@@ -6,6 +6,7 @@ say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 ok()  { printf '\033[1;32m ✔  %s\033[0m\n' "$*"; }
 err() { printf '\033[1;31m ✖  %s\033[0m\n' "$*" >&2; }
 warn(){ printf '\033[1;33m ℹ  %s\033[0m\n' "$*"; }
+fail() { err "$*"; exit 1; }
 
 # Prevent running as root/sudo directly so paths and Steam ownership match user
 if [[ "$(id -u)" -eq 0 && -n "${SUDO_USER:-}" ]]; then
@@ -26,40 +27,175 @@ if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" && -n "${XDG_RUNTIME_DIR:-}" ]]; then
     fi
 fi
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || echo "$PWD")"
+REPO_URL="https://github.com/Crypto90/frameload"
 
-# 0. Self-bootstrapping: If run via curl pipe or outside repo, download FrameLoad first
-if [[ ! -f "$SCRIPT_DIR/frameload/cli.py" ]]; then
-    APP_TARGET="${FRAMELOAD_INSTALL_DIR:-$HOME/Applications/FrameLoad}"
-    say "Bootstrapping FrameLoad into $APP_TARGET..."
-    mkdir -p "$APP_TARGET"
+# This script's folder. Empty when it comes through a pipe (curl ... | bash): that always installs or updates
+# FrameLoad's own folder, whatever folder the terminal is in.
+SCRIPT_DIR=""
+if [[ -n "${BASH_SOURCE[0]:-}" ]]; then
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
+fi
 
-    if which git >/dev/null 2>&1; then
-        if [[ -d "$APP_TARGET/.git" ]]; then
-            git -C "$APP_TARGET" pull --ff-only 2>/dev/null || true
-        else
-            git clone --depth 1 "https://github.com/Crypto90/frameload.git" "$APP_TARGET" 2>/dev/null || true
+# The version of the FrameLoad in a folder, empty when there is none.
+version_in() {
+    sed -n 's/^__version__ = "\(.*\)"$/\1/p' "$1/frameload/__init__.py" 2>/dev/null || true
+}
+
+# The same for people: a git install also names its commit, because main moves between releases.
+describe() {
+    local version commit=""
+    version="$(version_in "$1")"
+    if [[ -e "$1/.git" ]]; then commit="$(git -C "$1" rev-parse --short HEAD 2>/dev/null || true)"; fi
+    printf '%s' "$version${commit:+ ($commit)}"
+}
+
+# Whether a folder holds a FrameLoad, also a broken one: without its program folder only its scripts are left.
+is_frameload() {
+    [[ -n "$(version_in "$1")" || -f "$1/frameload/cli.py" ]] || \
+        { [[ -f "$1/run.sh" ]] && grep -qsx '# FrameLoad: 1-Click On-Device Installer for Steam Frame' "$1/install.sh"; }
+}
+
+# Puts back into $1 what an update moved out without putting the new one in its place: that may be the only copy left.
+put_back() {
+    local item
+    for item in "$1"/.frameload-update.??????/old/*; do
+        [[ -e "$item" && ! -e "$1/${item##*/}" ]] || continue
+        mv "$item" "$1/" || return 1
+    done
+}
+
+# Downloads the latest release into $WORK/new, checked against the release's SHA256SUMS.
+# $1: "new" for a first install. Only then FrameLoad's main branch will do when no release can be had.
+download_release() {
+    local line name space="free space on the drive, then run this again."
+    line="$(curl -fsSL "$REPO_URL/releases/latest/download/SHA256SUMS" || true)"
+    line="$(grep -m1 -E '^[0-9a-f]{64} [ *]frameload-v[^ /]+-standalone\.tar\.gz$' <<< "$line" || true)"
+    name="${line:66}"
+    if [[ -n "$name" ]] && say "Downloading $name..." && \
+       curl -fsSL -o "$WORK/$name" "$REPO_URL/releases/latest/download/$name"; then
+        (cd "$WORK" && sha256sum -c --status <<< "$line") || \
+            fail "The downloaded release does not match its checksum. Nothing was changed. Run this again later."
+        tar -xzf "$WORK/$name" -C "$WORK/new" || fail "The release could not be unpacked. Nothing was changed. Check the $space"
+    elif [[ "$1" == "new" ]]; then
+        curl -fsSL "$REPO_URL/archive/refs/heads/main.tar.gz" | tar -xzf - --strip-components=1 -C "$WORK/new" || \
+            fail "FrameLoad could not be downloaded from GitHub. Check the network and the $space"
+    else
+        fail "The latest release could not be downloaded from GitHub. Nothing was changed. Check the network and the $space"
+    fi
+}
+
+# Puts FrameLoad into $1: the latest release, or for a first install ($2: "new", else "update") a git checkout when git
+# can make one. It is made ready beside the installed files; only a complete one replaces them, and other files in the
+# folder stay.
+install_files() {
+    local target="$1" name item
+    WORK="$(mktemp -d "$target/.frameload-update.XXXXXX")" && mkdir "$WORK/new" "$WORK/old" || \
+        fail "FrameLoad cannot write to $target. Check the free space on the drive."
+    trap 'rm -rf "$WORK"' EXIT
+
+    if [[ "$2" != "new" ]]; then
+        download_release update
+    elif ! which git >/dev/null 2>&1 || ! git clone --depth 1 "$REPO_URL.git" "$WORK/new" 2>/dev/null; then
+        say "Fetching latest FrameLoad release archive from GitHub..."
+        download_release new
+    fi
+    for item in frameload/__init__.py frameload/cli.py install.sh run.sh; do
+        [[ -s "$WORK/new/$item" ]] || fail "The download is not complete ($item is missing). Nothing was changed."
+    done
+
+    # From here on the battery may run out at any moment, and the next run goes on from there: the new files are on the
+    # drive before an old one goes, an old one stays in $WORK/old until the new one is in place, the program comes first
+    # and git's own folder last.
+    sync -f "$WORK" 2>/dev/null || true
+    trap - EXIT
+    trap '' INT TERM HUP  # no stopping half-way
+    for name in frameload $(ls -A "$WORK/new" | grep -vx '\.git') .git; do
+        [[ -e "$WORK/new/$name" || -L "$WORK/new/$name" ]] || continue  # -L: a link whose target went first
+        if { [[ -e "$target/$name" || -L "$target/$name" ]] && ! mv "$target/$name" "$WORK/old/"; } || ! mv "$WORK/new/$name" "$target/"; then
+            for name in $(ls "$WORK/old"); do
+                [[ ! -e "$target/$name" ]] || mv "$target/$name" "$WORK/new/" || true
+            done
+            put_back "$target" && [[ -z "$(ls "$WORK/old")" ]] || \
+                fail "The new files could not be put into $target. The old ones are in $WORK/old."
+            rm -rf "$WORK"
+            fail "The new files could not be put into $target. The old ones are back in place."
         fi
+    done
+    trap - INT TERM HUP
+    rm -rf "$WORK"
+}
+
+# 0. Self-bootstrapping: from a pipe or outside FrameLoad's folder, install FrameLoad or update it first
+if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/frameload/cli.py" ]]; then
+    APP_TARGET="${FRAMELOAD_INSTALL_DIR:-$HOME/Applications/FrameLoad}"
+    mkdir -p "$APP_TARGET"
+    # An update that was cut off (empty battery, kill)
+    put_back "$APP_TARGET" || fail "The last update was cut off, and its files could not be put back into $APP_TARGET."
+    rm -rf "$APP_TARGET"/.frameload-update.??????
+    BEFORE="$(describe "$APP_TARGET")"
+
+    if [[ -e "$APP_TARGET/.git" ]]; then
+        say "Updating FrameLoad ${BEFORE:+$BEFORE }in $APP_TARGET with git..."
+        # Files changed by hand are never stashed or overwritten: git refuses, and its message says which.
+        if ! OUTPUT="$(git -C "$APP_TARGET" pull --ff-only origin main 2>&1)"; then
+            printf '%s\n' "$OUTPUT" >&2
+            fail "FrameLoad was not updated, see git's message above. Your files in $APP_TARGET are as they were."
+        fi
+        [[ -f "$APP_TARGET/frameload/cli.py" ]] || \
+            fail "Program files are missing in $APP_TARGET. 'git -C \"$APP_TARGET\" status' lists them, 'git -C \"$APP_TARGET\" checkout -- .' brings them back."
+    elif is_frameload "$APP_TARGET"; then
+        say "Updating FrameLoad ${BEFORE:+$BEFORE }in $APP_TARGET to the latest release..."
+        install_files "$APP_TARGET" update
+    elif [[ -n "$(ls -A "$APP_TARGET")" ]]; then
+        fail "$APP_TARGET holds other files, but no FrameLoad. Nothing was changed. Move them away, or give an empty folder with FRAMELOAD_INSTALL_DIR."
+    else
+        say "Bootstrapping FrameLoad into $APP_TARGET..."
+        install_files "$APP_TARGET" new
     fi
 
-    if [[ ! -f "$APP_TARGET/frameload/cli.py" ]]; then
-        say "Fetching latest FrameLoad release archive from GitHub..."
-        LATEST_TAG=$(curl -sSL https://api.github.com/repos/Crypto90/frameload/releases/latest 2>/dev/null | grep '"tag_name":' | head -n1 | cut -d'"' -f4 || echo "")
-        if [[ -z "$LATEST_TAG" ]]; then
-            LATEST_TAG=$(curl -sIL -o /dev/null -w '%{url_effective}' https://github.com/Crypto90/frameload/releases/latest 2>/dev/null | awk -F'/' '{print $NF}')
-        fi
-        if [[ -n "$LATEST_TAG" && "$LATEST_TAG" != "latest" ]] && say "Downloading release $LATEST_TAG..." && \
-           curl -fsSL "https://github.com/Crypto90/frameload/releases/download/${LATEST_TAG}/frameload-${LATEST_TAG}-standalone.tar.gz" | tar -xzf - -C "$APP_TARGET"; then
-            :
-        else
-            curl -fsSL "https://github.com/Crypto90/frameload/archive/refs/heads/main.tar.gz" | tar -xzf - --strip-components=1 -C "$APP_TARGET"
-        fi
+    AFTER="$(describe "$APP_TARGET")"
+    if [[ -z "$BEFORE" ]]; then
+        ok "Downloaded FrameLoad $AFTER"
+    elif [[ "$BEFORE" == "$AFTER" ]]; then
+        ok "FrameLoad $AFTER is the newest version"
+    else
+        ok "Updated the files from FrameLoad $BEFORE to $AFTER"
     fi
 
     chmod +x "$APP_TARGET/install.sh" "$APP_TARGET/run.sh"
     cd "$APP_TARGET"
-    exec bash "$APP_TARGET/install.sh" "$@"
+    export FRAMELOAD_PREVIOUS_VERSION="$BEFORE"
+    exec bash "$APP_TARGET/install.sh" "$@" < /dev/null  # the rest of a piped script is not its input
 fi
+
+# The installed server is always on this port; run.sh is told so in case the terminal has another one set.
+export FRAMELOAD_PORT=5050
+VERSION="$(version_in "$SCRIPT_DIR")"
+
+# The version of the FrameLoad server that runs right now ("unknown": up to v1.6.0 it did not say). Fails without one.
+running_version() {
+    python3 -c "
+import json, urllib.request
+with urllib.request.urlopen('http://127.0.0.1:$FRAMELOAD_PORT/api/config', timeout=2) as resp:
+    print(json.load(resp).get('version') or 'unknown')
+" 2>/dev/null
+}
+
+wait_for_server() {  # the same, once a server answers (10 seconds at most)
+    for _ in {1..20}; do
+        if running_version; then return 0; fi
+        sleep 0.5
+    done
+    return 1
+}
+
+# The titles of the games being played. Fails when that cannot be told.
+games_being_played() {
+    PYTHONPATH="$SCRIPT_DIR" python3 -c '
+from frameload.manager.guard import installed_games, running_games
+print(", ".join(g["title"] or g["package"] for g in running_games(installed_games())))
+' 2>/dev/null | tail -n1
+}
 
 FRAMELOAD_DIR="$HOME/.local/share/frameload"
 APPLICATIONS_DIR="$HOME/.local/share/applications"
@@ -171,13 +307,8 @@ if systemctl --user daemon-reload >/dev/null 2>&1; then
 fi
 
 if [[ "$SYSTEMD_OK" == "true" ]]; then
-    if [[ "${1:-}" != "--no-restart" && "${1:-}" != "--update" ]]; then
-        systemctl --user enable --now frameload.service 2>/dev/null || true
-        ok "FrameLoad service enabled via systemd user manager"
-    else
-        systemctl --user enable frameload.service 2>/dev/null || true
-        ok "FrameLoad service updated (restart deferred)"
-    fi
+    systemctl --user enable frameload.service 2>/dev/null || true
+    ok "FrameLoad service enabled via systemd user manager"
 else
     say "Note: systemd user session bus not directly accessible in this terminal."
     say "Configuring XDG user autostart and background daemon fallback..."
@@ -194,8 +325,28 @@ EOF
     ok "Configured user autostart in ~/.config/autostart/frameload.desktop"
 fi
 
-# Ensure FrameLoad daemon is active right now
+# A server that is running keeps the old program in memory, so it is restarted, unless that has to wait.
+RUNNING="$(running_version || true)"
+WAIT_REASON=""
+if [[ "${1:-}" == "--no-restart" || "${1:-}" == "--update" ]]; then
+    WAIT_REASON="It was not restarted because of $1."
+elif ! PLAYING="$(games_being_played)"; then
+    WAIT_REASON="It was not restarted because FrameLoad could not check whether a game is running."
+elif [[ -n "$PLAYING" ]]; then
+    WAIT_REASON="$PLAYING is running, and restarting FrameLoad can end a game it started. Close the game first."
+fi
+
 say "Starting FrameLoad daemon..."
+NOT_STOPPED=false
+if [[ -z "$WAIT_REASON" ]]; then
+    # Also ends a server that was started without systemd: it would keep the service off the port.
+    bash "$SCRIPT_DIR/run.sh" --kill >/dev/null 2>&1 || NOT_STOPPED=true
+    if [[ "$SYSTEMD_OK" == "true" ]]; then
+        systemctl --user restart frameload.service 2>/dev/null || true
+        wait_for_server >/dev/null || true
+    fi
+fi
+# Does nothing while a server runs
 bash "$SCRIPT_DIR/run.sh" --daemon || true
 
 # 5. Add FrameLoad to Steam as a Non-Steam Game shortcut with full Steam Grid artwork
@@ -218,39 +369,38 @@ if pgrep -x steam >/dev/null 2>&1; then
     printf '\n\033[1;33mℹ Steam is currently running. Please restart Steam (or switch to Gaming Mode) to see FrameLoad in your library.\033[0m\n'
 fi
 
-# 6. Verify server connectivity
+# 6. Verify that the server runs, and which version of it
 say "Verifying FrameLoad web server..."
-SERVER_OK=false
-for _ in {1..10}; do
-    if curl -s --connect-timeout 1 http://127.0.0.1:5050/api/config >/dev/null 2>&1; then
-        SERVER_OK=true
-        break
+NOW="$(wait_for_server || true)"
+if [[ -z "$NOW" ]]; then
+    err "FrameLoad $VERSION is installed, but its server did not start. Recent logs (more: journalctl --user -u frameload):"
+    if [[ -f "$FRAMELOAD_DIR/server.log" ]]; then
+        tail -n 15 "$FRAMELOAD_DIR/server.log" | while IFS= read -r line; do
+            printf '\033[0;31m  %s\033[0m\n' "$line" >&2
+        done
     fi
-    sleep 0.5
-done
-
-if [[ "$SERVER_OK" == "true" ]]; then
-    ok "FrameLoad server is verified RUNNING and accessible!"
+    exit 1
+elif [[ -n "$WAIT_REASON" && -n "$RUNNING" ]]; then
+    ok "FrameLoad server is running (the one from before)"
+elif [[ "$NOW" != "$VERSION" || "$NOT_STOPPED" == "true" ]]; then
+    err "FrameLoad $VERSION is installed, but another FrameLoad server (version: $NOW) could not be stopped and still runs."
+    fail "Restart the headset: then FrameLoad $VERSION runs."
 else
-    say "Starting server fallback process directly..."
-    export PYTHONPATH="$SCRIPT_DIR:${PYTHONPATH:-}"
-    nohup /usr/bin/python3 -m frameload.cli serve --host 0.0.0.0 --port 5050 > "$HOME/.local/share/frameload/server.log" 2>&1 &
-    sleep 1.5
-    if curl -s --connect-timeout 1 http://127.0.0.1:5050/api/config >/dev/null 2>&1; then
-        ok "FrameLoad server is verified RUNNING!"
-    else
-        err "FrameLoad server failed to start! Recent logs:"
-        if [[ -f "$HOME/.local/share/frameload/server.log" ]]; then
-            tail -n 15 "$HOME/.local/share/frameload/server.log" | while IFS= read -r line; do
-                printf '\033[0;31m  %s\033[0m\n' "$line" >&2
-            done
-        fi
-    fi
+    ok "FrameLoad $VERSION is verified RUNNING and accessible!"
 fi
 
+PREVIOUS="${FRAMELOAD_PREVIOUS_VERSION:-}"
+if [[ -z "$PREVIOUS" && "$RUNNING" != "unknown" ]]; then PREVIOUS="$RUNNING"; fi
+
 say "================================================================="
-ok "FrameLoad successfully installed!"
+ok "FrameLoad $VERSION successfully installed!${PREVIOUS:+ (before: $PREVIOUS)}"
 printf "  🌐 Dashboard URL:    \033[1;33mhttp://localhost:5050\033[0m\n"
 printf "  📱 Over Local Wi-Fi: \033[1;33mhttp://$(hostname -I 2>/dev/null | awk '{print $1}' || echo '<frame-ip>'):5050\033[0m\n"
 printf "  🎮 In Headset:       Launch 'FrameLoad' directly from your Steam library!\n"
+if [[ -n "$WAIT_REASON" && -n "$RUNNING" ]]; then
+    printf '\n'
+    if [[ "$RUNNING" == "unknown" ]]; then RUNNING="$PREVIOUS"; fi
+    warn "The old FrameLoad${RUNNING:+ ($RUNNING)} keeps running until FrameLoad is restarted. $WAIT_REASON"
+    warn "To restart it: bash \"$SCRIPT_DIR/install.sh\" (or restart the headset)"
+fi
 say "================================================================="

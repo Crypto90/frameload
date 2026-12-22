@@ -6,13 +6,117 @@ The owner of the home folder cannot always read, copy or delete them directly; i
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
+import filecmp
+import json
 import os
+import re
 import shutil
 import subprocess
-from typing import Dict, List, Optional, Tuple
+import threading
+import time
+import uuid
+from typing import Any, Dict, Iterator, List, Optional, Tuple
+
+PACKAGE_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]{0,254}")
 
 # Filesystems that cannot hold Lepton data or Wine prefixes: no Unix owners, permissions or symlinks.
 UNSUPPORTED_FILESYSTEMS = ("vfat", "exfat", "ntfs", "ntfs3", "fuseblk", "msdos")
+
+
+def is_valid_package(value: Any) -> bool:
+    """Package ids become folder names, so they must not be able to leave the library folder."""
+    return isinstance(value, str) and bool(PACKAGE_RE.fullmatch(value)) and ".." not in value
+
+
+def write_json(path: str, data: Any, indent: Optional[int] = 2) -> None:
+    """Replaces a JSON file in one step: a full drive or a power cut leaves the old file as it was.
+    Raises OSError when it could not be written."""
+    path = os.path.realpath(path)
+    text = json.dumps(data, indent=indent)
+    tmp = f"{path}.{os.getpid()}-{threading.get_ident()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        with contextlib.suppress(OSError):
+            shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
+
+
+class GameBusy(RuntimeError):
+    """Another change to the same game is still running. The message is written for the player."""
+
+
+_changes: Dict[str, List[Any]] = {}  # package -> [thread, depth, lock file, what is being done]
+_changes_lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def game_change(package: str, action: str, wait: float = 0.0) -> Iterator[None]:
+    """Lets one change at a time work on a game's files, `frameload` commands in a terminal included.
+
+    action completes "This game is being ...": moved, uninstalled, updated, backed up. The same thread may
+    nest it (a move that backs up first). Anyone else waits up to `wait` seconds, then gets GameBusy."""
+    if not is_valid_package(package):
+        raise ValueError(f"Not a package name: {package!r}")
+    me, deadline = threading.get_ident(), time.monotonic() + wait
+    while True:
+        busy = _start_change(package, action, me)
+        if busy is None:
+            break
+        if time.monotonic() >= deadline:
+            raise GameBusy(f"This game is being {busy} right now. Try again when that is done.")
+        time.sleep(0.2)
+    try:
+        yield
+    finally:
+        with _changes_lock:
+            entry = _changes[package]
+            entry[1] -= 1
+            if not entry[1]:
+                del _changes[package]
+                if entry[2]:
+                    with contextlib.suppress(OSError):  # never in place of what the change itself had to say
+                        entry[2].close()  # also releases the lock
+
+
+def _start_change(package: str, action: str, me: int) -> Optional[str]:
+    """Takes the game's lock. Returns None, or what its holder is doing."""
+    from .. import config
+    with _changes_lock:
+        entry = _changes.get(package)
+        if entry:
+            if entry[0] != me:
+                return entry[3]
+            entry[1] += 1
+            return None
+        lock = None
+        try:
+            folder = os.path.join(config.DATA_DIR, "locks")
+            os.makedirs(folder, exist_ok=True)
+            # Unbuffered: close() would write text again that found no room on a full drive, and fail.
+            lock = open(os.path.join(folder, package), "ab+", buffering=0)
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock.truncate(0)
+            lock.write(action.encode())
+        except BlockingIOError:
+            other = b""
+            with contextlib.suppress(OSError):
+                lock.seek(0)
+                other = lock.read(40)
+            lock.close()
+            return other.decode("utf-8", "replace").strip() or "changed"
+        except OSError:
+            pass  # e.g. a full drive, where uninstalling has to work: this process alone is guarded then
+        _changes[package] = [me, 1, lock, action]
+        return None
 
 
 def podman() -> Optional[str]:
@@ -54,29 +158,107 @@ def tree_stats(path: str) -> Tuple[int, int]:
     return count, total
 
 
-def move_tree(src: str, dst: str) -> None:
-    """Moves a folder, across drives if needed. The source is deleted only after the copy checked out."""
+def _aside(path: str, mark: str) -> str:
+    """A new name beside path. The dot hides it from the library, which lists quest-frame/*/deployment.json;
+    no package name holds a "~", so remove_left_copies() never takes one game's copy for another's."""
+    folder, name = os.path.split(path)
+    return os.path.join(folder, f".{mark}-{name}~{uuid.uuid4().hex[:8]}")
+
+
+def remove_left_copies(folder: str, package: str) -> None:
+    """Deletes what a move of this game that was cut off (a crash, an empty battery) left in a library folder:
+    a copy that never became the game, or the rest of the old folder after the copy had. move_tree() makes
+    neither while the other place is incomplete. Call it inside the game's game_change() only."""
+    ours = re.compile(r"\.(moving|moved)-" + re.escape(package) + r"~[0-9a-f]{8}")
+    try:
+        names = [n for n in os.listdir(folder) if ours.fullmatch(n)]
+    except OSError:
+        return
+    for name in names:
+        remove_tree(os.path.join(folder, name))
+
+
+def kept_folders(library: str, package: str = "") -> List[str]:
+    """What set_aside(..., "kept") left in a library folder, of one game or of all."""
+    ours = re.compile(r"\.kept-" + (re.escape(package) if package else r"[^~]+") + r"~[0-9a-f]{8}")
+    try:
+        return sorted(os.path.join(library, n) for n in os.listdir(library) if ours.fullmatch(n))
+    except OSError:
+        return []
+
+
+def _copy_changed(src: str, copy: str, folders: Tuple[str, ...]) -> None:
+    """Brings the files directly in these folders of a copy up to date: src was written to while it was copied."""
+    for folder in folders:
+        here, there = os.path.join(src, folder), os.path.join(copy, folder)
+        names = set()
+        for path in (here, there):
+            with contextlib.suppress(OSError), os.scandir(path) as entries:
+                names |= {e.name for e in entries if e.is_file(follow_symlinks=False)}
+        for name in names:
+            old, new = os.path.join(here, name), os.path.join(there, name)
+            with contextlib.suppress(OSError):  # not ours to write: the comparison afterwards tells
+                if not os.path.lexists(old):
+                    os.remove(new)
+                elif not os.path.lexists(new) or not _same_file(old, new):
+                    shutil.copy2(old, new)
+
+
+def _same_file(one: str, two: str) -> bool:
+    a, b = os.stat(one), os.stat(two)
+    if a.st_size != b.st_size or int(a.st_mtime) != int(b.st_mtime):
+        return False
+    return a.st_size > 1 << 16 or filecmp.cmp(one, two, shallow=False)  # saved twice within a second
+
+
+def move_tree(src: str, dst: str, live: Tuple[str, ...] = (), hold: Any = contextlib.nullcontext()) -> str:
+    """Moves a folder, across drives if needed. A copy gets the name dst only after it checked out, and only
+    then is the source deleted; when anything fails before that, just this call's own copy goes.
+    Returns the path of what is left of the source ("" when all of it is gone).
+
+    live: the folders in src (relative; "" is src) whose files may be written while the rest is copied, a setting
+    that is saved for one. Those files are compared once more before dst takes over; hold is a lock their writers
+    use, taken for that moment."""
     if os.path.lexists(dst):
         raise FileExistsError(f"{dst} already exists")
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     try:
-        os.rename(src, dst)  # same drive: instant, ownership untouched
-        return
+        with hold:
+            os.rename(src, dst)  # same drive: instant, ownership untouched
+        return ""
     except OSError:
         pass
 
-    if podman():
-        code, out = unshare(["cp", "-a", "--", src, dst])
-        if code:
-            remove_tree(dst)
-            raise OSError(f"Copy failed: {out[-300:]}")
-    else:
-        shutil.copytree(src, dst, symlinks=True)
-    if tree_stats(src) != tree_stats(dst):
-        remove_tree(dst)
-        raise OSError("The copy does not match the original; nothing was moved.")
-    if not remove_tree(src):
-        raise OSError(f"Copied to {dst}, but the original at {src} could not be removed.")
+    copy = _aside(dst, "moving")
+    try:
+        if podman():
+            code, out = unshare(["cp", "-a", "--", src, copy])
+            if code:
+                raise OSError(f"Copy failed: {out[-300:]}")
+        else:
+            shutil.copytree(src, copy, symlinks=True)
+        with hold:
+            _copy_changed(src, copy, live)
+            if tree_stats(src) != tree_stats(copy):
+                raise OSError("The copy does not match the original; nothing was moved.")
+            os.replace(copy, dst)  # fails when another folder with files took the name meanwhile
+            left = set_aside(src)
+    except BaseException:
+        remove_tree(copy)
+        raise
+    return "" if remove_tree(left) else left
+
+
+def set_aside(folder: str, mark: str = "moved") -> str:
+    """Takes the rest of a moved game out of the library, where a half-deleted one must not be found as the game.
+    Returns where it is now. remove_left_copies() deletes a "moved" one with the game's next move: only for a folder
+    whose copy move_tree() has just checked. What merely looks like a rest is "kept", and nothing deletes it."""
+    aside = _aside(folder, mark)
+    try:
+        os.replace(folder, aside)
+    except OSError:
+        return folder
+    return aside
 
 
 def mount_filesystems() -> Dict[str, str]:

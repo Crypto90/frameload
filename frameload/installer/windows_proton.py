@@ -1,16 +1,15 @@
 """Windows executable (PCVR & Flat) and Proton compatibility runner installer for Steam Frame."""
 from __future__ import annotations
 
-import json
 import os
 import re
 import shlex
-import shutil
 import time
 from typing import Any, Dict, List, Optional
 
-from ..config import ANCHOR_DIR, HOME
+from ..system.fsutil import write_json
 from ..system.shortcuts import register_game_in_steam, shortcut_appid
+from . import placing
 from .artwork import ArtworkManager, steam_icon
 
 WINDOWS_LAUNCH_TEMPLATE = r"""#!/usr/bin/env bash
@@ -156,47 +155,29 @@ class WindowsProtonInstaller:
         final_title = title or info["title"]
         is_vr = force_vr if force_vr is not None else info["is_vr"]
 
-        if target_anchor:
-            anchor = os.path.join(target_anchor, pkg)
-        elif device_id and device_id != "internal":
-            from ..manager.storage import StorageManager
-            target_base = StorageManager.resolve_anchor(device_id)
-            anchor = os.path.join(target_base, pkg)
-        else:
-            from ..config import Config
-            cfg = Config.get()
-            default_dev = cfg.get("storage", {}).get("default_device_id", "internal")
-            if default_dev and default_dev != "internal":
-                from ..manager.storage import StorageManager
-                target_base = StorageManager.resolve_anchor(default_dev)
-                anchor = os.path.join(target_base, pkg)
-                device_id = default_dev
-            else:
-                anchor = os.path.join(ANCHOR_DIR, pkg)
-                device_id = "internal"
+        with placing.target(pkg, final_title, target_anchor, device_id) as place:
+            return WindowsProtonInstaller._install_into(place, pkg, final_title, source_path, info, is_vr)
 
+    @staticmethod
+    def _install_into(place: placing.Target, pkg: str, final_title: str, source_path: str, info: Dict[str, Any],
+                      is_vr: bool) -> Dict[str, Any]:
+        anchor = place.anchor
         app_dir = os.path.join(anchor, "app")
         pfx_dir = os.path.join(anchor, "pfx")
         art_dir = os.path.join(anchor, "artwork")
-        os.makedirs(app_dir, exist_ok=True)
-        os.makedirs(pfx_dir, exist_ok=True)
-        os.makedirs(art_dir, exist_ok=True)
 
-        # Copy or extract files into <anchor>/app
+        # The program's files go into <anchor>/app
         primary_exe = info["primary_exe"]
         if os.path.isdir(source_path):
             rel_exe = os.path.relpath(primary_exe, source_path)
-            # Copy contents of directory
-            for item in os.listdir(source_path):
-                s = os.path.join(source_path, item)
-                d = os.path.join(app_dir, item)
-                if os.path.isdir(s):
-                    shutil.copytree(s, d, dirs_exist_ok=True)
-                else:
-                    shutil.copy2(s, d)
+            files = placing.below(source_path, app_dir)
         else:
             rel_exe = os.path.basename(primary_exe)
-            shutil.copy2(primary_exe, os.path.join(app_dir, rel_exe))
+            files = [(primary_exe, os.path.join(app_dir, rel_exe))]
+        place.check_room(files)
+        for d in (app_dir, pfx_dir, art_dir):
+            os.makedirs(d, exist_ok=True)
+        place.put(files)
 
         # Setup Artwork
         ArtworkManager.ensure_artwork(pkg, final_title, art_dir)
@@ -229,11 +210,10 @@ class WindowsProtonInstaller:
             "kind": "pcvr" if is_vr else "windows_flat",
             "anchor": anchor,
             "appid": appid,
-            "device_id": device_id or "internal",
+            "device_id": place.device_id,
             "primary_exe": rel_exe
         }
-        with open(os.path.join(anchor, "deployment.json"), "w", encoding="utf-8") as f:
-            json.dump(meta, f, indent=2)
+        write_json(os.path.join(anchor, "deployment.json"), meta)
 
         # Register in Steam library
         icon_path = steam_icon(art_dir)
@@ -254,6 +234,7 @@ class WindowsProtonInstaller:
             "runtime": "proton",
             "is_vr": is_vr,
             "anchor": anchor,
+            "device_id": place.device_id,
             "appid": appid,
             "steam": steam_res
         }

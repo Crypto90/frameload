@@ -81,9 +81,9 @@
            aria-label="${title}" onclick="openGameModal(${pkg}, 'installed')"
            onkeydown="if (event.target === this && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); this.click(); }">
         <img class="sp-card-art" src="${ctx.esc(ctx.art(game, "hero"))}" alt="" draggable="false" decoding="async"
-             onerror="this.onerror=null; this.src='${banner}';">
+             data-fallback="${banner}">
         <span class="sp-card-icon"><img src="${ctx.esc(ctx.art(game, "icon"))}" alt="" draggable="false" decoding="async"
-             onerror="this.onerror=null; this.src='${ctx.esc(ctx.art(game, "apk_icon"))}';"></span>
+             data-fallback="${ctx.esc(ctx.art(game, "apk_icon"))}"></span>
         <div class="sp-card-info"><b>${title}</b><small>${status}</small></div>
         ${roundButton(ctx, game)}
       </div>`;
@@ -103,7 +103,7 @@
               onclick="openGameModal(${pkg}, 'installed')">
         <span class="sp-icon">
           <img src="${ctx.esc(ctx.art(game, "icon"))}" alt="" draggable="false" decoding="async" loading="lazy"
-               onerror="if (this.dataset.tried) { this.onerror = null; this.src = '/static/assets/fallback_cover.svg'; } else { this.dataset.tried = '1'; this.src = '${apk}'; }">
+               data-fallback="${apk}">
           ${p ? `<i class="sp-pip ${p.cls}">${p.text}</i>` : ""}
           ${c ? `<b class="sp-compat ${ctx.esc(c.status)}" aria-hidden="true"></b>` : ""}
         </span>

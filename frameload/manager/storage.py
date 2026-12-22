@@ -7,13 +7,15 @@ from __future__ import annotations
 import glob
 import json
 import os
+import shlex
 import shutil
 import time
 from typing import Any, Dict, List, Optional
 
 from ..config import ANCHOR_DIR, CACHE_DIR, HOME
-from ..manager.installed import InstalledManager
+from ..manager.installed import InstalledManager, away, former_places, is_a_rest, read_record, require_drive
 from ..manager.uninstaller import Uninstaller
+from ..system import fsutil
 
 # Room a drive must have beyond a game's own size before the game is moved onto it.
 MOVE_HEADROOM = 100 * 1024 * 1024
@@ -188,7 +190,6 @@ class StorageManager:
         except Exception:
             pass
 
-        from ..system import fsutil
         mounts = fsutil.mount_filesystems()
 
         # Deduplicate candidate mounts
@@ -290,6 +291,14 @@ class StorageManager:
         raise FileNotFoundError(f"Storage drive '{device_id}' is not connected.")
 
     @staticmethod
+    def library_of(device_id: str) -> str:
+        """Where the games on a connected drive are, on one that nothing can be installed on as well (resolve_anchor)."""
+        dev = next((d for d in StorageManager.get_devices() if d["id"] == device_id), None)
+        if not dev:
+            raise FileNotFoundError(f"Storage drive '{device_id}' is not connected.")
+        return os.path.join(dev["path"], "quest-frame") if dev.get("is_external") else ANCHOR_DIR
+
+    @staticmethod
     def get_storage_overview(device_id: Optional[str] = None) -> Dict[str, Any]:
         """Calculates segmented storage telemetry matching Steam's storage manager."""
         devices = StorageManager.get_devices()
@@ -319,15 +328,19 @@ class StorageManager:
                 target_anchor = ""
 
         if target_anchor and os.path.isdir(target_anchor):
-            pattern = os.path.join(target_anchor, "*/deployment.json")
+            place = {"device_id": active_dev["id"] if active_dev else "internal",
+                     "device_name": active_dev["name"] if active_dev else "Internal Storage",
+                     "is_external": bool(active_dev and active_dev.get("is_external"))}
+            libraries = InstalledManager.get_all_anchor_dirs()
+            pattern = os.path.join(glob.escape(target_anchor), "*/deployment.json")
             for dep_path in sorted(glob.glob(pattern)):
-                try:
-                    with open(dep_path, "r", encoding="utf-8") as f:
-                        dep = json.load(f)
-                except (OSError, ValueError):
+                dep = read_record(dep_path, place)
+                if not dep:
                     continue
+                if away(dep) or InstalledManager.is_copy(dep, libraries):
+                    dep["title"] = f"{dep.get('title', dep['package'])} (copy)"
 
-                pkg = dep.get("package", os.path.basename(os.path.dirname(dep_path)))
+                pkg = dep["package"]
                 anchor = os.path.dirname(dep_path)
                 appid = dep.get("appid", 0)
 
@@ -388,7 +401,9 @@ class StorageManager:
         games_data.sort(key=lambda g: g["total_bytes"], reverse=True)
 
         # Cache calculation
-        cache_bytes = get_dir_size(CACHE_DIR) if (active_dev and not active_dev.get("is_external")) else 0
+        cache_bytes = 0
+        if active_dev and not active_dev.get("is_external"):
+            cache_bytes = sum(get_dir_size(folder) for folder in StorageManager._download_folders())
         cache_file_count = 0
         if os.path.isdir(CACHE_DIR):
             try:
@@ -443,18 +458,22 @@ class StorageManager:
         }
 
     @staticmethod
-    def batch_uninstall(packages: List[str], keep_saves: bool = False) -> Dict[str, Any]:
-        """Uninstalls multiple games sequentially and tracks total reclaimed storage."""
+    def batch_uninstall(packages: List[str], keep_saves: bool = False, device_id: str = "") -> Dict[str, Any]:
+        """Uninstalls multiple games sequentially and tracks total reclaimed storage. device_id: the drive whose
+        games these are; a copy on it does not cost the game on another drive."""
         reclaimed_total = 0
         results = []
+        libraries = {p["device_id"]: p["path"] for p in InstalledManager.get_all_anchor_dirs()} if device_id else {}
 
         for pkg in packages:
             # Measure folder size before deletion, on whichever drive the game is
             game = InstalledManager.get_game(pkg) or {}
-            pkg_size = get_dir_size(game.get("anchor") or os.path.join(ANCHOR_DIR, pkg))
+            if game and device_id in libraries:
+                game["anchor"] = os.path.join(libraries[device_id], pkg)
+            pkg_size = get_dir_size(game["anchor"]) if game else 0
 
             try:
-                res = Uninstaller.uninstall(pkg, keep_saves=keep_saves)
+                res = Uninstaller.uninstall(pkg, keep_saves=keep_saves, device_id=device_id)
             except Exception as e:
                 res = {"success": False, "error": str(e)}
             # A game whose save backup failed is still installed: it reclaimed nothing.
@@ -467,6 +486,7 @@ class StorageManager:
                 "success": ok,
                 "error": "" if ok else res.get("error") or "Not uninstalled",
                 "backup_failed": bool(res.get("backup_failed")),
+                "warning": res.get("warning", ""),
                 "reclaimed_bytes": pkg_size if ok else 0,
                 "reclaimed_formatted": format_size(pkg_size if ok else 0),
             })
@@ -481,6 +501,12 @@ class StorageManager:
         }
 
     @staticmethod
+    def _download_folders() -> List[str]:
+        """Where downloads and unpacked releases are kept until they are installed."""
+        from ..catalog import downloader
+        return [CACHE_DIR, os.path.join(downloader.DATA_DIR, downloader.RELEASES_DIR)]
+
+    @staticmethod
     def clean_cache(clear_downloads: bool = True, clear_shaders: bool = False) -> Dict[str, Any]:
         """Clears temporary downloaded archives and optionally resets shader caches."""
         reclaimed_bytes = 0
@@ -489,40 +515,41 @@ class StorageManager:
         # 1. Clean downloads / cache directory, except what a running download or port is using
         busy = set()
         try:
-            from ..catalog.downloader import Downloader
-            busy = {t["id"] for t in Downloader.get().get_all_tasks()
-                    if t["status"] in ("queued", "downloading", "decompressing", "installing", "paused")}
+            from ..catalog.downloader import ACTIVE_STATES, Downloader, folder_name
+            busy = {folder_name(t.folder) for t in list(Downloader.get().tasks.values()) if t.status in ACTIVE_STATES}
             from ..installer import porting
             if porting.PortingJobs.active():
                 busy |= {"port-source", "ported"}
         except Exception:
             pass
-        if clear_downloads and os.path.isdir(CACHE_DIR):
+        for folder in StorageManager._download_folders() if clear_downloads else ():
             try:
-                for entry in os.scandir(CACHE_DIR):
-                    if entry.name in busy:
-                        continue
-                    try:
-                        if entry.is_file(follow_symlinks=False):
-                            sz = entry.stat().st_size
-                            os.remove(entry.path)
-                            reclaimed_bytes += sz
-                            cleaned_files += 1
-                        elif entry.is_dir(follow_symlinks=False):
-                            sz = get_dir_size(entry.path)
-                            shutil.rmtree(entry.path, ignore_errors=True)
-                            reclaimed_bytes += sz
-                            cleaned_files += 1
-                    except OSError:
-                        continue
+                entries = list(os.scandir(folder))
             except OSError:
-                pass
+                continue
+            for entry in entries:
+                if entry.name in busy:
+                    continue
+                try:
+                    if entry.is_file(follow_symlinks=False):
+                        sz = entry.stat().st_size
+                        os.remove(entry.path)
+                    elif entry.is_dir(follow_symlinks=False):
+                        sz = get_dir_size(entry.path)
+                        shutil.rmtree(entry.path, ignore_errors=True)
+                    else:
+                        continue
+                    reclaimed_bytes += sz
+                    cleaned_files += 1
+                except OSError:
+                    continue
 
         # 2. Clean the shader caches of installed games, on every drive (Lepton's containers own the files)
         if clear_shaders:
-            from ..system import fsutil
             seen = set()
             for game in InstalledManager.list_installed():
+                if os.path.basename(os.path.normpath(game["base"])) != game["package"]:
+                    continue  # every install keeps its files in a folder of its own name
                 shader_dir = os.path.join(game["base"], "lepton-shaders")
                 real = os.path.realpath(shader_dir)
                 if real in seen or not os.path.isdir(shader_dir):
@@ -554,11 +581,14 @@ class StorageManager:
             raise FileNotFoundError(f"Game '{package_name}' is not installed.")
         current = dep.get("device_id", "internal")
         size = get_dir_size(dep.get("anchor") or "")
+        elsewhere = StorageManager._files_elsewhere(dep)
         targets = []
         for dev in StorageManager.get_devices():
             if dev["id"] == current:
                 continue
-            if not dev.get("supports_lepton", True):
+            if elsewhere:
+                reason = "Only FramePort can move this game"
+            elif not dev.get("supports_lepton", True):
                 reason = f"Cannot hold games ({dev.get('filesystem') or 'unsupported format'})"
             elif dev.get("free_bytes", 0) < size + MOVE_HEADROOM:
                 reason = "Not enough free space"
@@ -575,30 +605,52 @@ class StorageManager:
         }
 
     @staticmethod
+    def _files_elsewhere(dep: Dict[str, Any]) -> bool:
+        """Whether a game's files are in another folder than its record and launcher: FramePort does that for
+        games it puts on a card. Moving only the record's folder would lose the way to them."""
+        base = dep.get("base") or dep.get("anchor") or ""
+        return os.path.realpath(base) != os.path.realpath(dep.get("anchor") or base)
+
+    @staticmethod
     def move_game(package_name: str, target_device_id: str) -> Dict[str, Any]:
-        """Moves an installed game between internal storage and MicroSD/external storage."""
-        from .installed import InstalledManager
-        from ..system.shortcuts import register_game_in_steam
-        import shlex
+        """Moves an installed game between internal storage and MicroSD/external storage. One change to a game
+        at a time: a second request gets fsutil.GameBusy."""
+        with fsutil.game_change(package_name, "moved"):
+            return StorageManager._move_game(package_name, target_device_id)
+
+    @staticmethod
+    def _move_game(package_name: str, target_device_id: str) -> Dict[str, Any]:
         import subprocess
 
         dep = InstalledManager.get_game(package_name)
         if not dep:
             raise FileNotFoundError(f"Game '{package_name}' is not installed.")
+        title = dep.get("title", package_name)
 
         current_anchor = dep.get("anchor")
         if not current_anchor or not os.path.isdir(current_anchor):
             raise FileNotFoundError(f"Game directory not found at {current_anchor}")
 
         current_device_id = dep.get("device_id", "internal")
+        if away(dep) and current_device_id == target_device_id:
+            StorageManager._repair(dep)  # the player's word that the other drive is gone (require_drive)
+            return {"success": True, "message": f"{title} is in {current_anchor} from now on", "moved": False}
+        require_drive(dep)
         if current_device_id == target_device_id:
             return {"success": True, "message": "Game is already on target device", "moved": False}
+        if StorageManager._files_elsewhere(dep):
+            raise RuntimeError(f"The files of {title} are in {dep['base']}, where FrameLoad did not put them, so it "
+                               "cannot move them. Move the game with FramePort.")
 
         target_base = StorageManager.resolve_anchor(target_device_id)
         new_anchor = os.path.join(target_base, package_name)
 
         if os.path.abspath(current_anchor) == os.path.abspath(new_anchor):
             return {"success": True, "message": "Source and destination paths are identical", "moved": False}
+
+        # What an earlier move that was cut off left behind
+        for folder in {target_base, *(place["path"] for place in InstalledManager.get_all_anchor_dirs())}:
+            fsutil.remove_left_copies(folder, package_name)
 
         # Check free disk space on target device
         game_size = get_dir_size(current_anchor)
@@ -628,62 +680,21 @@ class StorageManager:
                 pass
 
         # 2. Move files to new anchor (never over something that is already there)
-        from ..system import fsutil
         if os.path.exists(new_anchor):
             if os.listdir(new_anchor):
-                raise FileExistsError(f"{new_anchor} already holds files. Remove or rename that folder first.")
+                raise FileExistsError(f"{new_anchor} already holds files, which can be a copy of this game with newer "
+                                      "saves. Rename that folder, then move the game again.")
             os.rmdir(new_anchor)
-        fsutil.move_tree(current_anchor, new_anchor)
+        from .tuning import record_lock
+        live = ("", "artwork", "lepton-app", f"lepton-data/external/Android/data/{package_name}/files")
+        left = fsutil.move_tree(current_anchor, new_anchor, live, record_lock(package_name))
 
-        # 3. Update deployment.json
-        dep_path = os.path.join(new_anchor, "deployment.json")
-        dep["anchor"] = new_anchor
-        dep["base"] = new_anchor
-        dep["device_id"] = target_device_id
-        with open(dep_path, "w", encoding="utf-8") as f:
-            json.dump(dep, f, indent=2)
-
-        # 4. Point the launcher at the new folder
-        title = dep.get("title", package_name)
-        launch_script = os.path.join(new_anchor, "launch.sh")
-        if dep.get("kind", "quest") in ("quest", "flat"):
-            from .tuning import TuningManager
-            TuningManager.apply_tuning_to_game(package_name, dep=dep)  # keeps the game's settings
-        elif os.path.isfile(launch_script):
-            # Windows and Linux apps have their own launchers: only the folder inside them changes.
-            with open(launch_script, "r", encoding="utf-8") as f:
-                text = f.read()
-            text = text.replace(shlex.quote(current_anchor), shlex.quote(new_anchor))
-            with open(launch_script, "w", encoding="utf-8", newline="\n") as f:
-                f.write(text)
-            os.chmod(launch_script, 0o755)
-
-        # 5. The game's Steam shortcut moves with it: same id, pictures and launch options. The running
-        #    Steam still has the old path, so the game counts as new to it until Steam restarts.
-        from ..installer.artwork import steam_icon
-        from ..system import steam_session
-        from ..system.shortcuts import move_shortcut
-        art_dir = os.path.join(new_anchor, "artwork")
-        move_shortcut(os.path.join(current_anchor, "launch.sh"), launch_script, new_anchor)
-        steam = register_game_in_steam(
-            title=title,
-            launch_script_path=launch_script,
-            anchor_dir=new_anchor,
-            icon_path=steam_icon(art_dir),
-            artwork_dir=art_dir,
-            is_vr=dep.get("is_vr", True)
-        )
-        steam_session.forget(os.path.join(current_anchor, "launch.sh"))
-        steam_session.note_written(launch_script, title, existed=False)
-        # A game whose shortcut was gone got a new one: its launcher has to use that id.
-        ids = {u.get("appid") for u in (steam.get("users") or {}).values() if u.get("appid")}
-        if len(ids) == 1 and next(iter(ids)) != dep.get("appid"):
-            dep["appid"] = next(iter(ids))
-            with open(dep_path, "w", encoding="utf-8") as f:
-                json.dump(dep, f, indent=2)
-            if dep.get("kind", "quest") in ("quest", "flat"):
-                from .tuning import TuningManager
-                TuningManager.apply_tuning_to_game(package_name, dep=dep)
+        # 3. Everything that names the folder. Cut off or failing here, repair_returned_games() goes on with it.
+        try:
+            StorageManager._settle_move(dep, new_anchor, target_device_id)
+        except Exception as e:
+            raise RuntimeError(f"{title} is in {new_anchor} now, but it could not be set up there: {e}. "
+                               "Restart FrameLoad to try that again.") from e
 
         return {
             "success": True,
@@ -693,17 +704,221 @@ class StorageManager:
             "to_device": target_device_id,
             "new_anchor": new_anchor,
             "bytes_moved": game_size,
-            "moved": True
+            "moved": True,
+            "warning": f"The game was moved, but its old copy could not be deleted completely: {left}" if left else "",
         }
 
     @staticmethod
-    def batch_move(packages: List[str], target_device_id: str) -> Dict[str, Any]:
-        """Moves multiple games to target storage device sequentially."""
+    def _settle_move(dep: Dict[str, Any], new_anchor: str, device_id: str) -> None:
+        """The launcher, the Steam shortcut and, last, the record of a game whose folder was just moved."""
+        from ..installer.artwork import steam_icon
+        from ..system import steam_session
+        from ..system.shortcuts import move_shortcut, register_game_in_steam
+        from .tuning import TuningManager, record_lock
+
+        places, named = former_places(dep), [dep["anchor"], dep.get("moved_from")]
+        drive = {"device_id": device_id, "device_name": "", "is_external": device_id != "internal"}
+        with record_lock(dep["package"]):  # as it is by now: settings can be saved during the whole move
+            dep = read_record(os.path.join(new_anchor, "deployment.json"), drive) or dep
+            dep.update(anchor=new_anchor, base=new_anchor, device_id=device_id)
+            StorageManager._point_launcher(dep, named)
+        title = dep.get("title", dep["package"])
+
+        # The game's Steam shortcut moves with it: same id, pictures and launch options. The running
+        # Steam still has the old path, so the game counts as new to it until Steam restarts.
+        launch_script = os.path.join(new_anchor, "launch.sh")
+        art_dir = os.path.join(new_anchor, "artwork")
+        for place in places:
+            move_shortcut(os.path.join(place, "launch.sh"), launch_script, new_anchor)
+        steam = register_game_in_steam(
+            title=title,
+            launch_script_path=launch_script,
+            anchor_dir=new_anchor,
+            icon_path=steam_icon(art_dir),
+            artwork_dir=art_dir,
+            is_vr=dep.get("is_vr", True)
+        )
+        for place in places:
+            steam_session.forget(os.path.join(place, "launch.sh"))
+        steam_session.note_written(launch_script, title, existed=False)
+        # A game whose shortcut was gone got a new one: its launcher has to use that id.
+        ids = {u.get("appid") for u in (steam.get("users") or {}).values() if u.get("appid")}
+        new_id = {"appid": next(iter(ids))} if len(ids) == 1 and dep.get("appid") not in ids else {}
+        with record_lock(dep["package"]):
+            dep = {**StorageManager._saved_since(dep, drive), **new_id}
+            if new_id and dep.get("kind", "quest") in ("quest", "flat"):
+                TuningManager.apply_tuning_to_game(dep["package"], dep=dep)
+            StorageManager._write_record(dep, drive, **new_id)
+
+    @staticmethod
+    def _saved_since(dep: Dict[str, Any], place: Dict[str, Any]) -> Dict[str, Any]:
+        """The record on the drive now, with what dep says about where the game is."""
+        now = read_record(os.path.join(dep["anchor"], "deployment.json"), place) or dep
+        return {**now, **{k: dep[k] for k in ("anchor", "base", "device_id")}}
+
+    @staticmethod
+    def _write_record(dep: Dict[str, Any], place: Dict[str, Any], **changes: Any) -> None:
+        """Writes where a game is into its record, once its launcher and Steam shortcut say so too. Everything else
+        stays as it is on the drive: a setting may have been saved since dep was read."""
+        from .tuning import record_lock
+        with record_lock(dep["package"]):
+            now = {**StorageManager._saved_since(dep, place), **changes}
+            fsutil.write_json(os.path.join(dep["anchor"], "deployment.json"),
+                              {k: v for k, v in now.items() if k not in ("device_name", "is_external", "moved_from")})
+
+    @staticmethod
+    def _point_launcher(dep: Dict[str, Any], places: List[Optional[str]]) -> None:
+        """Makes launch.sh start the game in the folder it is in now. places: the folders it may still name.
+        FrameLoad writes its own launchers for Lepton again; in every other one only the folder changes."""
+        lepton = dep.get("kind", "quest") in ("quest", "flat")
+        launch_script = os.path.join(dep["anchor"], "launch.sh")
+        text = ""
+        if os.path.isfile(launch_script) and not (lepton and dep.get("installed_by", "frameload") == "frameload"):
+            with open(launch_script, "r", encoding="utf-8") as f:
+                text = f.read()
+        old = next((q for q in map(shlex.quote, filter(None, places)) if q in text), "")
+        if old:
+            with open(launch_script + ".tmp", "w", encoding="utf-8", newline="\n") as f:
+                f.write(text.replace(old, shlex.quote(dep["anchor"])))
+            os.chmod(launch_script + ".tmp", 0o755)
+            os.replace(launch_script + ".tmp", launch_script)  # one that is running keeps reading the old file
+        elif lepton:
+            from .tuning import TuningManager
+            TuningManager.apply_tuning_to_game(dep["package"], dep=dep)  # keeps the game's settings
+
+    @staticmethod
+    def repair_returned_games() -> List[str]:
+        """Puts right what still names the old folder of a game whose drive came back under another path (a card
+        is SD1 while SD is taken, or got a new label): its record, its launcher and its Steam shortcut. The
+        server runs it when it starts and when the drives change. Returns the games that have to wait, because
+        they run or something else is being done to them."""
+        waiting = []
+        for place in InstalledManager.get_all_anchor_dirs():
+            waiting += StorageManager._name_old_installs(place["path"])
+            for dep_path in sorted(glob.glob(os.path.join(glob.escape(place["path"]), "*", "deployment.json"))):
+                dep = read_record(dep_path, place)
+                if not dep or not dep.get("moved_from") or away(dep):
+                    continue
+                try:
+                    with fsutil.game_change(dep["package"], "set up in its new folder"):
+                        dep = read_record(dep_path, place)
+                        if not dep or not dep.get("moved_from"):
+                            continue
+                        if StorageManager._is_running(dep):
+                            waiting.append(dep["package"])
+                            continue
+                        StorageManager._repair(dep)
+                except fsutil.GameBusy:
+                    waiting.append(os.path.basename(os.path.dirname(dep_path)))
+                except Exception as e:
+                    print(f"[FrameLoad] Could not set up {dep_path} after its drive changed: {e}")
+        return waiting
+
+    @staticmethod
+    def ready_game(package_name: str) -> Optional[Dict[str, Any]]:
+        """InstalledManager.get_game() for an action that needs the launcher and the Steam shortcut to be right: puts
+        them right first where repair_returned_games() has not come by yet. Raises FileNotFoundError when the drive
+        the game is on is not connected. Call it inside the game's game_change() only."""
+        dep = InstalledManager.get_game(package_name)
+        if not dep or not dep.get("moved_from"):
+            return dep
+        require_drive(dep)
+        if not StorageManager._is_running(dep):
+            try:
+                StorageManager._repair(dep)
+            except OSError as e:
+                raise OSError(f"{dep.get('title', package_name)} is in {dep['anchor']} now, and could not be set up "
+                              f"there: {e}.") from e
+        return InstalledManager.get_game(package_name)
+
+    @staticmethod
+    def _repair(dep: Dict[str, Any]) -> None:
+        from ..system import steam_session
+        from ..system.shortcuts import move_shortcut
+
+        old, anchor = dep["moved_from"], dep["anchor"]
+        if old != anchor and os.path.exists(os.path.join(old, "deployment.json")):
+            there = read_record(os.path.join(old, "deployment.json"), dep)
+            if not there or not is_a_rest(there, dep):
+                return  # the game is still there, with its shortcut: this one is a copy
+            rest = fsutil.set_aside(old, "kept")
+            if rest == old:
+                return
+            print(f"[FrameLoad] What an unfinished move left of {dep['package']} in {old} is in {rest} now. FrameLoad "
+                  "does not use or delete it: delete that folder yourself once the game works and its saves are there.")
+        launch_script = os.path.join(anchor, "launch.sh")
+        places = former_places(dep)
+        if away(dep) and os.path.basename(old) == dep["package"]:
+            places.append(old)
+        from .tuning import record_lock
+        with record_lock(dep["package"]):
+            dep = read_record(os.path.join(anchor, "deployment.json"), dep) or dep
+            StorageManager._point_launcher(dep, [old, anchor])
+        for place in places:
+            old_script = os.path.join(place, "launch.sh")
+            if place != anchor and move_shortcut(old_script, launch_script, anchor):
+                steam_session.forget(old_script)
+                steam_session.note_written(launch_script, dep.get("title", dep["package"]), existed=False)
+        StorageManager._write_record(dep, dep)  # last: a repair that was cut off is done again
+        print(f"[FrameLoad] {dep['package']} is in {anchor} now; its launcher and Steam shortcut say so too.")
+
+    @staticmethod
+    def _is_running(dep: Dict[str, Any]) -> bool:
+        from .guard import running_games
+        return bool(running_games([{"base": dep["base"]}])) or (
+            f"lepton-steamlaunch-{dep.get('appid')}" in InstalledManager._get_running_lepton_containers())
+
+    @staticmethod
+    def _name_old_installs(library: str) -> List[str]:
+        """FrameLoad up to v1.3.1 named a game after its APK file when it could not read the manifest
+        ("Beat Saber v1.29"). No button takes such a name: the game gets the name of its package.
+        Returns the games that have to wait."""
+        from ..installer.apk_analysis import inspect_apk
+
+        waiting = []
+        for dep_path in sorted(glob.glob(os.path.join(glob.escape(library), "*", "deployment.json"))):
+            folder = os.path.dirname(dep_path)
+            name = os.path.basename(folder)
+            if fsutil.is_valid_package(name) or os.path.islink(folder):
+                continue
+            try:
+                with open(dep_path, "r", encoding="utf-8") as f:
+                    dep = json.load(f)
+                if not isinstance(dep, dict) or dep.get("installed_by") != "frameload":
+                    continue
+                apk = inspect_apk(os.path.join(folder, "lepton-app", "game.apk"))
+                package = apk.package_name
+                new = os.path.join(library, package)
+                if not apk.manifest_parsed or not fsutil.is_valid_package(package) or os.path.lexists(new) \
+                        or dep.get("package") not in (name, package) or InstalledManager.get_game(package):
+                    continue
+                with fsutil.game_change(package, "set up in its new folder"):
+                    if StorageManager._is_running({"base": folder, "appid": dep.get("appid")}):
+                        waiting.append(name)
+                        continue
+                    # In this order: cut off in between, the next start goes on here.
+                    dep["package"] = package
+                    fsutil.write_json(dep_path, dep)
+                    os.rename(folder, new)
+                    print(f"[FrameLoad] {name!r} is {package}: its folder is {new} now.")
+            except Exception as e:
+                print(f"[FrameLoad] Could not give {folder!r} the name of its package: {e}")
+        return waiting
+
+    @staticmethod
+    def batch_move(packages: List[str], target_device_id: str, device_id: str = "") -> Dict[str, Any]:
+        """Moves multiple games to target storage device sequentially. device_id: the drive they are to leave; a game
+        that only has a copy there stays where it is."""
         results = []
         errors = []
         total_moved = 0
         for pkg in packages:
             try:
+                game = InstalledManager.get_game(pkg) if device_id else None
+                shown = os.path.join(StorageManager.library_of(device_id), pkg) if game else ""
+                if game and os.path.realpath(shown) != os.path.realpath(game["anchor"]):
+                    raise RuntimeError(f"This is only a copy of {game.get('title', pkg)}. The game itself is on "
+                                       f"{game['device_name']}.")
                 res = StorageManager.move_game(pkg, target_device_id)
                 results.append(res)
                 if res.get("moved"):

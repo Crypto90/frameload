@@ -174,8 +174,9 @@ class TestNewMergedFeatures(unittest.TestCase):
             self.assertTrue(res["success"])
             self.assertEqual(res["action"], "launch")
 
-        # 4. frameload://sync
-        with patch("frameload.catalog.vrp_mirror.VrpMirror.sync_catalog", return_value=True):
+        # 4. frameload://sync (refused while the VR game mirror is off: test_mirror_opt_in.py)
+        with patch("frameload.catalog.vrp_mirror.VrpMirror.sync_catalog", return_value=True), \
+                patch("frameload.config.mirror_enabled", return_value=True):
             res = ProtocolHandler.handle_url("frameload://sync")
             self.assertTrue(res["success"])
             self.assertEqual(res["action"], "sync")
@@ -207,7 +208,10 @@ class TestNewMergedFeatures(unittest.TestCase):
         from frameload.catalog.downloader import Downloader
         from frameload.catalog.models import CatalogGame, DownloadTask
 
-        downloader = Downloader.get()
+        no_worker = patch.object(Downloader, "_start_worker")  # it would take the game while this looks at it
+        no_worker.start()
+        self.addCleanup(no_worker.stop)
+        downloader = Downloader()
         game = CatalogGame(
             name="Test Game",
             release_name="Test.Game.v1.0",
@@ -266,7 +270,7 @@ class TestNewMergedFeatures(unittest.TestCase):
         from frameload.manager.installed import InstalledManager
 
         # Test parsing when anchor has valid and corrupted files
-        game_dir = os.path.join(self.tmp_dir, "valid_game")
+        game_dir = os.path.join(self.tmp_dir, "com.valid.game")
         os.makedirs(game_dir, exist_ok=True)
         with open(os.path.join(game_dir, "deployment.json"), "w") as f:
             json.dump({

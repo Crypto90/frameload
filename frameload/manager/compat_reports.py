@@ -5,10 +5,11 @@ Two separate switches under System:
   says which games are installed) at most every few hours and keeps a copy.
 * recommended: the settings the list recommends for a game (foveation, graphics driver workaround and the like)
   apply to it under the player's own, from its install on, so a game known to hang starts with its fix.
-* share: after each finished session the headset sends one anonymous report: the game, how long it ran,
-  whether it showed its picture, how it ended and the settings it used, with a random id made once on this
-  headset, plus the game's launcher icon while the list has none. No name, account or log. Off until the
-  player turns it on.
+* share: after each finished session the headset sends one anonymous report: the game, when it ended and how
+  long it ran, whether it showed its picture, how it ended, the settings it used and the versions around it
+  (payload() has every field), with a random id made once on this headset, plus the game's launcher icon while
+  the list has the game but no icon for it. No name, account or log. Off until the player turns it on. A new
+  field also belongs into the texts that name them all (tests/test_website.py knows where).
 """
 from __future__ import annotations
 
@@ -17,12 +18,13 @@ import json
 import os
 import threading
 import time
+import urllib.error
 import urllib.request
 import uuid
 from typing import Any, Dict, List, Optional
 
 from .. import __version__
-from ..config import DATA_DIR, Config
+from ..config import Config, DATA_DIR, SettingsNotSaved
 
 SERVER = "https://frameload.crypto90.de"
 CACHE_FILE = os.path.join(DATA_DIR, "compat_list.json")
@@ -64,12 +66,13 @@ def save_settings(body: Dict[str, Any]) -> Dict[str, Any]:
 
 def _install_id() -> str:
     """A random id made once on this headset, so each headset's latest session counts once."""
-    cfg = Config.get()
-    compat = dict(cfg.raw.get("compat", {}))
-    if not compat.get("install_id"):
-        compat["install_id"] = str(uuid.uuid4())
-        cfg["compat"] = compat
-    return compat["install_id"]
+    with Config.lock:
+        cfg = Config.get()
+        compat = dict(cfg.raw.get("compat", {}))
+        if not compat.get("install_id"):
+            compat["install_id"] = str(uuid.uuid4())
+            cfg["compat"] = compat
+        return compat["install_id"]
 
 
 def rating(record: Dict[str, Any]) -> str:
@@ -114,9 +117,11 @@ def game_icon(dep: Dict[str, Any]) -> Optional[str]:
         return None
 
 
-def _list_has_icon(package: str) -> bool:
+def _list_wants_icon(package: str) -> bool:
+    """Only a listed game gets an icon, and `icon` is null only while the site would take one: a game whose icon
+    waits for approval or was removed carries a neutral picture's address."""
     entry = (_state["list"] or {}).get(package)
-    return isinstance(entry, dict) and bool(entry.get("icon"))
+    return isinstance(entry, dict) and not entry.get("icon")
 
 
 def payload(record: Dict[str, Any], dep: Dict[str, Any]) -> Dict[str, Any]:
@@ -150,7 +155,7 @@ def payload(record: Dict[str, Any], dep: Dict[str, Any]) -> Dict[str, Any]:
     }
     with _lock:
         _load_cache()
-    if not _list_has_icon(body["package"]):
+    if _list_wants_icon(body["package"]):
         icon = game_icon(dep)
         if icon:
             body["icon"] = icon
@@ -161,18 +166,25 @@ def send(record: Dict[str, Any], dep: Dict[str, Any]) -> Optional[Dict[str, Any]
     """Sends one session report now; None when sharing is off or it could not be sent."""
     if not settings()["share"] or record.get("kind") not in (None, "vr", "2d"):
         return None
-    body = json.dumps(payload(record, dep)).encode("utf-8")
+    try:
+        body = json.dumps(payload(record, dep)).encode("utf-8")
+    except SettingsNotSaved as e:  # without a lasting id this headset would count as a new one each time
+        _state["last_report"] = {"time": int(time.time()), "package": record.get("package"), "error": str(e)}
+        return None
     request = urllib.request.Request(f"{SERVER}/api/v1/report.php", data=body, method="POST", headers={
         "Content-Type": "application/json", "User-Agent": f"FrameLoad/{__version__}"})
     try:
         with _urlopen(request, TIMEOUT) as response:
             answer = json.loads(response.read(65536).decode("utf-8"))
     except Exception as e:
-        _state["last_report"] = {"time": int(time.time()), "package": record.get("package"), "error": str(e)[:200]}
+        error = str(e)[:200]
+        if isinstance(e, urllib.error.HTTPError) and e.code == 403:  # its owner blocked the game
+            error = "The compatibility list takes no reports for this game. You do not need to do anything."
+        _state["last_report"] = {"time": int(time.time()), "package": record.get("package"), "error": error}
         return None
     _state["last_report"] = {"time": int(time.time()), "package": record.get("package"),
                              "rating": answer.get("rating"), "status": answer.get("status")}
-    _state["tried"] = 0.0  # the list may have changed: fetch it again on the next look
+    _state["tried"] = 0.0  # the list may want no icon any more: fetch it again on the next look
     _state["fetched"] = 0.0
     return answer
 

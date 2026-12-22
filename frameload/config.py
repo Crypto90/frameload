@@ -1,11 +1,16 @@
 """Configuration management for FrameLoad."""
 from __future__ import annotations
 
+import contextlib
 import copy
+import errno
 import json
 import os
-from pathlib import Path
-from typing import Any, Dict
+import shutil
+import threading
+from typing import Any, Dict, Optional
+
+from .system.fsutil import write_json
 
 HOME = os.path.expanduser("~")
 
@@ -42,6 +47,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "allowed_hosts": [],
     },
     "mirrors": {
+        # The VR game mirror is off until the player turns it on (System > Mirror Manager): see mirror_enabled().
+        "enabled": None,
         "catalog_url": "",
         "vrp_config_urls": [
             "https://raw.githubusercontent.com/Crypto90/frameload/main/frameload/catalog/vrp-public.json"
@@ -76,7 +83,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "custom_paths": [],
     },
     "porting": {
-        "frameport_cli": "",
+        # A FramePort of the player's own (a path, or a command as a list), only ever set in this file by hand.
+        # Up to v1.6.0 it was called "frameport_cli" and a paired phone or PC could set it: that one is ignored.
+        "frameport_command": None,
         "auto": True,
         "auto_setup": True,
     },
@@ -85,8 +94,37 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "mode": "auto",
         "sound_feedback": True,
         "haptic_feedback": True,
-    }
+    },
+    # Filled by the module named here, where the defaults are too.
+    "guard": {"version": 1},  # manager/guard.py
+    "power": {},              # server.py
+    "compat": {},             # manager/compat_reports.py
+    "reports": {},            # manager/github_reports.py
+    "auto_quality": {},       # manager/quality.py
 }
+
+
+class SettingsNotSaved(OSError):
+    """config.json could not be written, and the settings are as they were before. The message is for the player."""
+
+
+def _read_settings(path: str) -> Optional[Dict[str, Any]]:
+    """The settings in a file; None when there are none that can be read (missing, empty, cut off, not JSON)."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            saved = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return None
+    return saved if isinstance(saved, dict) else None
+
+
+def _fits(default: Any, value: Any) -> bool:
+    """Whether a value has the type its default has. A number or a switch may be any number, True and False included."""
+    if default is None:
+        return True
+    if isinstance(default, (bool, int, float)):
+        return isinstance(value, (bool, int, float))
+    return isinstance(value, type(default))
 
 
 class _ConfigGetDescriptor:
@@ -101,17 +139,24 @@ class _ConfigGetDescriptor:
 
 
 class Config:
+    """The settings in config.json. Code that changes several values, or reads one to change it, does so
+    `with Config.lock:`, together with the save."""
+    lock = threading.RLock()
     _instance: Config | None = None
 
     def __init__(self) -> None:
         self._config: Dict[str, Any] = copy.deepcopy(DEFAULT_CONFIG)
+        self._saved: Dict[str, Any] = copy.deepcopy(self._config)  # what save() goes back to when it fails
+        self._held: Dict[str, Dict[str, Any]] = {}  # see hold()
         self.ensure_dirs()
         self.load()
 
     @staticmethod
     def _get_singleton(cls):
         if cls._instance is None:
-            cls._instance = cls()
+            with cls.lock:
+                if cls._instance is None:
+                    cls._instance = cls()
         return cls._instance
 
     get = _ConfigGetDescriptor(_get_singleton)
@@ -121,25 +166,86 @@ class Config:
             os.makedirs(path, exist_ok=True)
 
     def load(self) -> None:
-        if os.path.exists(CONFIG_FILE):
-            try:
-                with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-                    saved = json.load(f)
-                    self._deep_update(self._config, saved)
-            except Exception as e:
-                print(f"[FrameLoad] Error loading config: {e}")
+        """Reads config.json into the current settings, or its last good copy when it is empty or broken."""
+        with Config.lock:
+            saved = _read_settings(CONFIG_FILE)
+            if saved is not None:
+                self._keep_copy(saved)
+            elif os.path.exists(CONFIG_FILE):
+                saved = self._recover()
+            if saved is not None:
+                self._deep_update(self._config, saved, DEFAULT_CONFIG)
+            self._saved = copy.deepcopy(self._config)
+            self._apply_held()
 
     def save(self) -> None:
-        try:
-            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-                json.dump(self._config, f, indent=2)
-        except Exception as e:
-            print(f"[FrameLoad] Error saving config: {e}")
+        """Writes config.json in one step. When that fails, the settings go back to what the file holds and
+        SettingsNotSaved says why: whoever changed a setting has to tell the player."""
+        with Config.lock:
+            try:
+                self._write()
+            except OSError as e:
+                self._config = copy.deepcopy(self._saved)
+                self._apply_held()
+                print(f"[FrameLoad] Error saving config: {e}")
+                if e.errno in (errno.ENOSPC, errno.EDQUOT):
+                    raise SettingsNotSaved("The drive is full, so this was not saved. Free some space under Storage, "
+                                           "then try again.") from e
+                raise SettingsNotSaved(f"This was not saved: config.json could not be written ({e.strerror or e}).") from e
 
-    def _deep_update(self, target: dict, source: dict) -> None:
+    def _write(self) -> None:
+        write_json(CONFIG_FILE, self._config)
+        self._saved = copy.deepcopy(self._config)
+        self._held.clear()
+        self._keep_copy(self._config)
+
+    def hold(self, section: str, **values: Any) -> None:
+        """For what has to go off even when it cannot be saved: these values stay for the running program, whatever
+        is read or fails to be saved, until a save works."""
+        with Config.lock:
+            self._held.setdefault(section, {}).update(values)
+            self._apply_held()
+
+    def _apply_held(self) -> None:
+        for section, values in self._held.items():
+            self._config[section].update(copy.deepcopy(values))
+
+    def save_held(self) -> None:
+        """Saves what hold() kept once there is room again. The server asks every few seconds."""
+        with Config.lock:
+            if self._held:
+                with contextlib.suppress(OSError):
+                    self._write()
+
+    @staticmethod
+    def _keep_copy(settings: Dict[str, Any]) -> None:
+        """config.json.bak: the settings as they were last read or written without a problem."""
+        backup = CONFIG_FILE + ".bak"
+        if _read_settings(backup) != settings:
+            with contextlib.suppress(OSError):
+                write_json(backup, settings)
+                shutil.copymode(CONFIG_FILE, backup)
+
+    @staticmethod
+    def _recover() -> Optional[Dict[str, Any]]:
+        """The last good copy in place of a config.json that cannot be read. That file is kept as
+        config.json.broken; config.json itself stays as it is until a setting is saved."""
+        with contextlib.suppress(OSError):
+            if os.path.getsize(CONFIG_FILE):
+                shutil.copy(CONFIG_FILE, CONFIG_FILE + ".broken")
+        saved = _read_settings(CONFIG_FILE + ".bak")
+        print("[FrameLoad] config.json is empty or broken: "
+              + ("using its last good copy, config.json.bak." if saved is not None else "using the default settings."))
+        return saved
+
+    def _deep_update(self, target: dict, source: dict, defaults: dict, where: str = "") -> None:
         for k, v in source.items():
-            if isinstance(v, dict) and k in target and isinstance(target[k], dict):
-                self._deep_update(target[k], v)
+            default = defaults.get(k)
+            if not _fits(default, v):  # a wrong hand edit
+                print(f"[FrameLoad] config.json: {where}{k} has the wrong type, so its default is used.")
+                target[k] = copy.deepcopy(default)
+            elif isinstance(v, dict) and isinstance(target.get(k), dict):
+                self._deep_update(target[k], v, default or {}, f"{where}{k}.")
             else:
                 target[k] = v
 
@@ -147,9 +253,30 @@ class Config:
         return self._config.get(key, {})
 
     def __setitem__(self, key: str, value: Any) -> None:
-        self._config[key] = value
-        self.save()
+        with Config.lock:  # set and saved at once: a load() in between would bring the old value back
+            self._config[key] = value
+            self.save()
 
     @property
     def raw(self) -> Dict[str, Any]:
         return self._config
+
+
+MIRROR_OFF = "The VR game mirror is off. Turn it on under System > Mirror Manager to use it."
+
+
+def mirror_enabled() -> bool:
+    """Whether the player turned the VR game mirror on. Nothing contacts a mirror while this is False.
+
+    None means nobody has chosen yet. That is off, except where a mirror config was applied by hand before
+    this switch existed (up to v1.6.0): that player did choose a mirror."""
+    mirrors = Config.get()["mirrors"]
+    choice = mirrors.get("enabled")
+    if choice is None:
+        return bool(mirrors.get("custom_mirrors"))
+    return choice is True
+
+
+def has_own_mirror() -> bool:
+    """Whether the player applied a mirror config of their own. FrameLoad's default mirror is not used then."""
+    return bool(Config.get()["mirrors"].get("custom_mirrors"))

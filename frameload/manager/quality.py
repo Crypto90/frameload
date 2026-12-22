@@ -39,8 +39,9 @@ def enabled() -> bool:
 
 
 def set_enabled(on: bool) -> Dict[str, Any]:
-    cfg = Config.get()
-    cfg["auto_quality"] = {**cfg.raw.get("auto_quality", {}), "enabled": bool(on)}
+    with Config.lock:
+        cfg = Config.get()
+        cfg["auto_quality"] = {**cfg.raw.get("auto_quality", {}), "enabled": bool(on)}
     return {"enabled": enabled()}
 
 
@@ -112,16 +113,20 @@ def adjust(pkg: str, dep: Dict[str, Any], lines: List[str], gpu_p80: Optional[fl
     if not enabled() or not dep.get("is_vr", True) or not dep.get("framebridge") \
             or dep.get("kind", "quest") not in LEPTON_KINDS or dep.get("installed_by", "frameload") != "frameload":
         return ""
-    current = dep.get("auto_quality") if isinstance(dep.get("auto_quality"), dict) else {}
-    own = normalize_settings(dep.get("settings", {}), keep_defaults=True)
-    new, why = decide(current, pacing(lines), gpu_p80, outcome, own, asked_rate)
-    if not why:
-        return ""
+    fps, why = pacing(lines), ""
+
+    def step(game: Dict[str, Any]) -> None:
+        nonlocal why
+        current = game.get("auto_quality") if isinstance(game.get("auto_quality"), dict) else {}
+        own = normalize_settings(game.get("settings", {}), keep_defaults=True)
+        new, why = decide(current, fps, gpu_p80, outcome, own, asked_rate)
+        if why:
+            game["auto_quality"] = {**new, "note": why, "time": int(time.time())}
     try:
-        dep["auto_quality"] = {**new, "note": why, "time": int(time.time())}
-        TuningManager._write_dep(dep)
-        TuningManager.apply_tuning_to_game(pkg, dep=dep)
-        print(f"[FrameLoad] Automatic quality for {pkg}: {why}")
+        TuningManager.update_dep(pkg, step)
+        if why:
+            TuningManager.apply_tuning_to_game(pkg)
+            print(f"[FrameLoad] Automatic quality for {pkg}: {why}")
     except Exception as e:
         print(f"[FrameLoad] Could not change the automatic quality of {pkg}: {e}")
         return ""

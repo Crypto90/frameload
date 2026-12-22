@@ -17,6 +17,7 @@ const state = {
   },
   // Browse > Sources (/api/app-sources); `local` is true at the headset, the only place they can be changed.
   appSources: { list: [], local: false, loaded: false },
+  mirrorEnabled: false,  // the VR game mirror: off until the player turns it on (System > Mirror Manager)
   installed: [],
   downloads: [],
   system: null,
@@ -81,6 +82,23 @@ function escapeHtml(value) {
 function jsArg(value) {
   return escapeHtml(JSON.stringify(String(value ?? "")));
 }
+
+// An address as a CSS url(). encodeURIComponent leaves ' ( ) alone, and escapeHtml is undone before CSS reads it.
+function cssUrl(url) {
+  return `url("${String(url ?? "").replace(/[\x00-\x20"'()\\<>]/g, ch => `%${ch.charCodeAt(0).toString(16).padStart(2, "0")}`)}")`;
+}
+
+// <img data-fallback="address">: what to show when the picture does not load, then the plain cover (also when
+// it is empty). One listener for all of them, because an address inside an onerror="..." would run as script.
+// Error events do not bubble, hence the capture phase.
+document.addEventListener("error", (e) => {
+  const img = e.target;
+  if (!(img instanceof HTMLImageElement) || img.dataset.fallback === undefined) return;
+  const next = img.dataset.fallback || "/static/assets/fallback_cover.svg";
+  if (img.dataset.fallback) img.dataset.fallback = "";
+  else delete img.dataset.fallback;
+  img.src = next;
+}, true);
 
 // --- Steam Frame On-Screen Keyboard Integration ---
 window.SteamOSK = {
@@ -150,7 +168,8 @@ window.SteamOSK = {
     this.enabled = !!val;
     localStorage.setItem("frameload_osk_auto", this.enabled ? "true" : "false");
     this.updateUI();
-    apiPost("/api/system/keyboard", { auto_trigger: this.enabled }).catch(() => {});
+    apiPost("/api/system/keyboard", { auto_trigger: this.enabled })
+      .catch(e => window.showToast(`The keyboard setting is kept on this device only. ${e.message}`, "warning"));
     if (window.showToast) {
       window.showToast(this.enabled ? "⌨️ Steam Frame Keyboard: Auto-trigger on focus enabled" : "⌨️ Steam Frame Keyboard: Auto-trigger disabled (Manual mode)", "info");
     }
@@ -263,7 +282,7 @@ function setupTabs() {
       if (targetId === "catalog") loadCatalog();
       else if (targetId === "library") { loadInstalled(); loadSteamStatus(); }
       else if (targetId === "storage") loadStorageOverview();
-      else if (targetId === "system") { loadSystemTelemetry(); loadHandStatus(); loadPortingStatus(); loadAccess(); loadGuard(); loadKeepAwake(); loadStartingGames(); loadCompatList(); loadGithubReports(); }
+      else if (targetId === "system") { loadSystemTelemetry(); loadMirrorStatus(); loadHandStatus(); loadPortingStatus(); loadAccess(); loadGuard(); loadKeepAwake(); loadStartingGames(); loadCompatList(); loadGithubReports(); }
       if (targetId === "system") startPerfLive(); else stopPerfLive();
 
       if (window.gamepadNav) window.gamepadNav.updateFocusables();
@@ -410,7 +429,10 @@ function currentAppSource() {
 function updateCatalogHint() {
   const hint = document.getElementById("catalog-source-hint");
   if (!hint) return;
-  if (state.catalog.kind !== "flat") { hint.textContent = "Browse public VR mirror"; return; }
+  const mirrorOff = state.catalog.kind !== "flat" && !state.mirrorEnabled;
+  const syncBtn = document.getElementById("sync-catalog-btn");
+  if (syncBtn) syncBtn.style.display = mirrorOff ? "none" : "";  // nothing to sync; the empty list says why
+  if (state.catalog.kind !== "flat") { hint.textContent = mirrorOff ? "The VR game mirror is off" : "VR games from the mirror"; return; }
   const src = currentAppSource();
   hint.textContent = state.catalog.source === "all" ? "Apps from all your sources, shown as 2D windows"
     : src ? `${src.blurb}, shown as 2D windows` : "Android apps, shown as 2D windows";
@@ -672,7 +694,7 @@ function buildGameCardHTML(game, installedPkgs) {
   return `
     <div class="game-card${isFlat ? " app-card" : ""}" data-id="${escapeHtml(game.id)}" draggable="false" onclick="openGameModal(${jsArg(game.id)}, 'catalog')">
       <div class="card-poster">
-        <img src="${escapeHtml(thumbUrl)}" alt="" draggable="false" loading="lazy" decoding="async" onerror="this.onerror=null; this.src='/static/assets/fallback_cover.svg';">
+        <img src="${escapeHtml(thumbUrl)}" alt="" draggable="false" loading="lazy" decoding="async" data-fallback>
         <div class="badge-overlay">
           <span class="badge ${isFlat ? "flat" : "vr"}">${isFlat ? "2D" : "VR"}</span>
           ${isInstalled ? '<span class="badge installed">Installed</span>' : ""}
@@ -702,7 +724,7 @@ async function loadCatalog(page = 1, append = false) {
     state.catalog.page = 1;
     state.catalog.items = [];
     state.catalog.hasMore = true;
-    container.innerHTML = `<div class="loading-state">${state.catalog.kind === "flat" ? "Loading apps..." : "Scanning VR mirror catalog..."}</div>`;
+    container.innerHTML = `<div class="loading-state">${state.catalog.kind === "flat" ? "Loading apps..." : "Loading games..."}</div>`;
   }
 
   try {
@@ -723,6 +745,10 @@ async function loadCatalog(page = 1, append = false) {
     const data = await res.json();
     if (request !== state.catalog.request) return;  // the source or search changed meanwhile
 
+    if (typeof data.mirror_enabled === "boolean") {
+      state.mirrorEnabled = data.mirror_enabled;
+      updateCatalogHint();
+    }
     const newItems = data.items || [];
     state.catalog.page = data.page || 1;
     state.catalog.totalPages = data.total_pages || 1;
@@ -759,6 +785,15 @@ async function loadCatalog(page = 1, append = false) {
 }
 
 function catalogEmptyMessage(data) {
+  if (state.catalog.kind !== "flat" && !state.mirrorEnabled) {
+    return `<h3>The VR game mirror is off</h3>
+      <p>VR games are listed here only after you turn the mirror on under System &gt; Mirror Manager. You can install games you already have from Install File, and 2D apps from the 2D Apps catalog.</p>
+      <div class="empty-actions">
+        <button type="button" class="btn-primary" onclick="browseFlatApps()">Browse 2D Apps</button>
+        <button type="button" class="btn-secondary" onclick="goToTab('sideload')">Install File</button>
+        <button type="button" class="btn-secondary" onclick="showMirrorManager()">Mirror Manager</button>
+      </div>`;
+  }
   if (state.catalog.kind !== "flat") {
     return 'No VR titles match your query. Click "Sync Catalog" to refresh mirror metadata.';
   }
@@ -823,7 +858,7 @@ function renderCatalogGrid() {
   const container = document.getElementById("catalog-grid");
   if (!container) return;
   if (!state.catalog.items || state.catalog.items.length === 0) {
-    container.innerHTML = `<div class="empty-state">No VR titles match your query. Click "Sync Catalog" to refresh mirror metadata.</div>`;
+    container.innerHTML = `<div class="empty-state">${catalogEmptyMessage({ last_sync: state.catalog.lastSync })}</div>`;
     return;
   }
   const installedPkgs = new Set((state.installed || []).map(g => g.package));
@@ -873,9 +908,9 @@ async function queueDownload(gameId) {
   const game = (state.catalog.items || []).find(g => g.id === gameId)
     || (state.selectedGame && state.selectedGame.id === gameId ? state.selectedGame : null)
     || (state.alsoIn || []).find(g => g.id === gameId);  // "Install from <source>" on an app's page
-  // An update goes where the game already is; a new game goes where the player says.
+  // An update goes where the game already is (the server knows); a new game goes where the player says.
   const installed = game && (state.installed || []).find(g => g.package === game.package_name);
-  let deviceId = installed ? (installed.device_id || "internal") : undefined;
+  let deviceId;
   if (!installed) {
     deviceId = await chooseInstallDrive(game ? game.name : "this game", game ? game.size_bytes : 0);
     if (deviceId === null) return;  // cancelled
@@ -902,12 +937,14 @@ async function queueDownload(gameId) {
 
 async function cancelDownload(taskId) {
   try {
-    await fetch("/api/downloads/cancel", {
+    const res = await fetch("/api/downloads/cancel", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ task_id: taskId })
     });
-    showToast("Task cancelled", "info");
+    const data = await res.json();
+    if (data.success) showToast("Task cancelled", "info");
+    else showToast("Too late to cancel: it is already being installed. You can uninstall it from the Library.", "warning");
     pollDownloadsOnce();
   } catch (err) {
     console.error(err);
@@ -916,12 +953,13 @@ async function cancelDownload(taskId) {
 
 async function pauseDownload(taskId) {
   try {
-    await fetch("/api/downloads/pause", {
+    const res = await fetch("/api/downloads/pause", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ task_id: taskId })
     });
-    showToast("Download paused.", "info");
+    const data = await res.json();
+    if (data.success) showToast("Download paused.", "info");  // else it is done: its card says so
     pollDownloadsOnce();
   } catch (err) {
     console.error(err);
@@ -930,12 +968,13 @@ async function pauseDownload(taskId) {
 
 async function resumeDownload(taskId) {
   try {
-    await fetch("/api/downloads/resume", {
+    const res = await fetch("/api/downloads/resume", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ task_id: taskId })
     });
-    showToast("Download resumed.", "info");
+    const data = await res.json();
+    showToast(data.success ? "Download resumed." : "This app is already being downloaded.", "info");
     pollDownloadsOnce();
   } catch (err) {
     console.error(err);
@@ -1015,7 +1054,7 @@ function renderDownloadsDrawer() {
 
   const activeTask = state.downloads.find(t => 
     t.status === "downloading" || t.status === "decompressing" || t.status === "installing" || t.status === "paused"
-  );
+  ) || state.downloads.find(t => t.status === "waiting") || state.downloads.find(t => t.status === "waiting_for_game");
 
   if (!activeTask) {
     drawer.classList.remove("visible");
@@ -1045,13 +1084,17 @@ function renderDownloadsDrawer() {
       statusEl.textContent = `INSTALLING • ${activeTask.status_detail || 'Setting up Lepton container...'}`;
     } else if (activeTask.status === "paused") {
       statusEl.textContent = `PAUSED • ${activeTask.downloaded_formatted} / ${activeTask.total_formatted}`;
+    } else if (activeTask.status === "waiting_for_game") {
+      statusEl.textContent = `READY • ${activeTask.status_detail}`;
+    } else if (activeTask.status === "waiting" || activeTask.retries) {
+      statusEl.textContent = `INTERRUPTED • ${activeTask.status_detail}`;
     } else {
       statusEl.textContent = `DOWNLOADING • ${activeTask.speed_formatted} • ${activeTask.downloaded_formatted} / ${activeTask.total_formatted} • ETA: ${activeTask.eta_seconds}s`;
     }
   }
 
   if (pauseBtn) {
-    if (activeTask.status === "downloading") {
+    if (activeTask.status === "downloading" || activeTask.status === "waiting") {
       pauseBtn.style.display = "inline-flex";
       pauseBtn.textContent = "Pause";
       pauseBtn.onclick = () => pauseDownload(activeTask.id);
@@ -1075,7 +1118,12 @@ function formatDuration(seconds) {
 function downloadState(t) {
   const percent = t.status === "completed" ? 100 : Math.max(0, Math.min(100, Number(t.progress_percent) || 0));
   switch (t.status) {
+    case "waiting":  // the server or the network is away; the downloader tries again by itself
+      return { label: "Interrupted", fill: "", percent, detail: `${t.downloaded_formatted} of ${t.total_formatted} · ${t.status_detail}` };
+    case "waiting_for_game":  // it is running; the install starts by itself once it is closed
+      return { label: "Ready", fill: "completed", percent: 100, detail: t.status_detail };
     case "downloading":
+      if (t.retries) return { label: "Downloading", fill: "", percent, detail: t.status_detail };
       return { label: "Downloading", fill: "", percent,
         detail: `${t.downloaded_formatted} of ${t.total_formatted} · ${t.speed_formatted}${t.eta_seconds ? ` · ${formatDuration(t.eta_seconds)} left` : ""}` };
     case "decompressing":
@@ -1101,6 +1149,12 @@ function downloadActions(t) {
     return `<button class="btn-secondary compact" onclick="pauseDownload(${id})">Pause</button>
             <button class="btn-secondary compact" onclick="cancelDownload(${id})">Cancel</button>`;
   }
+  if (t.status === "waiting") {
+    return `<button class="btn-primary compact" onclick="resumeDownload(${id})">Try Now</button>
+            <button class="btn-secondary compact" onclick="pauseDownload(${id})">Pause</button>
+            <button class="btn-secondary compact" onclick="cancelDownload(${id})">Cancel</button>`;
+  }
+  if (t.status === "installing") return "";  // an install that has begun is always finished
   if (t.status === "paused") {
     return `<button class="btn-primary compact" onclick="resumeDownload(${id})">Resume</button>
             <button class="btn-secondary compact" onclick="cancelDownload(${id})">Cancel</button>`;
@@ -1155,7 +1209,7 @@ function renderDownloadsTab() {
       card.dataset.id = t.id;
       card.innerHTML = `
         <img class="download-thumb" src="${escapeHtml(thumb || "/static/assets/fallback_cover.svg")}" alt="" draggable="false"
-             onerror="this.onerror=null; this.src='/static/assets/fallback_cover.svg';">
+             data-fallback>
         <div class="download-body">
           <div class="download-head">
             <h3 class="download-title"></h3>
@@ -1212,7 +1266,7 @@ async function loadInstalled() {
     console.error("Error loading installed library:", err);
     container.innerHTML = `
       <div class="error-state" style="padding:40px; text-align:center;">
-        <p style="margin-bottom:12px; font-weight:600;">Failed to load installed library: ${err.message}</p>
+        <p style="margin-bottom:12px; font-weight:600;">Failed to load installed library: ${escapeHtml(err.message)}</p>
         <button class="btn-primary compact" onclick="loadInstalled()">Try Again</button>
       </div>
     `;
@@ -1297,7 +1351,7 @@ function libraryCardHtml(game) {
   return `
     <div class="game-card" data-package="${escapeHtml(game.package)}" draggable="false" onclick="openGameModal(${pkg}, 'installed')">
       <div class="card-poster">
-        <img src="${escapeHtml(libraryArt(game))}" alt="" draggable="false" decoding="async" onerror="this.onerror=null; this.src='/static/assets/fallback_cover.svg';">
+        <img src="${escapeHtml(libraryArt(game))}" alt="" draggable="false" decoding="async" data-fallback>
         <div class="badge-overlay">
           <span class="badge ${game.is_vr ? 'vr' : 'flat'}">${game.is_vr ? 'VR' : '2D'}</span>
           ${game.is_external ? '<span class="badge badge-external" title="Installed on a microSD card or USB drive">External</span>' : ''}
@@ -1323,12 +1377,12 @@ function libraryCardHtml(game) {
 }
 
 function recentCardHtml(game) {
-  const art = escapeHtml(libraryArt(game));
+  const art = libraryArt(game);
   const total = formatPlaytime(game.playtime_seconds);
   return `
     <div class="recent-card" draggable="false" onclick="openGameModal(${jsArg(game.package)}, 'installed')">
-      <div class="recent-backdrop" style="background-image:url('${art}')"></div>
-      <img class="recent-cover" src="${art}" alt="" draggable="false" decoding="async" onerror="this.onerror=null; this.src='/static/assets/fallback_cover.svg';">
+      <div class="recent-backdrop" style="background-image:${escapeHtml(cssUrl(art))}"></div>
+      <img class="recent-cover" src="${escapeHtml(art)}" alt="" draggable="false" decoding="async" data-fallback>
       <div class="recent-info">
         <div class="recent-title" title="${escapeHtml(game.title)}">${escapeHtml(game.title)}</div>
         <div class="recent-meta">${escapeHtml(playedLabel(game))}${total ? ` · ${escapeHtml(total)}` : ""}</div>
@@ -1625,7 +1679,7 @@ function openPlayOverlay(pkg = null, opts = {}) {
   const overlay = document.getElementById("play-overlay");
   const game = playGame() || { package: target, title: target };
   const art = document.getElementById("play-art");
-  art.style.backgroundImage = `url("${artUrl(game, "hero")}")`;
+  art.style.backgroundImage = cssUrl(artUrl(game, "hero"));
   const iconEl = document.getElementById("play-icon");
   iconEl.style.visibility = "";
   iconEl.onerror = () => { iconEl.style.visibility = "hidden"; };
@@ -1937,6 +1991,7 @@ async function uninstallGame(pkg, keepSaves = true) {
     }
     if (data.success) {
       showToast("Game uninstalled and removed from Steam library.", "success");
+      if (data.warning) showToast(data.warning, "warning");
       closeModal();
       loadInstalled();
     } else {
@@ -2081,7 +2136,7 @@ function openGameModal(id, mode = "catalog") {
   state.selectedGame = game;
 
   const pkg = game.package_name || game.package;
-  const thumbUrl = game.thumbnail_url || `/api/thumbnail/${pkg}`;
+  const thumbUrl = game.thumbnail_url || `/api/thumbnail/${encodeURIComponent(pkg)}`;
   const installedGame = (state.installed || []).find(g => g.package === pkg);
 
   // Picture strip: an installed game's wide hero art (made for this shape), then its cover.
@@ -2179,7 +2234,7 @@ function openGameModal(id, mode = "catalog") {
     } else {
       notesSection.style.display = "none";
       if (mode === "catalog" && (game.id || pkg)) {
-        fetch(`/api/catalog/notes/${game.id || pkg}`)
+        fetch(`/api/catalog/notes/${encodeURIComponent(game.id || pkg)}`)
           .then(res => res.json())
           .then(data => {
             if (data.notes && data.notes.trim()) {
@@ -2203,6 +2258,7 @@ function openGameModal(id, mode = "catalog") {
     const drives = (state.storage.data && state.storage.data.devices) || [];
     const elsewhere = drives.some(d => d.id !== here && d.supports_lepton !== false);
     moveBtn.style.display = mode === "installed" && elsewhere ? "inline-flex" : "none";
+    updateMoveButton(game.package || game.package_name);
   }
 
   // Runtime platform & OpenXR details. The kinds come from each installer's deployment.json;
@@ -2333,6 +2389,16 @@ function renderAlsoIn(game) {
   if (window.gamepadNav) window.gamepadNav.updateFocusables();
 }
 
+// Games this page is moving. A move takes minutes: until the server has answered, no second one is sent.
+const movingGames = new Set();
+
+function updateMoveButton(pkg) {
+  const button = document.getElementById("modal-game-move-btn");
+  if (!button) return;
+  button.disabled = movingGames.has(pkg);
+  button.textContent = button.disabled ? "Moving..." : "Move Drive";
+}
+
 // Game page > Move Drive: the drive dialog lists every other drive with its free space against the
 // game's size (StorageManager.move_targets); choosing one and pressing Move is the only question.
 async function moveCurrentModalGame() {
@@ -2365,7 +2431,12 @@ async function moveCurrentModalGame() {
   });
   if (!targetId) return;
   const target = drives.find(d => d.id === targetId);
+  if (movingGames.has(pkg)) {
+    showToast(`${name} is already being moved.`, "info");
+    return;
+  }
 
+  movingGames.add(pkg);
   showToast(`Moving ${name} to ${target.name}...`, "info");
   closeModal();
 
@@ -2378,6 +2449,7 @@ async function moveCurrentModalGame() {
     const data = await res.json();
     if (data.success) {
       showToast(`${name} is now on ${target.name}.`, "success");
+      if (data.warning) showToast(data.warning, "warning");
       loadInstalled();
       loadStorageOverview();
     } else {
@@ -2385,6 +2457,10 @@ async function moveCurrentModalGame() {
     }
   } catch (err) {
     showToast(`Error: ${err.message}`, "error");
+  } finally {
+    movingGames.delete(pkg);
+    const shown = state.selectedGame;
+    if (shown && (shown.package || shown.package_name) === pkg) updateMoveButton(pkg);
   }
 }
 window.moveCurrentModalGame = moveCurrentModalGame;
@@ -2398,7 +2474,9 @@ async function backupSaves(pkg) {
       body: JSON.stringify({ package: pkg })
     });
     const data = await res.json();
-    if (data.success) {
+    if (data.success && data.complete === false) {
+      showToast(data.warning, "warning");  // kept, but files are missing from it
+    } else if (data.success) {
       showToast(`Backup saved: ${data.filename}`, "success");
     } else {
       showToast(data.error || "Backup failed", "error");
@@ -2471,6 +2549,13 @@ async function inspectSideloadPath() {
         titleInput.value = insp.title || "";
       }
       renderCompatNotice(document.getElementById("inspect-compat"), insp.compat);
+      const there = insp.installed_on;
+      const installedEl = document.getElementById("inspect-installed");
+      if (installedEl) {
+        installedEl.textContent = there ? `Already installed on ${there.device_name}. Installing replaces it there and keeps its saves.` : "";
+        installedEl.style.display = there ? "block" : "none";
+      }
+      selectSideloadDrive(there ? there.device_id : "");
       const flatCheck = document.getElementById("sideload-flat");
       if (flatCheck && insp.is_vr === false && (insp.source_type === "apk" || insp.source_type === "directory")) {
         flatCheck.checked = true;
@@ -2483,6 +2568,16 @@ async function inspectSideloadPath() {
   }
 }
 window.inspectSideloadPath = inspectSideloadPath;
+
+// Chooses the drive an app is installed on already. "" (a new app comes next) brings the player's own choice back.
+function selectSideloadDrive(deviceId) {
+  const select = document.getElementById("sideload-target-drive");
+  if (!select) return;
+  const wanted = deviceId || select.dataset.own;
+  if (!deviceId) delete select.dataset.own;
+  else if (!select.dataset.own) select.dataset.own = select.value;
+  if (wanted && Array.from(select.options).some(o => o.value === wanted)) select.value = wanted;
+}
 
 function toggleFlatWindowPreset() {}
 window.toggleFlatWindowPreset = toggleFlatWindowPreset;
@@ -2536,13 +2631,18 @@ function setupSideloadForm() {
           showToast("Installed and added to your Steam library. Restart Steam to see the new shortcut.", "success");
         }
         form.reset();
+        selectSideloadDrive("");
         loadSteamStatus();
         const preview = document.getElementById("sideload-inspect-preview");
         if (preview) preview.style.display = "none";
         loadInstalled();
         loadStorageOverview();
+      } else if (data.code === "installed_elsewhere") {
+        selectSideloadDrive(data.device_id);  // the next press on Install updates it there
+        showToast(data.error, "warning");
       } else {
-        showToast(data.error || "Installation failed", "error");
+        // A game that is running, or being moved, is not a fault.
+        showToast(data.error || "Installation failed", data.code === "game_busy" ? "warning" : "error");
       }
     } catch (err) {
       showToast(`Error: ${err.message}`, "error");
@@ -2580,11 +2680,11 @@ async function loadModalMods(pkg) {
           <span style="font-weight:600; color:var(--text-strong);">${escapeHtml(m.name)}</span>
           <span style="font-size:0.75rem; color:var(--text-muted); margin-left:6px;">(${m.type === 'custom_song' ? '🎵 Song' : '📦 Mod'} • ${m.size_formatted})</span>
         </div>
-        <button class="btn-secondary compact" style="color:var(--accent-danger); font-size:0.75rem; padding:2px 8px;" onclick="deleteModalMod('${pkg}', '${m.id}')">Delete</button>
+        <button class="btn-secondary compact" style="color:var(--accent-danger); font-size:0.75rem; padding:2px 8px;" onclick="deleteModalMod(${jsArg(pkg)}, ${jsArg(m.id)})">Delete</button>
       </div>
     `).join("");
   } catch (err) {
-    container.innerHTML = `<p style="color:var(--accent-danger); font-size:0.8rem;">Failed to load mods: ${err.message}</p>`;
+    container.innerHTML = `<p style="color:var(--accent-danger); font-size:0.8rem;">Failed to load mods: ${escapeHtml(err.message)}</p>`;
   }
 }
 window.loadModalMods = loadModalMods;
@@ -2916,7 +3016,7 @@ function renderStorageGames() {
     const isSelected = state.storage.selectedPackages.has(game.package);
     const thumbUrl = game.thumbnail_url || "";
     const thumbHtml = thumbUrl
-      ? `<img src="${thumbUrl}" class="storage-game-thumb" alt="" onerror="this.onerror=null; this.src='/static/assets/fallback_cover.svg';">`
+      ? `<img src="${escapeHtml(thumbUrl)}" class="storage-game-thumb" alt="" data-fallback>`
       : `<div class="storage-game-thumb" style="display:flex; align-items:center; justify-content:center; color:var(--accent-cyan);">
            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
              <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
@@ -2927,11 +3027,11 @@ function renderStorageGames() {
 
     return `
       <div class="storage-game-row ${isSelected ? 'selected' : ''}" 
-           data-package="${game.package}"
+           data-package="${escapeHtml(game.package)}"
            tabindex="0"
            role="checkbox"
            aria-checked="${isSelected}"
-           onclick="toggleStorageGameSelection('${game.package}')">
+           onclick="toggleStorageGameSelection(${jsArg(game.package)})">
         <div class="storage-game-left">
           ${thumbHtml}
           <div class="storage-game-info">
@@ -2971,7 +3071,7 @@ function toggleStorageGameSelection(pkg) {
   }
 
   // Update DOM row
-  const row = document.querySelector(`.storage-game-row[data-package="${pkg}"]`);
+  const row = document.querySelector(`.storage-game-row[data-package="${CSS.escape(pkg)}"]`);
   if (row) {
     const isSelected = state.storage.selectedPackages.has(pkg);
     row.classList.toggle("selected", isSelected);
@@ -3065,14 +3165,21 @@ async function executeBatchMove() {
   const targetDeviceId = targetSelect ? targetSelect.value : "";
   if (!targetDeviceId) return;
 
-  const packages = Array.from(state.storage.selectedPackages);
+  const packages = Array.from(state.storage.selectedPackages).filter(pkg => !movingGames.has(pkg));
+  if (!packages.length) {
+    showToast("These games are already being moved.", "info");
+    return;
+  }
+  const button = document.getElementById("batch-move-btn");
+  if (button) button.disabled = true;
+  packages.forEach(pkg => movingGames.add(pkg));
   showToast(`Moving ${packages.length} game(s) to destination drive...`, "info");
 
   try {
     const res = await fetch("/api/storage/batch-move", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ packages: packages, target_device_id: targetDeviceId })
+      body: JSON.stringify({ packages: packages, target_device_id: targetDeviceId, device_id: state.storage.activeDeviceId })
     });
     const data = await res.json();
     if (data.success) {
@@ -3081,11 +3188,18 @@ async function executeBatchMove() {
       loadStorageOverview(targetDeviceId);
       loadInstalled();
     } else {
-      showToast(`Batch move completed with errors: ${data.errors ? data.errors.map(e => e.error).join(', ') : 'Unknown error'}`, "error");
+      const title = pkg => ((state.installed || []).find(g => g.package === pkg) || {}).title || pkg;
+      showToast(data.errors ? `Not moved: ${data.errors.map(e => `${title(e.package)}: ${e.error}`).join(" ")}`
+        : data.error || "The games could not be moved.", "error");
       loadStorageOverview();
+      loadInstalled();
     }
+    (data.results || []).filter(r => r.warning).forEach(r => showToast(`${r.title}: ${r.warning}`, "warning"));
   } catch (err) {
     showToast(`Error moving games: ${err.message}`, "error");
+  } finally {
+    packages.forEach(pkg => movingGames.delete(pkg));
+    if (button) button.disabled = false;
   }
 }
 window.executeBatchMove = executeBatchMove;
@@ -3150,7 +3264,7 @@ async function executeBatchUninstall() {
     const res = await fetch("/api/storage/batch-uninstall", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ packages: packages, keep_saves: keepSaves })
+      body: JSON.stringify({ packages: packages, keep_saves: keepSaves, device_id: state.storage.activeDeviceId })
     });
     const data = await res.json();
 
@@ -3164,6 +3278,7 @@ async function executeBatchUninstall() {
         showToast((failed.length === 1 ? failed[0].error
           : `${failed.length} games were not uninstalled (${failed.map(r => r.title || r.package).join(", ")}). ${failed[0].error}`) + hint, "error");
       }
+      (data.results || []).filter(r => r.warning).forEach(r => showToast(r.warning, "warning"));
       closeBatchModal();
       // Games kept because their backup failed stay selected, to try again without the backup.
       deselectAllStorageGames();
@@ -3578,32 +3693,94 @@ async function loadMirrorStatus() {
     const url = document.getElementById("mirror-modal-url");
     const count = document.getElementById("mirror-modal-count");
     const clearBtn = document.getElementById("btn-clear-mirror");
+    const check = document.getElementById("mirror-enabled-check");
+    const testBtns = ["btn-test-mirror", "btn-modal-test"].map(id => document.getElementById(id)).filter(Boolean);
 
-    if (data.active_base_url) {
+    state.mirrorEnabled = data.enabled === true;
+    updateCatalogHint();
+    if (check) check.checked = state.mirrorEnabled;
+    testBtns.forEach(btn => { btn.disabled = !state.mirrorEnabled; });
+    if (clearBtn) clearBtn.style.display = data.has_custom_mirror ? "" : "none";
+    if (state.mirrorEnabled) {
       if (badge) {
-        badge.textContent = "vrSrc Mirror";
+        badge.textContent = "On";
         badge.style.background = "rgb(var(--accent-rgb) / 0.12)";
         badge.style.color = "var(--accent-cyan)";
         badge.style.border = "1px solid rgb(var(--accent-rgb) / 0.3)";
       }
-      if (text) text.textContent = `Mirror configured: ${data.active_base_url}`;
+      if (text) text.textContent = `On: ${data.active_base_url}`;
       if (url) url.textContent = data.active_base_url;
-      if (clearBtn) clearBtn.style.display = "";
     } else {
       if (badge) {
-        badge.textContent = "Built-in Catalog";
+        badge.textContent = "Off";
         badge.style.background = "rgb(var(--fg-rgb) / 0.08)";
         badge.style.color = "var(--text-muted)";
         badge.style.border = "none";
       }
-      if (text) text.textContent = "Using FrameLoad built-in catalog. Configure a VRP-compatible mirror for full live game access.";
-      if (url) url.textContent = "None (built-in catalog)";
-      if (clearBtn) clearBtn.style.display = "none";
+      if (text) text.textContent = data.has_custom_mirror ? "Off. The mirror config you applied is kept." : "";
+      if (url) url.textContent = "Off";
     }
     if (count) count.textContent = `${data.catalog_game_count.toLocaleString()} games`;
   } catch (e) {
     console.warn("Mirror status load failed:", e);
   }
+}
+
+// The one switch for the VR game mirror. It is off until the player turns it on here.
+let mirrorSwitching = false;
+async function setMirrorEnabled(enabled) {
+  const check = document.getElementById("mirror-enabled-check");
+  if (mirrorSwitching) {  // a second press while the first is on its way; disabling the box would drop its focus
+    if (check) check.checked = !enabled;
+    return;
+  }
+  mirrorSwitching = true;
+  try {
+    const data = await apiPost("/api/mirrors/enabled", { enabled });
+    if (data.saved === false) showToast(`The VR game mirror is off.${canceledDownloads(data)} ${data.message}`, "warning");
+    else showToast(data.enabled ? "The VR game mirror is on. Press Sync Catalog in Browse to load its games."
+      : `The VR game mirror is off.${canceledDownloads(data)}`, "success");
+  } catch (e) {
+    if (check) check.checked = !enabled;
+    showToast(`Error: ${e.message}`, "error");
+  } finally {
+    mirrorSwitching = false;
+  }
+  await mirrorChanged();
+}
+
+function canceledDownloads(data) {
+  const n = data.canceled_downloads || 0;
+  return n ? ` ${n} download${n === 1 ? " was" : "s were"} canceled.` : "";
+}
+
+// After the mirror was turned on or off, or its config changed: every place that shows its games.
+async function mirrorChanged() {
+  await loadMirrorStatus();
+  if (state.catalog.kind !== "flat") loadCatalog();
+  checkForUpdates(false);
+}
+
+function showMirrorManager() {
+  goToTab("system");
+  const check = document.getElementById("mirror-enabled-check");
+  if (!check) return;
+  const show = () => check.closest(".sys-card").scrollIntoView({ block: "center" });
+  show();
+  const loading = new ResizeObserver(show);  // the cards above it still load and push it down
+  loading.observe(document.getElementById("tab-system"));
+  const settled = () => loading.disconnect();
+  setTimeout(settled, 1500);
+  ["wheel", "pointerdown", "keydown"].forEach(e => window.addEventListener(e, settled, { once: true, passive: true }));
+  check.focus({ preventScroll: true });
+  if (window.gamepadNav && window.gamepadNav.setFocus) window.gamepadNav.setFocus(check);  // A presses the switch
+}
+
+function browseFlatApps() {
+  const select = document.getElementById("catalog-kind-select");
+  if (!select) return;
+  select.value = "flat";
+  select.dispatchEvent(new Event("change"));
 }
 
 function openMirrorModal() {
@@ -3699,7 +3876,7 @@ async function applyMirrorConfig() {
         resultEl.style.color = "var(--accent-cyan)";
         resultEl.textContent = `${data.message} Press Sync Catalog in Browse to load the games.`;
       }
-      loadMirrorStatus();
+      mirrorChanged();
     } else {
       showToast(data.error || "Failed to apply config", "error");
       if (resultEl) {
@@ -3759,16 +3936,17 @@ async function testMirrorConnection() {
   } catch (e) {
     showToast(`Error: ${e.message}`, "error");
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "Test Connection"; }
+    if (btn) { btn.disabled = !state.mirrorEnabled; btn.textContent = "Test Connection"; }
   }
 }
 
 async function clearMirrorConfig() {
-  if (!confirm("Reset to built-in catalog? This will remove your mirror config.")) return;
+  if (!await confirmDialog("Remove your mirror config?", "The VR game mirror is turned off as well, and downloads still coming from it are canceled.",
+    { yes: "Remove", danger: true })) return;
   try {
     const data = await apiPost("/api/mirrors/clear", {});
-    showToast(data.message || "Mirror cleared", "success");
-    loadMirrorStatus();
+    showToast((data.message || "Mirror cleared") + canceledDownloads(data), data.saved === false ? "warning" : "success");
+    mirrorChanged();
     const resultEl = document.getElementById("mirror-test-result");
     if (resultEl) resultEl.style.display = "none";
     closeMirrorModal();
@@ -3783,6 +3961,9 @@ document.addEventListener("DOMContentLoaded", () => {
 });
 
 // Expose globally
+window.setMirrorEnabled = setMirrorEnabled;
+window.showMirrorManager = showMirrorManager;
+window.browseFlatApps = browseFlatApps;
 window.openMirrorModal = openMirrorModal;
 window.closeMirrorModal = closeMirrorModal;
 window.applyMirrorConfig = applyMirrorConfig;
@@ -4108,6 +4289,7 @@ async function loadPortingStatus() {
     if (!ready && !st.job && st.setup_error) parts.push(`The last setup attempt failed: ${st.setup_error} FrameLoad tries again later, or press Set Up Now.`);
     else if (!ready && !st.job && st.auto_setup) parts.push("The tools are downloaded in the background shortly after FrameLoad starts, or as soon as a game needs them.");
     if (waiting.length) parts.push(`Waiting to be ported after setup: ${waiting.join(", ")}.`);
+    if (st.ignored_command) parts.push(`config.json names a FramePort program under porting.frameport_cli (${st.ignored_command}). It is not used any more. If you set it yourself, rename it to porting.frameport_command. If you did not, remove the devices you do not know under Phone & PC Access.`);
     if (detail) detail.textContent = parts.join(" ");
     const autoCheck = document.getElementById("porting-auto-check");
     if (autoCheck) autoCheck.checked = st.auto !== false;
@@ -4318,6 +4500,7 @@ async function setPortingAuto(enabled) {
     showToast(enabled ? "Quest games are ported automatically after installing." : "Automatic porting is off. Port & Play on a game ports it when you ask.", "info");
   } catch (e) {
     showToast(e.message, "error");
+    loadPortingStatus();  // the box shows what is saved
   }
 }
 window.setPortingAuto = setPortingAuto;
@@ -4326,10 +4509,10 @@ async function setPortingAutoSetup(enabled) {
   try {
     await apiPost("/api/porting/settings", { auto_setup: !!enabled });
     showToast(enabled ? "FrameLoad downloads and updates the porting tools by itself." : "Automatic download is off. Use Set Up Now when you want the tools.", "info");
-    loadPortingStatus();
   } catch (e) {
     showToast(e.message, "error");
   }
+  loadPortingStatus();
 }
 window.setPortingAutoSetup = setPortingAutoSetup;
 
@@ -4963,6 +5146,7 @@ async function saveCompatList() {
     }));
   } catch (e) {
     showToast(`Could not save: ${e.message}`, "error");
+    loadCompatList();
   }
 }
 
@@ -4982,7 +5166,8 @@ function renderCommunityNotice(el, community) {
   }
   const tips = (community.settings_text || []).map(t => `<li>${escapeHtml(t)}</li>`).join("");
   const reports = (community.version ? ` for version ${community.version}` : "")
-    + (community.reports ? ` · ${community.reports} report${community.reports === 1 ? "" : "s"}` : " · team test");
+    + (community.reports ? ` · ${community.reports} report${community.reports === 1 ? "" : "s"}`
+      : community.status === "untested" ? "" : " · team test");
   el.className = `compat-notice community-${escapeHtml(community.status)}`;
   // Only the site's own address is linked, whatever the cached list says.
   const url = typeof community.url === "string" && community.url.startsWith("https://frameload.crypto90.de/") ? community.url : "";
@@ -5342,7 +5527,12 @@ function pickDrive({ title, note, okLabel, listLabel, drives, offerDefault }) {
       list.onclick = ok.onclick = cancel.onclick = modal.onclick = null;
       if (window.gamepadNav) window.gamepadNav.updateFocusables();
       if (answer && offerDefault && makeDefault.checked) {
-        try { await apiPost("/api/storage/default", { device_id: answer }); } catch (e) { /* still installs */ }
+        try {
+          const saved = await apiPost("/api/storage/default", { device_id: answer });
+          if (!saved.success) throw new Error(saved.error);
+        } catch (e) {
+          showToast(`The install goes on, but your default drive was not changed. ${e.message}`, "warning");
+        }
       }
       resolve(answer);
     };
@@ -5525,10 +5715,10 @@ async function saveGuardSettings() {
       report_crashes: document.getElementById("guard-report").checked,
     });
     showToast("Freeze guard settings saved.", "success");
-    loadGuard();
   } catch (e) {
     showToast(e.message, "error");
   }
+  loadGuard();
 }
 window.saveGuardSettings = saveGuardSettings;
 
@@ -5571,6 +5761,7 @@ async function setKeepAwakeWhileBusy(enabled) {
     renderKeepAwake(await apiPost("/api/power/settings", { while_busy: !!enabled }));
   } catch (e) {
     showToast(e.message, "error");
+    loadKeepAwake();
   }
 }
 window.setKeepAwakeWhileBusy = setKeepAwakeWhileBusy;
@@ -6026,6 +6217,7 @@ function skinContext() {
     device: deviceStatus(),
     esc: escapeHtml,
     arg: jsArg,
+    cssUrl,
     icon,
     art: artUrl,
     played: playedLabel,

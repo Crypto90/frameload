@@ -235,6 +235,83 @@ class TestClassify(unittest.TestCase):
         self.assertEqual(res["cause"], "The APK has no launcher activity")
         self.assertIn("LAUNCHER", res["advice"])
 
+    def test_a_log_line_alone_does_not_make_a_played_game_a_failed_start(self):
+        # Unity asks for OpenXR 1.1 first and goes on with 1.0; an optional Meta library or data file is missing.
+        asks = lc(2, 1234, "E", "OpenXR", "xrCreateInstance: XR_ERROR_API_VERSION_UNSUPPORTED")
+        for line in (asks, lc(2, 1234, "E", "Unity", 'dlopen failed: library "libovrplatformloader.so" not found'),
+                     lc(2, 1234, "W", "Unity", "Unable to find OBB"), "Early-exit"):
+            res = self.outcome([START_PROC, line, PACING], end=4600)
+            self.assertEqual((res["outcome"], res["popup"]), ("quit", False), line)
+            notes = [f for f in res["findings"] if f["title"] in sessions.START_FAILURES]
+            self.assertEqual([f["severity"] for f in notes], ["warn"], line)  # kept, no longer as the reason
+        # The picture was only seen by the guard (Lepton's copy of the log had stopped).
+        self.assertEqual(self.outcome([START_PROC, asks], end=4600, guard_state={"drew": True})["outcome"], "quit")
+        # A 2D app never reports a picture: how long it ran decides.
+        self.assertEqual(self.outcome([START_PROC, asks], end=4600, is_vr=False)["outcome"], "quit")
+
+        # It never drew, or it ended soon after its start: the line is the reason, as before.
+        for kw in ({"end": 4600}, {"end": 1100}, {"end": 1100, "is_vr": False}):
+            res = self.outcome([START_PROC, asks], **kw)
+            self.assertEqual((res["outcome"], res["cause"]), ("start_failed", "The game asks for OpenXR 1.1"), kw)
+            self.assertIn(asks, res["evidence"])
+            self.assertEqual(res["findings"][0]["severity"], "error")
+        self.assertEqual(self.outcome([START_PROC, asks, PACING], end=1100)["outcome"], "start_failed")
+
+    def test_the_real_ending_decides_once_the_game_ran(self):
+        asks = lc(2, 1234, "E", "OpenXR", "xrCreateInstance: XR_ERROR_API_VERSION_UNSUPPORTED")
+        lines = [START_PROC, asks, PACING]
+        res = self.outcome(lines + [NATIVE_CRASH], crash=TOMBSTONE, end=4600)
+        self.assertEqual((res["outcome"], res["signal"]), ("crashed", "SIGSEGV"))
+        lost = lc(3000, 1234, "E", "MESA", "error: ZINK: vkQueueSubmit failed (VK_ERROR_DEVICE_LOST)")
+        self.assertEqual(self.outcome(lines + [lost], end=4600)["outcome"], "gpu_hang")
+        oom = [f"1790000100.2 kernel: Out of memory: Killed process 4321 ({PKG[-15:]}) total-vm:9000000kB"]
+        self.assertEqual(self.outcome(lines, kernel=oom, end=4600)["outcome"], "out_of_memory")
+        # The launcher's own exit code is no failed start either after an hour of play...
+        res = self.outcome([START_PROC, PACING], rc=1, end=4600)
+        self.assertEqual(res["outcome"], "quit")
+        self.assertIn("error code 1", res["cause"])
+        self.assertEqual(self.outcome([START_PROC, PACING, NATIVE_CRASH], rc=1, end=4600)["outcome"], "crashed")
+        self.assertEqual(self.outcome([START_PROC], rc=1, end=1010)["outcome"], "start_failed")
+        # ...but a launcher that says it could not start the game always means that.
+        res = self.outcome(lines, launch_error="Lepton runtime not found on this system.", rc=1, end=4600)
+        self.assertEqual((res["outcome"], res["cause"]), ("start_failed", "Lepton runtime not found on this system."))
+
+    def test_a_game_that_drew_and_ended_soon_is_judged_by_its_ending_first(self):
+        asks = lc(2, 1234, "E", "OpenXR", "xrCreateInstance: XR_ERROR_API_VERSION_UNSUPPORTED")
+        lost = lc(90, 1234, "E", "MESA", "error: ZINK: vkQueueSubmit failed (VK_ERROR_DEVICE_LOST)")
+        oom = [f"1790000100.2 kernel: Out of memory: Killed process 4321 ({PKG[-15:]}) total-vm:9000000kB"]
+        quit_crash = [lc(69, 1234, "I", "Unity", "System.exit called, status: 0"), NATIVE_CRASH]
+        for kw in ({}, {"rc": 1}):
+            for lines, more, outcome in (([lost], {}, "gpu_hang"), ([NATIVE_CRASH], {"crash": TOMBSTONE}, "crashed"),
+                                         ([], {"kernel": oom}, "out_of_memory"), (quit_crash, {}, "quit"),
+                                         ([], {}, "start_failed")):
+                res = self.outcome([START_PROC, asks, PACING, *lines], end=1095, **kw, **more)
+                self.assertEqual(res["outcome"], outcome, (kw, lines))
+                note = next(f for f in res["findings"] if f["title"] == "The game asks for OpenXR 1.1")
+                self.assertEqual(note["severity"], "error" if outcome == "start_failed" else "warn", (kw, lines))
+        # Without a picture the line stays the reason, whatever came after it.
+        res = self.outcome([START_PROC, asks, NATIVE_CRASH], crash=TOMBSTONE, end=1080)
+        self.assertEqual((res["outcome"], res["cause"]), ("start_failed", "The game asks for OpenXR 1.1"))
+
+    def test_a_picture_only_androids_own_log_tells_of_counts(self):
+        # Lepton's copy of the log ended early, and FrameLoad was down when the game ended: nobody else saw it draw.
+        asks = lc(2, 1234, "E", "OpenXR", "xrCreateInstance: XR_ERROR_API_VERSION_UNSUPPORTED")
+        system = [START_PROC, asks, PACING]
+        res = self.outcome([START_PROC, asks], system=system, end=4600)
+        self.assertEqual((res["outcome"], res["drew"]), ("quit", True))
+        crash = self.outcome([START_PROC, asks], system=system + [NATIVE_CRASH], crash=[NATIVE_CRASH], rc=1, end=4600)
+        self.assertEqual((crash["outcome"], crash["signal"]), ("crashed", "SIGSEGV"))
+
+    def test_a_broken_rule_never_loses_the_session(self):
+        from frameload.manager import launchlog
+        with patch.object(launchlog, "RULES", [(r"Early-exit(", "error", sessions.START_FAILURES[0], "")] + launchlog.RULES):
+            res = self.outcome(["Early-exit"], rc=1, end=1004)
+        self.assertEqual((res["outcome"], res["cause"]), ("start_failed", "The container stopped early"))
+        self.assertEqual(res["evidence"], ["Early-exit"])
+        with patch.object(launchlog, "diagnose", side_effect=KeyError("title")):
+            res = self.outcome([START_PROC, PACING, NATIVE_CRASH], crash=TOMBSTONE, end=1080)
+        self.assertEqual((res["outcome"], res["findings"]), ("crashed", []))
+
     def test_a_vr_game_that_ends_within_seconds_without_a_picture(self):
         res = self.outcome([START_PROC, "Exited!"], end=1008)
         self.assertEqual((res["outcome"], res["popup"]), ("closed_early", True))
@@ -288,6 +365,30 @@ class TestRecords(SessionCase):
         self.assertEqual(sessions.detail(PKG)["lines"], shown["lines"])
         self.assertIn("libgallium_dri.so", sessions.report_text(PKG))
         self.assertIsNone(sessions.finalize(PKG))  # recorded once
+
+    def test_a_game_that_needs_metas_runtime_is_recorded(self):
+        missing = lc(2, 1234, "E", "Unity", 'dlopen failed: library "libOVRPlugin.so" not found')
+        self.session([START_PROC, missing], length=20)
+        record = sessions.finalize(PKG)
+        self.assertEqual((record["outcome"], record["popup"], record["cause"]),
+                         ("start_failed", True, "The game needs Meta's runtime"))
+        self.assertEqual(record["evidence"], [missing])
+        # What Happened, Launch Log and the report all read the same line.
+        self.assertIn("Port & Play", json.dumps(sessions.detail(PKG)["findings"]))
+        self.assertIn("Port & Play", json.dumps(sessions.detail(PKG, source="live")["findings"]))
+        self.assertIn("The game needs Meta's runtime", sessions.report_text(PKG))
+
+    def test_the_compatibility_report_of_a_played_game_with_such_a_line(self):
+        from frameload.manager import compat_reports
+        asks = lc(2, 1234, "E", "OpenXR", "xrCreateInstance: XR_ERROR_API_VERSION_UNSUPPORTED")
+        drew = {"fps": 72.0, "last_frame_age": 1, "drew": True}
+        self.session([START_PROC, asks, PACING], length=3600)
+        self.assertEqual(compat_reports.rating(sessions.finalize(PKG, guard_state=drew)), "working")
+        self.session([START_PROC, asks, PACING, NATIVE_CRASH], length=3600, ago=5)
+        record = sessions.finalize(PKG, guard_state=drew)
+        self.assertEqual((record["outcome"], compat_reports.rating(record)), ("crashed", "partial"))
+        self.session([START_PROC, asks], length=3600, ago=3)  # an hour of black
+        self.assertEqual(compat_reports.rating(sessions.finalize(PKG, guard_state={"drew": False})), "broken")
 
     def test_each_gpu_hang_takes_the_next_graphics_step(self):
         from frameload.manager.tuning import TuningManager
@@ -465,6 +566,135 @@ class TestRecords(SessionCase):
         self.assertIn("no finished session recorded", text)
         self.assertIn("Android refused to install the APK", text)
         self.assertIn("App installation failed!", text)
+
+
+class TestTheGamesRecord(SessionCase):
+    """What a finished session changes on the game itself: deployment.json and the launcher of its next start."""
+
+    HANG = lc(400, 1234, "E", "MESA", "error: ZINK: vkQueueSubmit failed (VK_ERROR_DEVICE_LOST)")
+    ASKS_90 = lc(3, 1234, "I", "FrameBridge", "FrameBridge: refresh rate: app asked for 90.0 Hz, requested 90.0 Hz: "
+                                              "result -1000101000")
+
+    def setUp(self):
+        super().setUp()
+        from frameload.manager import compat_reports, quality
+        from frameload.manager.tuning import DEFAULTS, TuningManager
+        self.tuning = TuningManager
+        self.write("deployment.json", json.dumps(dict(self.dep, hand_tracking="none", settings={})))
+        for p in (patch.object(InstalledManager, "get_game", side_effect=self.stored),
+                  patch.object(TuningManager, "get_global_tuning", side_effect=lambda: DEFAULTS.copy()),
+                  patch.object(TuningManager, "recommended_settings", return_value={}),
+                  patch.object(quality, "enabled", return_value=True), patch.object(compat_reports, "report")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def stored(self, pkg=PKG):
+        try:
+            with open(os.path.join(self.base, "deployment.json"), encoding="utf-8") as f:
+                return json.load(f)
+        except OSError:
+            return None
+
+    def launcher(self):
+        with open(os.path.join(self.base, "launch.sh"), encoding="utf-8") as f:
+            return f.read()
+
+    def fixed(self, record):
+        """The dialog and the report say foveation is off: the record and the launcher must say so too."""
+        self.assertEqual((record["outcome"], record["auto_fix"]), ("gpu_hang", "foveation_off"))
+        self.assertIn("turned off Foveated rendering", record["advice"])
+        self.assertEqual(record["settings"]["foveation"], "gaze")  # what the session ran with
+        self.assertEqual(self.stored()["settings"].get("foveation"), "off")
+        self.assertIn("export VK_INSTANCE_LAYERS=''", self.launcher())
+
+    def test_the_fix_after_a_hang_survives_the_rate_the_game_asked_for(self):
+        self.session([START_PROC, self.ASKS_90, PACING, self.HANG], length=600)
+        self.fixed(sessions.finalize(PKG))
+        self.assertEqual(self.stored()["game_refresh_rate"], 90)
+        with open(os.path.join(self.base, ".refresh_rate"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "90\n")
+
+    def test_the_fix_after_a_hang_survives_automatic_quality(self):
+        self.tuning.update_dep(PKG, lambda dep: dep.update(auto_quality={"scale": 1.2}))
+        self.session([START_PROC, self.ASKS_90, PACING, self.HANG], length=600)
+        record = sessions.finalize(PKG)
+        self.fixed(record)
+        self.assertEqual(self.stored()["auto_quality"]["scale"], 1.0)
+        self.assertEqual(self.stored()["game_refresh_rate"], 90)
+        self.assertIn("back to 1.0x", record["quality"])
+
+    def test_a_hang_soon_after_the_first_picture_is_fixed_whatever_else_the_log_says(self):
+        asks = lc(2, 1234, "E", "Unity", "XR_ERROR_API_VERSION_UNSUPPORTED, trying OpenXR 1.0")
+        self.session([START_PROC, asks, PACING, self.HANG], length=95)
+        self.fixed(sessions.finalize(PKG, {"drew": True}))
+        self.session([START_PROC, asks, PACING, self.HANG], length=95, ago=5)
+        self.assertEqual(sessions.finalize(PKG, {"drew": True})["auto_fix"], "gpu_sysmem")
+
+    def test_a_session_nobody_watched_is_recorded_with_the_picture_its_log_shows(self):
+        from frameload.manager import compat_reports
+        self.session([START_PROC], length=3600)
+        self.write("logcat-main.log", "\n".join([START_PROC, PACING]) + "\n", base=self.dump)
+        record = sessions.finalize(PKG)  # caught up when FrameLoad started: no guard saw it
+        self.assertEqual((record["outcome"], record["frames"]["drew"]), ("quit", True))
+        self.assertEqual(compat_reports.rating(record), "working")
+        self.session([START_PROC], length=3600, rc=143, ago=8)  # ended with Steam's Exit game
+        record = sessions.finalize(PKG)
+        self.assertEqual((record["outcome"], record["frames"]["drew"]), ("closed_by_steam", True))
+        os.remove(os.path.join(self.dump, "logcat-main.log"))
+        self.session([START_PROC], length=3600, ago=5)
+        self.assertIsNone(sessions.finalize(PKG)["frames"]["drew"])  # nothing tells
+
+    def test_the_second_hang_takes_the_second_step(self):
+        self.session([START_PROC, self.ASKS_90, PACING, self.HANG], length=600)
+        self.fixed(sessions.finalize(PKG))
+        self.session([START_PROC, PACING, self.HANG], length=600, ago=5)
+        self.assertEqual(sessions.finalize(PKG)["auto_fix"], "gpu_sysmem")
+        self.assertEqual(self.stored()["settings"], {"foveation": "off", "gpu_driver": "sysmem"})
+        self.assertIn("sysmem", self.launcher())
+
+    def test_a_setting_saved_while_the_evidence_is_copied_is_kept(self):
+        def slow(*args, **kwargs):  # the player saves in the dashboard meanwhile
+            self.tuning.save_game_tuning(PKG, {"haptic_scale": 0.5})
+            return []
+        self.session([START_PROC, self.ASKS_90, PACING, self.HANG], length=600)
+        with patch.object(sessions, "kernel_lines", side_effect=slow):
+            self.fixed(sessions.finalize(PKG))
+        self.assertEqual(self.stored()["settings"], {"haptic_scale": 0.5, "foveation": "off"})
+        self.assertEqual(self.stored()["game_refresh_rate"], 90)
+
+        # The setting the fix is about: the player's choice stays, and no fix is claimed.
+        def chosen(*args, **kwargs):
+            self.tuning.save_game_tuning(PKG, {"gpu_driver": "nolrz"})
+            return []
+        self.session([START_PROC, PACING, self.HANG], length=600, ago=5)
+        with patch.object(sessions, "kernel_lines", side_effect=chosen):
+            record = sessions.finalize(PKG)
+        self.assertEqual((record["outcome"], record["auto_fix"]), ("gpu_hang", ""))
+        self.assertEqual(self.stored()["settings"]["gpu_driver"], "nolrz")
+
+    def test_a_game_stopped_to_be_moved_or_uninstalled_is_left_alone(self):
+        self.tuning.update_dep(PKG, lambda dep: dep.update(auto_quality={"scale": 1.2}))
+        before = self.stored()
+        slow = [lc(10 + i, 1234, "I", "FrameBridge", "FrameBridge: pacing: 40.0 fps, x") for i in range(30)]
+        for ago, kind in ((9, "move"), (6, "uninstall")):
+            _, end = self.session([START_PROC, self.ASKS_90, PACING] + slow, length=600, ago=ago)
+            sessions.mark_stop(PKG, "frameload", kind, "It was stopped.", now=end)
+            self.assertEqual(sessions.finalize(PKG)["outcome"], "stopped_frameload")
+            self.assertEqual(self.stored(), before)
+            self.assertFalse(os.path.exists(os.path.join(self.base, "launch.sh")))
+        self.session([START_PROC, self.ASKS_90, PACING] + slow, length=600, ago=3)  # any other end changes it
+        self.assertIn("resolution down", sessions.finalize(PKG)["quality"])
+        self.assertEqual((self.stored()["game_refresh_rate"], self.stored()["auto_quality"]["scale"]), (90, 1.1))
+
+    def test_a_game_uninstalled_while_its_session_is_recorded_does_not_come_back(self):
+        def uninstalled(*args, **kwargs):
+            shutil.rmtree(self.base)
+            return []
+        self.session([START_PROC, self.ASKS_90, PACING, self.HANG], length=600)
+        with patch.object(sessions, "kernel_lines", side_effect=uninstalled):
+            record = sessions.finalize(PKG)
+        self.assertEqual((record["outcome"], record["auto_fix"]), ("gpu_hang", ""))  # no fix is claimed
+        self.assertFalse(os.path.exists(self.base))
 
 
 class TestSessionRoutes(SessionCase):

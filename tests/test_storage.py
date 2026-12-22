@@ -54,14 +54,23 @@ class TestStorageManager(unittest.TestCase):
 
     def test_clean_cache(self):
         with tempfile.TemporaryDirectory() as tmp_cache:
-            with patch("frameload.manager.storage.CACHE_DIR", tmp_cache):
-                sample_file = os.path.join(tmp_cache, "temp_download.zip")
+            with patch("frameload.manager.storage.CACHE_DIR", os.path.join(tmp_cache, "cache")), \
+                    patch("frameload.catalog.downloader.DATA_DIR", os.path.join(tmp_cache, "data")):
+                releases = os.path.join(tmp_cache, "data", "releases", "0" * 32)  # one whose install failed
+                os.makedirs(releases)
+                with open(os.path.join(releases, "main.obb"), "wb") as f:
+                    f.write(b"X" * 1000)
+                kept = os.path.join(tmp_cache, "data", "keep.json")
+                open(kept, "w").close()
+                os.makedirs(os.path.join(tmp_cache, "cache"))
+                sample_file = os.path.join(tmp_cache, "cache", "temp_download.zip")
                 with open(sample_file, "wb") as f:
                     f.write(b"X" * 4096)
                 res = StorageManager.clean_cache(clear_downloads=True)
                 self.assertTrue(res["success"])
-                self.assertEqual(res["reclaimed_bytes"], 4096)
-                self.assertEqual(res["cleaned_files"], 1)
+                self.assertEqual(res["reclaimed_bytes"], 5096)
+                self.assertEqual(res["cleaned_files"], 2)
+                self.assertTrue(os.path.isfile(kept) and not os.path.exists(releases))
 
     def test_shader_caches_are_reset_on_every_drive(self):
         import json
