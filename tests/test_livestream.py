@@ -1,10 +1,21 @@
+import json
 import os
+import queue
+import shutil
+import socket
 import struct
+import subprocess
 import sys
+import tempfile
+import threading
+import time
 import unittest
+import urllib.request
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
+from frameload.server import FrameLoadApiHandler, FrameLoadHTTPServer  # noqa: E402
 from frameload.system import livestream as live  # noqa: E402
 
 
@@ -64,6 +75,164 @@ class TestLiveStream(unittest.TestCase):
         self.assertIn("libx264", text)
         self.assertIn("nice -n 10", text)
         self.assertIn("frag_duration", text)
+
+
+@unittest.skipIf(os.name == "nt" or not shutil.which("bash"), "the encoder is a bash script")
+class TestViewers(unittest.TestCase):
+    """The real stream with a stand-in encoder: a script that prints the init segment, then keyframe fragments."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.init, _ = init_segment()
+        self.fragment = moof(first_flags=0) + box("mdat", b"x" * 60000)
+        for name, data in (("init", self.init), ("fragment", self.fragment)):
+            with open(os.path.join(self.tmp, name), "wb") as f:
+                f.write(data)
+        # Runs until the file "end" exists. About 500 fragments a second: a viewer's queue is full in half a second.
+        self.script = f"cd {self.tmp}; cat init; while [ ! -e end ]; do cat fragment; sleep 0.002; done"
+        self.procs = []
+        popen = subprocess.Popen
+
+        def started(*args, **kwargs):
+            self.procs.append(popen(*args, **kwargs))
+            return self.procs[-1]
+
+        for p in (patch.object(live, "script", side_effect=lambda *a: self.script), patch.object(live, "venc", return_value=None),
+                  patch.object(live.subprocess, "Popen", side_effect=started),
+                  patch("frameload.system.screenshot.device", return_value="/dev/null")):
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(self.stop_everything)
+
+    def stop_everything(self):
+        open(os.path.join(self.tmp, "end"), "w").close()
+        for proc in self.procs:
+            proc.kill()
+            proc.wait()
+            proc.stdout.close()
+            proc.stderr.close()
+        live.LiveStream.lock = threading.Lock()  # a test that failed must not hang the next one
+        live.LiveStream.proc, live.LiveStream.viewers = None, []
+
+    def within(self, seconds, action, *args):
+        """What action returns; fails when it takes longer (a call that waits for a viewer never returns)."""
+        out = queue.Queue()
+
+        def run():
+            try:
+                out.put(action(*args))
+            except Exception as e:
+                out.put(e)
+        threading.Thread(target=run, daemon=True).start()
+        try:
+            result = out.get(timeout=seconds)
+        except queue.Empty:
+            self.fail(f"{action.__name__} hangs")
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    def watch(self, quality="720p"):
+        return self.within(8, live.LiveStream.subscribe, quality)
+
+    def wait_until(self, condition, seconds=8):
+        deadline = time.time() + seconds
+        while not condition():
+            self.assertLess(time.time(), deadline, "timed out")
+            time.sleep(0.02)
+
+    def entries(self, feed):
+        out = []
+        while not feed.empty():
+            out.append(feed.get_nowait())
+        return out
+
+    def test_a_viewer_who_stops_reading_is_dropped_and_nobody_else_notices(self):
+        init, gop, stuck = self.watch()
+        self.assertEqual((init, gop[0]), (self.init, self.fragment))
+        self.wait_until(lambda: stuck not in live.LiveStream.viewers)
+        self.wait_until(lambda: not stuck.empty())
+        self.assertEqual(self.entries(stuck), [None])  # told to reconnect, not fed 24 s of old picture first
+        _, _, feed = self.watch()  # the same stream goes on
+        self.assertEqual(feed.get(timeout=3), self.fragment)
+        self.assertEqual(len(self.procs), 1)
+        self.within(3, live.LiveStream.unsubscribe, stuck)
+        self.within(3, live.LiveStream.unsubscribe, feed)
+
+    def test_stop_another_quality_and_the_encoders_end_with_a_full_queue(self):
+        # An encoder that fills the viewer's queue exactly and then waits, so the end itself meets a full queue.
+        self.script = (f"cd {self.tmp}; cat init fragment; while [ ! -e go ]; do sleep 0.01; done; "
+                       "cat fragment fragment fragment; while [ ! -e end ]; do sleep 0.01; done")
+        go, end = os.path.join(self.tmp, "go"), os.path.join(self.tmp, "end")
+        for what in ("stop", "quality", "end"):
+            with self.subTest(what), patch.object(live, "VIEWER_QUEUE", 3):
+                feed = self.watch()[2]
+                encoder = self.procs[-1]
+                open(go, "w").close()
+                self.wait_until(feed.full)
+                if what == "stop":
+                    self.within(5, live.LiveStream.stop)
+                elif what == "quality":
+                    self.watch("480p")
+                    self.assertEqual(live.LiveStream.status()["quality"], "480p")
+                else:
+                    open(end, "w").close()
+                self.wait_until(lambda: encoder.poll() is not None)
+                self.wait_until(lambda: not feed.full())
+                self.assertEqual(self.entries(feed), [None])
+                self.within(5, live.LiveStream.stop)
+                self.assertEqual((live.LiveStream.status()["running"], live.LiveStream.viewers), (False, []))
+                for path in (go, end):
+                    if os.path.exists(path):
+                        os.remove(path)
+
+    def test_a_viewer_who_keeps_up_gets_everything_up_to_the_end(self):
+        self.script = f"cd {self.tmp}; cat init fragment; sleep 0.5; cat fragment fragment"
+        feed = self.watch()[2]
+        self.assertEqual([feed.get(timeout=5) for _ in range(3)], [self.fragment, self.fragment, None])
+
+    def test_the_encoder_stops_after_its_last_viewer_even_when_that_one_got_stuck(self):
+        with patch.object(live, "IDLE_STOP", 0.1):
+            self.watch()  # never read, never unsubscribed
+            self.wait_until(lambda: self.procs[0].poll() is not None)
+        self.assertFalse(live.LiveStream.status()["running"])
+
+    def test_a_closed_laptop_lid(self):
+        """Over a real socket: a viewer whose computer stops reading, while the connection stays open."""
+        server = FrameLoadHTTPServer(("127.0.0.1", 0), FrameLoadApiHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        port = server.server_address[1]
+        gone = []
+        unsubscribe = live.LiveStream.unsubscribe
+
+        def call(method, path):
+            request = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method,
+                                             data=b"{}" if method == "POST" else None)
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return json.loads(response.read())
+
+        def left(feed):
+            unsubscribe(feed)
+            gone.append(feed)
+
+        with patch.object(live, "VIEWER_TIMEOUT", 3), patch.object(live.LiveStream, "unsubscribe", side_effect=left):
+            lid = socket.create_connection(("127.0.0.1", port), timeout=10)
+            self.addCleanup(lid.close)
+            lid.sendall(b"GET /api/live/stream?quality=720p HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            self.assertIn(b"200 OK", lid.recv(1000))  # and from here on it reads nothing more
+            self.wait_until(lambda: live.LiveStream.sent and not live.LiveStream.viewers)
+
+            # The others, while its server thread still tries to write: a new viewer sees the picture, and Stop stops.
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/live/stream?quality=720p", timeout=10) as other:
+                wanted = self.init + self.fragment * 3
+                self.assertEqual(other.read(len(wanted)), wanted)
+                self.assertTrue(call("POST", "/api/live/stop")["success"])
+            self.assertFalse(call("GET", "/api/live/status")["running"])
+            self.wait_until(lambda: self.procs[-1].poll() is not None)
+            self.wait_until(lambda: len(gone) == 2)  # both server threads are done, the stuck one after its time limit
 
 
 if __name__ == "__main__":
