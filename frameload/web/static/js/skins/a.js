@@ -88,9 +88,9 @@
   }
 
   function img(ctx, g, slot, cls) {
-    const fallback = ctx.esc(ctx.art(g, "poster"));
+    const fallback = slot === "poster" ? "" : ctx.esc(ctx.art(g, "poster"));
     return `<img class="${cls}" src="${ctx.esc(ctx.art(g, slot))}" alt="" draggable="false" loading="lazy" decoding="async"
-      onerror="this.onerror=null; this.src='${slot === "poster" ? "/static/assets/fallback_cover.svg" : fallback}';">`;
+      data-fallback="${fallback}">`;
   }
 
   // The wide card: the running game (Resume, Stop) or the last one played (Play).

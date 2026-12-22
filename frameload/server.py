@@ -46,7 +46,7 @@ from .catalog.app_sources import BUILTIN as BUILTIN_SOURCE_IDS
 from .catalog.app_sources import AppSources, RepoCatalog, RepoUnavailable, app_origin, switch_refusal
 from .catalog.downloader import DownloadConflict, Downloader
 from .catalog.vrp_mirror import VrpMirror
-from .config import ANCHOR_DIR, Config, DATA_DIR, MIRROR_OFF, has_own_mirror, mirror_enabled
+from .config import ANCHOR_DIR, Config, DATA_DIR, MIRROR_OFF, SettingsNotSaved, has_own_mirror, mirror_enabled
 from .installer.artwork import image_extension
 from .installer import hand_tracking, placing, porting, release_script
 from .system import perf, power
@@ -76,6 +76,12 @@ from .system.steamos import (
 
 WEB_DIR = os.path.join(os.path.dirname(__file__), "web")
 MAX_BODY_BYTES = 4 * 1024 * 1024
+
+# POSTs that act on one game and need its package, besides everything under /api/installed/ (see require_package).
+ONE_GAME_ROUTES = frozenset({
+    "/api/updates/game", "/api/storage/move", "/api/porting/port", "/api/sessions/seen", "/api/sessions/save",
+    "/api/reports/github/send",
+})
 
 _mirror_lock = threading.Lock()
 _mirror_instance: Optional[VrpMirror] = None
@@ -302,7 +308,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             self.send_json({"sources": self.app_sources.summaries(), "local": self.client_is_local(),
                             "syncing": self.app_sources.syncing()})
         elif path.startswith("/api/catalog/notes/"):
-            identifier = path.replace("/api/catalog/notes/", "").strip()
+            identifier = urllib.parse.unquote(path.replace("/api/catalog/notes/", "")).strip()
             identifier = os.path.basename(identifier)
             notes = self.mirror.get_game_notes(identifier)
             self.send_json({"id": identifier, "notes": notes})
@@ -542,6 +548,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             info["auto_setup"] = porting.auto_setup_enabled()
             info["setup_error"] = porting.PortingJobs.last_error("setup")
             info["pending"] = porting.pending_games()
+            info["ignored_command"] = ignored_frameport_command()
             self.send_json(info)
         elif path.startswith("/api/porting/jobs/"):
             job = porting.PortingJobs.get(os.path.basename(path))
@@ -681,6 +688,25 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             self.send_error(HTTPStatus.NOT_FOUND)
 
     def do_POST(self) -> None:
+        try:
+            self.handle_post()
+        except SettingsNotSaved as e:  # from any route that changes a setting
+            self.send_json({"success": False, "error": str(e)}, status=HTTPStatus.INSUFFICIENT_STORAGE)
+
+    def require_package(self, path: str, body: Dict[str, Any]) -> bool:
+        """A request that acts on one game has to name it. Without a package nothing is done and the answer is 400."""
+        if path.startswith("/api/installed/artwork/"):
+            package = path.rsplit("/", 1)[-1]
+        elif path in ONE_GAME_ROUTES or (path.startswith("/api/installed/") and path != "/api/installed/stop-all"):
+            package = body.get("package")
+        else:
+            return True
+        if is_valid_package(package):
+            return True
+        self.send_json({"error": "Missing or invalid package name"}, status=HTTPStatus.BAD_REQUEST)
+        return False
+
+    def handle_post(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
@@ -692,7 +718,13 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
         if path == "/api/upload":
             self.handle_upload(urllib.parse.parse_qs(parsed.query))
             return
+        if path != "/api/pair" and not self.authorized():
+            self.discard_body()
+            self.send_json({"error": "pairing_required"}, status=HTTPStatus.UNAUTHORIZED)
+            return
         body = self.read_json_body()
+        if body is None:
+            return
         if path == "/api/pair":
             token = access.redeem(str(body.get("code", "")), str(body.get("label", "")))
             if not token:
@@ -703,9 +735,6 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             cookie = f"{access.COOKIE_NAME}={token}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict"
             self.send_json({"success": True}, headers={"Set-Cookie": cookie})
             return
-        if not self.authorized():
-            self.send_json({"error": "pairing_required"}, status=HTTPStatus.UNAUTHORIZED)
-            return
         if "package" in body and not is_valid_package(body["package"]):
             self.send_json({"error": "Invalid package name"}, status=HTTPStatus.BAD_REQUEST)
             return
@@ -713,6 +742,11 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             if not isinstance(body["packages"], list) or not all(is_valid_package(p) for p in body["packages"]):
                 self.send_json({"error": "Invalid package list"}, status=HTTPStatus.BAD_REQUEST)
                 return
+        elif path in ("/api/storage/batch-uninstall", "/api/storage/batch-move"):
+            self.send_json({"error": "Missing package list"}, status=HTTPStatus.BAD_REQUEST)
+            return
+        if not self.require_package(path, body):
+            return
 
         if path in ("/api/access/code", "/api/access/revoke"):
             # Only someone at the headset can let another device in or remove one.
@@ -720,8 +754,12 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 self.send_json({"error": "This can only be done on the headset."}, status=HTTPStatus.FORBIDDEN)
             elif path == "/api/access/code":
                 self.send_json(access.new_code())
+            elif body.get("id") and isinstance(body["id"], str):
+                self.send_json({"success": True, "removed": access.revoke(body["id"])})
+            elif body.get("all") is True:  # every device: only when it is asked for by name
+                self.send_json({"success": True, "removed": access.revoke()})
             else:
-                self.send_json({"success": True, "removed": access.revoke(str(body.get("id", "")))})
+                self.send_json({"error": "Missing device id"}, status=HTTPStatus.BAD_REQUEST)
         elif path == "/api/steam/restart":
             self.send_json(steam_session.restart_steam())
         elif path == "/api/links/confirm":
@@ -1009,15 +1047,17 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             if skin not in SKINS or daylight not in ("light", "dark"):
                 self.send_json({"error": "Unknown look"}, status=HTTPStatus.BAD_REQUEST)
                 return
-            cfg = Config.get()
-            cfg.raw.setdefault("ui", {}).update(skin=skin, daylight=daylight)
-            cfg.save()
+            with Config.lock:
+                cfg = Config.get()
+                cfg.raw.setdefault("ui", {}).update(skin=skin, daylight=daylight)
+                cfg.save()
             self.send_json({"success": True, "skin": skin, "daylight": daylight})
         elif path == "/api/ui/starting":
             # Read by the game's launcher (system/steam_ui.py) when the game shows its first picture.
-            cfg = Config.get()
-            cfg.raw.setdefault("ui", {})["close_on_vr_start"] = body.get("close_on_vr_start") is True
-            cfg.save()
+            with Config.lock:
+                cfg = Config.get()
+                cfg.raw.setdefault("ui", {})["close_on_vr_start"] = body.get("close_on_vr_start") is True
+                cfg.save()
             self.send_json({"success": True, "close_on_vr_start": cfg.raw["ui"]["close_on_vr_start"]})
         elif path == "/api/power/keep-awake":
             try:
@@ -1028,35 +1068,38 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             refresh_keep_awake(self.downloader)
             self.send_json(power.KeepAwake.status())
         elif path == "/api/power/settings":
-            cfg = Config.get()
-            cfg.raw.setdefault("power", {})["keep_awake_busy"] = bool(body.get("while_busy", True))
-            cfg.save()
+            with Config.lock:
+                cfg = Config.get()
+                cfg.raw.setdefault("power", {})["keep_awake_busy"] = bool(body.get("while_busy", True))
+                cfg.save()
             refresh_keep_awake(self.downloader)
             self.send_json({"success": True, "while_busy": keep_awake_while_busy(), **power.KeepAwake.status()})
         elif path == "/api/compat/settings":
-            self.send_json({"success": True, **compat_reports.save_settings(body)})
+            with Config.lock:
+                saved = compat_reports.save_settings(body)
+            self.send_json({"success": True, **saved})
         elif path == "/api/reports/github/settings":
             # A paired PC may set the token too: pasting it there is easier than typing it in VR.
             try:
-                self.send_json({"success": True, **github_reports.save_settings(body)})
+                with Config.lock:
+                    saved = github_reports.save_settings(body)
+                self.send_json({"success": True, **saved})
+            except SettingsNotSaved:
+                raise
             except (ValueError, OSError) as e:
                 self.send_json({"success": False, "error": str(e)}, status=HTTPStatus.BAD_REQUEST)
         elif path == "/api/reports/github/check":
             self.send_json(github_reports.check())
         elif path == "/api/reports/github/send":
             pkg = body.get("package", "")
-            if not pkg:
-                self.send_json({"error": "Missing package"}, status=HTTPStatus.BAD_REQUEST)
-                return
             self.send_json(github_reports.send(pkg, "live" if body.get("source") == "live" else "session",
                                                str(body.get("note") or "")))
         elif path == "/api/guard/settings":
-            self.send_json({"success": True, "settings": FreezeGuard.save_settings(body)})
+            with Config.lock:
+                saved = FreezeGuard.save_settings(body)
+            self.send_json({"success": True, "settings": saved})
         elif path == "/api/sessions/seen":
             pkg = body.get("package", "")
-            if not pkg:
-                self.send_json({"error": "Missing package"}, status=HTTPStatus.BAD_REQUEST)
-                return
             mute = body.get("mute")
             self.send_json({"success": sessions.acknowledge(pkg, body.get("end"),
                                                             None if mute is None else bool(mute))})
@@ -1066,7 +1109,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             pkg = body.get("package", "")
             if not self.client_is_local():
                 self.send_json({"error": "This can only be done on the headset."}, status=HTTPStatus.FORBIDDEN)
-            elif not pkg or not InstalledManager.get_game(pkg):
+            elif not InstalledManager.get_game(pkg):
                 self.send_json({"error": "Game not found"}, status=HTTPStatus.NOT_FOUND)
             else:
                 try:
@@ -1075,7 +1118,9 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 except OSError as e:
                     self.send_json({"error": f"Could not save the report: {e}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
         elif path == "/api/storage/default":
-            self.send_json(StorageManager.set_default_device(str(body.get("device_id", ""))))
+            with Config.lock:
+                res = StorageManager.set_default_device(str(body.get("device_id", "")))
+            self.send_json(res)
         elif path == "/api/storage/batch-uninstall":
             packages = body.get("packages", [])
             keep_saves = body.get("keep_saves", False)
@@ -1220,12 +1265,13 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             except porting.PortingError as e:
                 self.send_json({"error": str(e)}, status=HTTPStatus.CONFLICT)
         elif path == "/api/porting/settings":
-            cfg = Config.get()
-            porting_cfg = dict(cfg.get("porting", {}) or {})
-            for key in ("auto", "auto_setup"):
-                if key in body:
-                    porting_cfg[key] = bool(body[key])
-            cfg["porting"] = porting_cfg
+            with Config.lock:
+                cfg = Config.get()
+                porting_cfg = dict(cfg.get("porting", {}) or {})
+                for key in ("auto", "auto_setup"):
+                    if key in body:
+                        porting_cfg[key] = bool(body[key])
+                cfg["porting"] = porting_cfg
             if porting_cfg.get("auto_setup", True):
                 try:
                     porting.ensure_ready()  # switched on: fetch the tools now rather than at the next start
@@ -1257,14 +1303,14 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             mode = body.get("mode")
 
             if auto_trigger is not None or mode is not None:
-                cfg = Config.get()
-                kb_cfg = cfg.get("keyboard", {})
-                if auto_trigger is not None:
-                    kb_cfg["auto_trigger"] = bool(auto_trigger)
-                if mode is not None:
-                    kb_cfg["mode"] = str(mode)
-                cfg["keyboard"] = kb_cfg
-                cfg.save()
+                with Config.lock:
+                    cfg = Config.get()
+                    kb_cfg = cfg.get("keyboard", {})
+                    if auto_trigger is not None:
+                        kb_cfg["auto_trigger"] = bool(auto_trigger)
+                    if mode is not None:
+                        kb_cfg["mode"] = str(mode)
+                    cfg["keyboard"] = kb_cfg
 
             from .system.steamos import trigger_steam_keyboard
             res = trigger_steam_keyboard(action=action)
@@ -1295,18 +1341,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 "success": True,
                 "message": "FrameLoad uninstallation initiated. The daemon is shutting down and all traces are being removed."
             })
-        elif path == "/api/config":
-            cfg = Config.get()
-            # Where apps come from and which host names are trusted are changed at the headset only.
-            if not self.client_is_local() and any(k in ("app_sources", "server") for k in body):
-                self.send_json({"error": "This can only be done on the headset."}, status=HTTPStatus.FORBIDDEN)
-                return
-            for k, v in body.items():
-                if k != "version":  # GET adds it; it is not a setting
-                    cfg[k] = v
-            cfg.save()
-            self.send_json({"success": True, "config": cfg.raw})
-        else:
+        else:  # /api/config too: it is only read here, and each setting that can be changed has its own route
             self.send_error(HTTPStatus.NOT_FOUND)
 
     def handle_app_sources(self, path: str, body: Dict[str, Any]) -> None:
@@ -1331,6 +1366,8 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 self.send_json({"success": True})
             else:
                 self.send_error(HTTPStatus.NOT_FOUND)
+        except SettingsNotSaved:
+            raise
         except KeyError:
             self.send_json({"error": "Unknown app source"}, status=HTTPStatus.NOT_FOUND)
         except RepoUnavailable as e:
@@ -1340,16 +1377,32 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
         except Exception as e:  # a connection that broke off mid-way, and the like
             self.send_json({"error": f"The repository could not be read: {e}"}, status=HTTPStatus.BAD_GATEWAY)
 
-    def read_json_body(self) -> Dict[str, Any]:
+    def read_json_body(self) -> Optional[Dict[str, Any]]:
+        """The request's JSON object; {} for a request without a body. A body that is too large, was cut off or
+        is not a JSON object is answered here and gives None: taken as {}, it would ask for something else."""
         try:
-            content_length = int(self.headers.get("Content-Length", 0))
-            if 0 < content_length <= MAX_BODY_BYTES:
-                data = json.loads(self.rfile.read(content_length).decode("utf-8"))
-                if isinstance(data, dict):
-                    return data
-        except Exception:
-            pass
-        return {}
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if self.headers.get("Transfer-Encoding"):  # http.server does not read a chunked body
+            length = -1
+        if length == 0:
+            return {}
+        if length > MAX_BODY_BYTES:
+            self.discard_body()
+            self.send_json({"error": "This request is too large."}, status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+            return None
+        try:
+            raw = self.rfile.read(length) if length > 0 else b""
+            data = json.loads(raw.decode("utf-8")) if len(raw) == length else None
+        except (OSError, ValueError, RecursionError):
+            data = None
+        if isinstance(data, dict):
+            return data
+        self.close_connection = True
+        self.send_json({"error": "This request could not be read, so nothing was done. Try again."},
+                       status=HTTPStatus.BAD_REQUEST)
+        return None
 
     def handle_upload(self, params: Dict[str, Any]) -> None:
         """Receives one file from a paired phone or PC (raw request body) into the uploads folder."""
@@ -1512,6 +1565,12 @@ def appearance() -> Tuple[str, str]:
     return skin, ("dark" if ui.get("daylight") == "dark" else "light")
 
 
+def ignored_frameport_command() -> str:
+    """A FramePort command stored as porting.frameport_cli, its name up to v1.6.0 (see DEFAULT_CONFIG)."""
+    old = Config.get().get("porting", {}).get("frameport_cli")
+    return " ".join(str(part) for part in old) if isinstance(old, list) else str(old or "")
+
+
 def keep_awake_while_busy() -> bool:
     return bool(Config.get().get("power", {}).get("keep_awake_busy", True))
 
@@ -1628,6 +1687,9 @@ def run_server(host: str = "0.0.0.0", port: int = 5050) -> None:
             time.sleep(10)
 
     threading.Thread(target=look_after_installs, daemon=True, name="look-after-installs").start()
+    if ignored_frameport_command():
+        print(f"{YELLOW}[FrameLoad] config.json: porting.frameport_cli ({ignored_frameport_command()}) is not used any more. "
+              f"If you set it yourself, rename it to porting.frameport_command.{RESET}")
     file_manager.clean_stale_uploads()
 
     def record_missed_sessions() -> None:

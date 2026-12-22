@@ -4,11 +4,15 @@ from __future__ import annotations
 import contextlib
 import http.client
 import json
+import os
+import re
+import socket
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
+from unittest.mock import patch
 
-from frameload.server import FrameLoadApiHandler, is_trusted_host, is_valid_package
+from frameload.server import MAX_BODY_BYTES, ONE_GAME_ROUTES, FrameLoadApiHandler, is_trusted_host, is_valid_package
 
 
 class TestValidators(unittest.TestCase):
@@ -153,6 +157,86 @@ class TestRequestOrigin(unittest.TestCase):
         data = json.loads(body)
         self.assertEqual((data["success"], data["error"]), (False, "It checks its own signature."))
         launch.assert_not_called()
+
+    def raw(self, path, headers, body=b""):
+        """A request written by hand; its sending side is closed after the body, as when a phone drops off."""
+        with socket.create_connection(("127.0.0.1", self.port), timeout=10) as conn:
+            lines = [f"POST {path} HTTP/1.1", f"Host: 127.0.0.1:{self.port}", *headers, "", ""]
+            conn.sendall("\r\n".join(lines).encode() + body)
+            conn.shutdown(socket.SHUT_WR)
+            answer = b""
+            try:
+                while chunk := conn.recv(65536):
+                    answer += chunk
+            except ConnectionResetError:
+                pass  # part of the body was left unread; the answer is here already
+        head, _, text = answer.partition(b"\r\n\r\n")
+        return int(head.split()[1]), json.loads(text)
+
+    def test_a_body_that_cannot_be_read_does_nothing(self):
+        whole = json.dumps({"package": "com.some.game", "keep_saves": True}).encode()
+        bodies = {
+            "cut off": ([f"Content-Length: {len(whole) + 5}"], whole),
+            "cut off in the middle": ([f"Content-Length: {len(whole)}"], whole[:20]),
+            "nothing arrived": ([f"Content-Length: {len(whole)}"], b""),
+            "not JSON": (["Content-Length: 9"], b"package=x"),
+            "a list": (["Content-Length: 2"], b"[]"),
+            "a word": (["Content-Length: 4"], b"null"),
+            "not text": (["Content-Length: 3"], b"\xff\xfe{"),
+            "too deep": (["Content-Length: 100000"], b"[" * 100000),
+            "no number": (["Content-Length: many"], b""),
+            "less than nothing": (["Content-Length: -1"], whole),
+            "in chunks": (["Transfer-Encoding: chunked"], b"%x\r\n%s\r\n0\r\n\r\n" % (len(whole), whole)),
+        }
+        with patch("frameload.server.Uninstaller.uninstall") as uninstall, \
+                patch("frameload.server.access.revoke") as revoke, patch("frameload.server.StorageManager.clean_cache") as clean:
+            for what, (headers, body) in bodies.items():
+                for path in ("/api/installed/uninstall", "/api/access/revoke", "/api/storage/clean-cache"):
+                    status, answer = self.raw(path, headers, body)
+                    self.assertEqual(status, 400, (what, path))
+                    self.assertIn("nothing was done", answer["error"])
+            self.assertEqual(self.raw("/api/installed/uninstall", [f"Content-Length: {MAX_BODY_BYTES + 1}"])[0], 413)
+            for mock in (uninstall, revoke, clean):
+                mock.assert_not_called()
+            uninstall.return_value = {"success": True}
+            self.assertEqual(self.raw("/api/installed/uninstall", [f"Content-Length: {len(whole)}"], whole)[0], 200)
+            uninstall.assert_called_once_with("com.some.game", keep_saves=True)
+
+    def test_a_request_about_one_game_has_to_name_it(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", "frameload", "server.py"), encoding="utf-8") as f:
+            source = f.read()
+        routes = set(re.findall(r'"(/api/installed/[a-z/-]+[a-z])"', source[source.index("def handle_post"):]))
+        self.assertIn("/api/installed/uninstall", routes)
+        routes = sorted(routes - {"/api/installed/stop-all"} | ONE_GAME_ROUTES)
+        self.assertGreater(len(routes), 15)
+        for path in routes:
+            for body in (None, {}, {"pkg": "a.b"}, {"package": ""}, {"package": None}, {"package": "../x"}, {"package": ["a.b"]}):
+                self.assertEqual(self.request("POST", path, body=body)[0], 400, (path, body))
+        for path in ("/api/storage/batch-uninstall", "/api/storage/batch-move"):
+            for body in (None, {}, {"packages": None}, {"packages": "a.b"}):
+                self.assertEqual(self.request("POST", path, body=body)[0], 400, (path, body))
+        self.assertEqual(self.request("POST", "/api/installed/artwork/..", body={"slots": {}})[0], 400)
+
+    def test_requests_that_need_no_body_work_without_one(self):
+        done = {"success": True}
+        with patch("frameload.server.GameLauncher.stop_all", return_value=done), \
+                patch("frameload.server.UpdateManager.update_all_games", return_value=done), \
+                patch("frameload.server.UpdateManager.perform_app_update", return_value=done), \
+                patch("frameload.manager.guard.running_games", return_value=[]), \
+                patch("frameload.server.install_lepton_request", return_value=True), \
+                patch("frameload.server.StorageManager.clean_cache", return_value=done), \
+                patch("frameload.server.ensure_host_podman_fixes", return_value=[]):
+            # What the dashboard sends without a body, and what has always taken its defaults from an empty one.
+            for path in ("/api/downloads/clear", "/api/installed/stop-all", "/api/updates/all-games", "/api/updates/app",
+                         "/api/system/install_lepton", "/api/system/fix_keyring", "/api/storage/clean-cache"):
+                for body in (None, {}):
+                    status, _, answer = self.request("POST", path, body=body)
+                    self.assertEqual((status, json.loads(answer)["success"]), (200, True), path)
+
+    def test_both_pairing_screens_say_what_a_paired_device_may_do(self):
+        for page in ("index.html", "pair.html"):  # the headset's Phone & PC Access card, and the page the device sees
+            with open(os.path.join(os.path.dirname(__file__), "..", "frameload", "web", "templates", page), encoding="utf-8") as f:
+                self.assertRegex(f.read(), r"full control of FrameLoad and can also install and start programs on th(is|e) headset")
 
     def test_static_files_cannot_escape(self):
         self.assertEqual(self.request("GET", "/static/../server.py")[0], 404)

@@ -61,7 +61,7 @@ def _venv_cli() -> str:
 
 def find_cli() -> Optional[List[str]]:
     """The FramePort command to run: a configured one, FrameLoad's own install, or one on PATH."""
-    configured = Config.get().get("porting", {}).get("frameport_cli")
+    configured = Config.get().get("porting", {}).get("frameport_command")
     if configured:
         return [str(c) for c in configured] if isinstance(configured, list) else [str(configured)]
     if os.path.isfile(_venv_cli()):

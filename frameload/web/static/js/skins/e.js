@@ -41,7 +41,7 @@
 
   function iconImg(g, cls) {
     const fallback = esc(view.ctx.art(g, "poster"));
-    return `<img class="${cls}" src="${esc(view.ctx.art(g, "icon"))}" alt="" draggable="false" decoding="async" loading="lazy" onerror="this.onerror=null; this.src='${fallback}';">`;
+    return `<img class="${cls}" src="${esc(view.ctx.art(g, "icon"))}" alt="" draggable="false" decoding="async" loading="lazy" data-fallback="${fallback}">`;
   }
 
   function hoursText(g) {
@@ -173,7 +173,7 @@
     const lepton = isLepton(g);
     return `
       <div class="e-hero">
-        <img src="${esc(ctx.art(g, "banner"))}" alt="" draggable="false" decoding="async" onerror="this.onerror=null; this.src='${fallback}';">
+        <img src="${esc(ctx.art(g, "banner"))}" alt="" draggable="false" decoding="async" data-fallback="${fallback}">
         ${g.is_running ? `<span class="e-live"><i></i>Playing${sessionText ? ` &middot; ${sessionText}` : ""}</span>` : ""}
       </div>
       <div class="e-dbody">

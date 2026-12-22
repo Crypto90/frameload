@@ -259,13 +259,13 @@
   // The app's own launcher icon; Steam's square icon when the APK had none.
   function iconImg(ctx, g, cls) {
     const fallback = ctx.esc(ctx.art(g, "icon"));
-    return `<img class="${cls}" src="${ctx.esc(ctx.art(g, "apk_icon"))}" alt="" draggable="false" decoding="async" loading="lazy" onerror="this.onerror=null; this.src='${fallback}';">`;
+    return `<img class="${cls}" src="${ctx.esc(ctx.art(g, "apk_icon"))}" alt="" draggable="false" decoding="async" loading="lazy" data-fallback="${fallback}">`;
   }
 
   // Wide art: the hero picture as a soft backdrop with the app's icon on it, so a title never
   // appears twice and a cropped banner never cuts one off.
   function art(ctx, g) {
-    return `<img class="f-art-bg" src="${ctx.esc(ctx.art(g, "hero"))}" alt="" draggable="false" decoding="async" loading="lazy" onerror="this.onerror=null; this.src='/static/assets/fallback_cover.svg';">${iconImg(ctx, g, "f-art-ic")}`;
+    return `<img class="f-art-bg" src="${ctx.esc(ctx.art(g, "hero"))}" alt="" draggable="false" decoding="async" loading="lazy" data-fallback>${iconImg(ctx, g, "f-art-ic")}`;
   }
 
   function nowCard(g, ctx) {

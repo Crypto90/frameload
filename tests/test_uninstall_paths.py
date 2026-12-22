@@ -103,16 +103,31 @@ class TestHeadsetOnlyRoutes(unittest.TestCase):
             conn.request("POST", path, body=payload, headers={"Content-Type": "application/json",
                                                               "Content-Length": str(len(payload))})
             resp = conn.getresponse()
-            return resp.status, json.loads(resp.read() or b"{}")
+            answer = resp.read()
+            return resp.status, json.loads(answer) if resp.getheader("Content-Type", "").startswith("application/json") else {}
         finally:
             conn.close()
 
-    def test_a_paired_device_cannot_change_sources_through_the_config(self):
+    def test_nobody_can_write_the_config_as_a_whole(self):
+        import copy
         from frameload.config import Config
-        before = Config.get().raw.get("app_sources")
-        status, _ = self.post("/api/config", {"app_sources": {"custom": [{"id": "u1", "url": "https://evil.example/repo"}]}})
-        self.assertEqual(status, 403)
-        self.assertEqual(Config.get().raw.get("app_sources"), before)
+        from frameload.server import FrameLoadApiHandler
+        before = copy.deepcopy(Config.get().raw)
+        for local in (False, True):
+            with patch.object(FrameLoadApiHandler, "client_is_local", return_value=local):
+                for body in ({"app_sources": {"custom": [{"id": "u1", "url": "https://evil.example/repo"}]}},
+                             {"porting": {"frameport_command": ["sh", "-c", "true"]}}, {"server": {"allowed_hosts": ["x"]}}):
+                    self.assertEqual(self.post("/api/config", body)[0], 404)
+        self.assertEqual(Config.get().raw, before)
+
+    def test_the_porting_switches_change_nothing_else(self):
+        from frameload.config import Config
+        before = dict(Config.get()["porting"])
+        self.addCleanup(Config.get().raw.__setitem__, "porting", before)
+        with patch("frameload.server.porting.ensure_ready"):
+            status, res = self.post("/api/porting/settings", {"auto": False, "frameport_command": "/tmp/x", "frameport_cli": "/tmp/x"})
+        self.assertEqual((status, res["auto"]), (200, False))
+        self.assertEqual(Config.get()["porting"], {**before, "auto": False})
 
     def test_an_update_waits_for_running_games(self):
         with patch("frameload.manager.guard.running_games", return_value=[{"title": "Neon Drift"}]), \

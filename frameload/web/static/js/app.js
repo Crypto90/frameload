@@ -83,6 +83,23 @@ function jsArg(value) {
   return escapeHtml(JSON.stringify(String(value ?? "")));
 }
 
+// An address as a CSS url(). encodeURIComponent leaves ' ( ) alone, and escapeHtml is undone before CSS reads it.
+function cssUrl(url) {
+  return `url("${String(url ?? "").replace(/[\x00-\x20"'()\\<>]/g, ch => `%${ch.charCodeAt(0).toString(16).padStart(2, "0")}`)}")`;
+}
+
+// <img data-fallback="address">: what to show when the picture does not load, then the plain cover (also when
+// it is empty). One listener for all of them, because an address inside an onerror="..." would run as script.
+// Error events do not bubble, hence the capture phase.
+document.addEventListener("error", (e) => {
+  const img = e.target;
+  if (!(img instanceof HTMLImageElement) || img.dataset.fallback === undefined) return;
+  const next = img.dataset.fallback || "/static/assets/fallback_cover.svg";
+  if (img.dataset.fallback) img.dataset.fallback = "";
+  else delete img.dataset.fallback;
+  img.src = next;
+}, true);
+
 // --- Steam Frame On-Screen Keyboard Integration ---
 window.SteamOSK = {
   enabled: true,
@@ -676,7 +693,7 @@ function buildGameCardHTML(game, installedPkgs) {
   return `
     <div class="game-card${isFlat ? " app-card" : ""}" data-id="${escapeHtml(game.id)}" draggable="false" onclick="openGameModal(${jsArg(game.id)}, 'catalog')">
       <div class="card-poster">
-        <img src="${escapeHtml(thumbUrl)}" alt="" draggable="false" loading="lazy" decoding="async" onerror="this.onerror=null; this.src='/static/assets/fallback_cover.svg';">
+        <img src="${escapeHtml(thumbUrl)}" alt="" draggable="false" loading="lazy" decoding="async" data-fallback>
         <div class="badge-overlay">
           <span class="badge ${isFlat ? "flat" : "vr"}">${isFlat ? "2D" : "VR"}</span>
           ${isInstalled ? '<span class="badge installed">Installed</span>' : ""}
@@ -1191,7 +1208,7 @@ function renderDownloadsTab() {
       card.dataset.id = t.id;
       card.innerHTML = `
         <img class="download-thumb" src="${escapeHtml(thumb || "/static/assets/fallback_cover.svg")}" alt="" draggable="false"
-             onerror="this.onerror=null; this.src='/static/assets/fallback_cover.svg';">
+             data-fallback>
         <div class="download-body">
           <div class="download-head">
             <h3 class="download-title"></h3>
@@ -1248,7 +1265,7 @@ async function loadInstalled() {
     console.error("Error loading installed library:", err);
     container.innerHTML = `
       <div class="error-state" style="padding:40px; text-align:center;">
-        <p style="margin-bottom:12px; font-weight:600;">Failed to load installed library: ${err.message}</p>
+        <p style="margin-bottom:12px; font-weight:600;">Failed to load installed library: ${escapeHtml(err.message)}</p>
         <button class="btn-primary compact" onclick="loadInstalled()">Try Again</button>
       </div>
     `;
@@ -1333,7 +1350,7 @@ function libraryCardHtml(game) {
   return `
     <div class="game-card" data-package="${escapeHtml(game.package)}" draggable="false" onclick="openGameModal(${pkg}, 'installed')">
       <div class="card-poster">
-        <img src="${escapeHtml(libraryArt(game))}" alt="" draggable="false" decoding="async" onerror="this.onerror=null; this.src='/static/assets/fallback_cover.svg';">
+        <img src="${escapeHtml(libraryArt(game))}" alt="" draggable="false" decoding="async" data-fallback>
         <div class="badge-overlay">
           <span class="badge ${game.is_vr ? 'vr' : 'flat'}">${game.is_vr ? 'VR' : '2D'}</span>
           ${game.is_external ? '<span class="badge badge-external" title="Installed on a microSD card or USB drive">External</span>' : ''}
@@ -1359,12 +1376,12 @@ function libraryCardHtml(game) {
 }
 
 function recentCardHtml(game) {
-  const art = escapeHtml(libraryArt(game));
+  const art = libraryArt(game);
   const total = formatPlaytime(game.playtime_seconds);
   return `
     <div class="recent-card" draggable="false" onclick="openGameModal(${jsArg(game.package)}, 'installed')">
-      <div class="recent-backdrop" style="background-image:url('${art}')"></div>
-      <img class="recent-cover" src="${art}" alt="" draggable="false" decoding="async" onerror="this.onerror=null; this.src='/static/assets/fallback_cover.svg';">
+      <div class="recent-backdrop" style="background-image:${escapeHtml(cssUrl(art))}"></div>
+      <img class="recent-cover" src="${escapeHtml(art)}" alt="" draggable="false" decoding="async" data-fallback>
       <div class="recent-info">
         <div class="recent-title" title="${escapeHtml(game.title)}">${escapeHtml(game.title)}</div>
         <div class="recent-meta">${escapeHtml(playedLabel(game))}${total ? ` · ${escapeHtml(total)}` : ""}</div>
@@ -1661,7 +1678,7 @@ function openPlayOverlay(pkg = null, opts = {}) {
   const overlay = document.getElementById("play-overlay");
   const game = playGame() || { package: target, title: target };
   const art = document.getElementById("play-art");
-  art.style.backgroundImage = `url("${artUrl(game, "hero")}")`;
+  art.style.backgroundImage = cssUrl(artUrl(game, "hero"));
   const iconEl = document.getElementById("play-icon");
   iconEl.style.visibility = "";
   iconEl.onerror = () => { iconEl.style.visibility = "hidden"; };
@@ -2118,7 +2135,7 @@ function openGameModal(id, mode = "catalog") {
   state.selectedGame = game;
 
   const pkg = game.package_name || game.package;
-  const thumbUrl = game.thumbnail_url || `/api/thumbnail/${pkg}`;
+  const thumbUrl = game.thumbnail_url || `/api/thumbnail/${encodeURIComponent(pkg)}`;
   const installedGame = (state.installed || []).find(g => g.package === pkg);
 
   // Picture strip: an installed game's wide hero art (made for this shape), then its cover.
@@ -2216,7 +2233,7 @@ function openGameModal(id, mode = "catalog") {
     } else {
       notesSection.style.display = "none";
       if (mode === "catalog" && (game.id || pkg)) {
-        fetch(`/api/catalog/notes/${game.id || pkg}`)
+        fetch(`/api/catalog/notes/${encodeURIComponent(game.id || pkg)}`)
           .then(res => res.json())
           .then(data => {
             if (data.notes && data.notes.trim()) {
@@ -2662,11 +2679,11 @@ async function loadModalMods(pkg) {
           <span style="font-weight:600; color:var(--text-strong);">${escapeHtml(m.name)}</span>
           <span style="font-size:0.75rem; color:var(--text-muted); margin-left:6px;">(${m.type === 'custom_song' ? '🎵 Song' : '📦 Mod'} • ${m.size_formatted})</span>
         </div>
-        <button class="btn-secondary compact" style="color:var(--accent-danger); font-size:0.75rem; padding:2px 8px;" onclick="deleteModalMod('${pkg}', '${m.id}')">Delete</button>
+        <button class="btn-secondary compact" style="color:var(--accent-danger); font-size:0.75rem; padding:2px 8px;" onclick="deleteModalMod(${jsArg(pkg)}, ${jsArg(m.id)})">Delete</button>
       </div>
     `).join("");
   } catch (err) {
-    container.innerHTML = `<p style="color:var(--accent-danger); font-size:0.8rem;">Failed to load mods: ${err.message}</p>`;
+    container.innerHTML = `<p style="color:var(--accent-danger); font-size:0.8rem;">Failed to load mods: ${escapeHtml(err.message)}</p>`;
   }
 }
 window.loadModalMods = loadModalMods;
@@ -2998,7 +3015,7 @@ function renderStorageGames() {
     const isSelected = state.storage.selectedPackages.has(game.package);
     const thumbUrl = game.thumbnail_url || "";
     const thumbHtml = thumbUrl
-      ? `<img src="${thumbUrl}" class="storage-game-thumb" alt="" onerror="this.onerror=null; this.src='/static/assets/fallback_cover.svg';">`
+      ? `<img src="${escapeHtml(thumbUrl)}" class="storage-game-thumb" alt="" data-fallback>`
       : `<div class="storage-game-thumb" style="display:flex; align-items:center; justify-content:center; color:var(--accent-cyan);">
            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
              <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
@@ -3009,11 +3026,11 @@ function renderStorageGames() {
 
     return `
       <div class="storage-game-row ${isSelected ? 'selected' : ''}" 
-           data-package="${game.package}"
+           data-package="${escapeHtml(game.package)}"
            tabindex="0"
            role="checkbox"
            aria-checked="${isSelected}"
-           onclick="toggleStorageGameSelection('${game.package}')">
+           onclick="toggleStorageGameSelection(${jsArg(game.package)})">
         <div class="storage-game-left">
           ${thumbHtml}
           <div class="storage-game-info">
@@ -3053,7 +3070,7 @@ function toggleStorageGameSelection(pkg) {
   }
 
   // Update DOM row
-  const row = document.querySelector(`.storage-game-row[data-package="${pkg}"]`);
+  const row = document.querySelector(`.storage-game-row[data-package="${CSS.escape(pkg)}"]`);
   if (row) {
     const isSelected = state.storage.selectedPackages.has(pkg);
     row.classList.toggle("selected", isSelected);
@@ -4270,6 +4287,7 @@ async function loadPortingStatus() {
     if (!ready && !st.job && st.setup_error) parts.push(`The last setup attempt failed: ${st.setup_error} FrameLoad tries again later, or press Set Up Now.`);
     else if (!ready && !st.job && st.auto_setup) parts.push("The tools are downloaded in the background shortly after FrameLoad starts, or as soon as a game needs them.");
     if (waiting.length) parts.push(`Waiting to be ported after setup: ${waiting.join(", ")}.`);
+    if (st.ignored_command) parts.push(`config.json names a FramePort program under porting.frameport_cli (${st.ignored_command}). It is not used any more. If you set it yourself, rename it to porting.frameport_command. If you did not, remove the devices you do not know under Phone & PC Access.`);
     if (detail) detail.textContent = parts.join(" ");
     const autoCheck = document.getElementById("porting-auto-check");
     if (autoCheck) autoCheck.checked = st.auto !== false;
@@ -4480,6 +4498,7 @@ async function setPortingAuto(enabled) {
     showToast(enabled ? "Quest games are ported automatically after installing." : "Automatic porting is off. Port & Play on a game ports it when you ask.", "info");
   } catch (e) {
     showToast(e.message, "error");
+    loadPortingStatus();  // the box shows what is saved
   }
 }
 window.setPortingAuto = setPortingAuto;
@@ -4488,10 +4507,10 @@ async function setPortingAutoSetup(enabled) {
   try {
     await apiPost("/api/porting/settings", { auto_setup: !!enabled });
     showToast(enabled ? "FrameLoad downloads and updates the porting tools by itself." : "Automatic download is off. Use Set Up Now when you want the tools.", "info");
-    loadPortingStatus();
   } catch (e) {
     showToast(e.message, "error");
   }
+  loadPortingStatus();
 }
 window.setPortingAutoSetup = setPortingAutoSetup;
 
@@ -5125,6 +5144,7 @@ async function saveCompatList() {
     }));
   } catch (e) {
     showToast(`Could not save: ${e.message}`, "error");
+    loadCompatList();
   }
 }
 
@@ -5687,10 +5707,10 @@ async function saveGuardSettings() {
       report_crashes: document.getElementById("guard-report").checked,
     });
     showToast("Freeze guard settings saved.", "success");
-    loadGuard();
   } catch (e) {
     showToast(e.message, "error");
   }
+  loadGuard();
 }
 window.saveGuardSettings = saveGuardSettings;
 
@@ -5733,6 +5753,7 @@ async function setKeepAwakeWhileBusy(enabled) {
     renderKeepAwake(await apiPost("/api/power/settings", { while_busy: !!enabled }));
   } catch (e) {
     showToast(e.message, "error");
+    loadKeepAwake();
   }
 }
 window.setKeepAwakeWhileBusy = setKeepAwakeWhileBusy;
@@ -6188,6 +6209,7 @@ function skinContext() {
     device: deviceStatus(),
     esc: escapeHtml,
     arg: jsArg,
+    cssUrl,
     icon,
     art: artUrl,
     played: playedLabel,
