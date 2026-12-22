@@ -621,7 +621,11 @@ class TestRemoteDevices(TempCase):
         self.assertEqual(self.request("POST", "/api/access/revoke", {}, cookie=cookie)[0], 403)
 
         self.remote.return_value = True  # at the headset
-        self.assertEqual(self.request("POST", "/api/access/revoke", {})[0], 200)
+        # Without an id nothing is removed: a request that lost its body must not forget every device.
+        for unclear in ({}, {"id": ""}, {"id": None}, {"all": "yes"}):
+            self.assertEqual(self.request("POST", "/api/access/revoke", unclear)[0], 400, unclear)
+        self.assertEqual(len(access.devices()), 1)
+        self.assertEqual(self.request("POST", "/api/access/revoke", {"all": True})[0], 200)
         self.remote.return_value = False
         self.assertEqual(self.request("GET", "/api/tuning/presets", cookie=cookie)[0], 401)
 

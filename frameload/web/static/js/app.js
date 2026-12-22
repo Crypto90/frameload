@@ -4207,6 +4207,7 @@ async function loadPortingStatus() {
     if (!ready && !st.job && st.setup_error) parts.push(`The last setup attempt failed: ${st.setup_error} FrameLoad tries again later, or press Set Up Now.`);
     else if (!ready && !st.job && st.auto_setup) parts.push("The tools are downloaded in the background shortly after FrameLoad starts, or as soon as a game needs them.");
     if (waiting.length) parts.push(`Waiting to be ported after setup: ${waiting.join(", ")}.`);
+    if (st.ignored_command) parts.push(`config.json names a FramePort program under porting.frameport_cli (${st.ignored_command}). It is not used any more. If you set it yourself, rename it to porting.frameport_command. If you did not, remove the devices you do not know under Phone & PC Access.`);
     if (detail) detail.textContent = parts.join(" ");
     const autoCheck = document.getElementById("porting-auto-check");
     if (autoCheck) autoCheck.checked = st.auto !== false;
@@ -4417,6 +4418,7 @@ async function setPortingAuto(enabled) {
     showToast(enabled ? "Quest games are ported automatically after installing." : "Automatic porting is off. Port & Play on a game ports it when you ask.", "info");
   } catch (e) {
     showToast(e.message, "error");
+    loadPortingStatus();  // the box shows what is saved
   }
 }
 window.setPortingAuto = setPortingAuto;
@@ -4425,10 +4427,10 @@ async function setPortingAutoSetup(enabled) {
   try {
     await apiPost("/api/porting/settings", { auto_setup: !!enabled });
     showToast(enabled ? "FrameLoad downloads and updates the porting tools by itself." : "Automatic download is off. Use Set Up Now when you want the tools.", "info");
-    loadPortingStatus();
   } catch (e) {
     showToast(e.message, "error");
   }
+  loadPortingStatus();
 }
 window.setPortingAutoSetup = setPortingAutoSetup;
 
@@ -5062,6 +5064,7 @@ async function saveCompatList() {
     }));
   } catch (e) {
     showToast(`Could not save: ${e.message}`, "error");
+    loadCompatList();
   }
 }
 
@@ -5624,10 +5627,10 @@ async function saveGuardSettings() {
       report_crashes: document.getElementById("guard-report").checked,
     });
     showToast("Freeze guard settings saved.", "success");
-    loadGuard();
   } catch (e) {
     showToast(e.message, "error");
   }
+  loadGuard();
 }
 window.saveGuardSettings = saveGuardSettings;
 
@@ -5670,6 +5673,7 @@ async function setKeepAwakeWhileBusy(enabled) {
     renderKeepAwake(await apiPost("/api/power/settings", { while_busy: !!enabled }));
   } catch (e) {
     showToast(e.message, "error");
+    loadKeepAwake();
   }
 }
 window.setKeepAwakeWhileBusy = setKeepAwakeWhileBusy;
