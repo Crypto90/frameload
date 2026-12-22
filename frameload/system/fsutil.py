@@ -6,13 +6,113 @@ The owner of the home folder cannot always read, copy or delete them directly; i
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
+import json
 import os
+import re
 import shutil
 import subprocess
-from typing import Dict, List, Optional, Tuple
+import threading
+import time
+from typing import Any, Dict, Iterator, List, Optional, Tuple
+
+PACKAGE_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]{0,254}")
 
 # Filesystems that cannot hold Lepton data or Wine prefixes: no Unix owners, permissions or symlinks.
 UNSUPPORTED_FILESYSTEMS = ("vfat", "exfat", "ntfs", "ntfs3", "fuseblk", "msdos")
+
+
+def is_valid_package(value: Any) -> bool:
+    """Package ids become folder names, so they must not be able to leave the library folder."""
+    return isinstance(value, str) and bool(PACKAGE_RE.fullmatch(value)) and ".." not in value
+
+
+def write_json(path: str, data: Any, indent: Optional[int] = 2) -> None:
+    """Replaces a JSON file in one step: a full drive or a power cut leaves the old file as it was.
+    Raises OSError when it could not be written."""
+    path = os.path.realpath(path)
+    text = json.dumps(data, indent=indent)
+    tmp = f"{path}.{os.getpid()}-{threading.get_ident()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        with contextlib.suppress(OSError):
+            shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
+
+
+class GameBusy(RuntimeError):
+    """Another change to the same game is still running. The message is written for the player."""
+
+
+_changes: Dict[str, List[Any]] = {}  # package -> [thread, depth, lock file, what is being done]
+_changes_lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def game_change(package: str, action: str, wait: float = 0.0) -> Iterator[None]:
+    """Lets one change at a time work on a game's files, `frameload` commands in a terminal included.
+
+    action completes "This game is being ...": moved, uninstalled, updated, backed up. The same thread may
+    nest it (a move that backs up first). Anyone else waits up to `wait` seconds, then gets GameBusy."""
+    if not is_valid_package(package):
+        raise ValueError(f"Not a package name: {package!r}")
+    me, deadline = threading.get_ident(), time.monotonic() + wait
+    while True:
+        busy = _start_change(package, action, me)
+        if busy is None:
+            break
+        if time.monotonic() >= deadline:
+            raise GameBusy(f"This game is being {busy} right now. Try again when that is done.")
+        time.sleep(0.2)
+    try:
+        yield
+    finally:
+        with _changes_lock:
+            entry = _changes[package]
+            entry[1] -= 1
+            if not entry[1]:
+                del _changes[package]
+                if entry[2]:
+                    entry[2].close()  # also releases the lock
+
+
+def _start_change(package: str, action: str, me: int) -> Optional[str]:
+    """Takes the game's lock. Returns None, or what its holder is doing."""
+    from .. import config
+    with _changes_lock:
+        entry = _changes.get(package)
+        if entry:
+            if entry[0] != me:
+                return entry[3]
+            entry[1] += 1
+            return None
+        lock = None
+        try:
+            folder = os.path.join(config.DATA_DIR, "locks")
+            os.makedirs(folder, exist_ok=True)
+            lock = open(os.path.join(folder, package), "a+", encoding="utf-8")
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock.seek(0)
+            lock.truncate()
+            lock.write(action)
+            lock.flush()
+        except BlockingIOError:
+            lock.seek(0)
+            other = lock.read(40).strip() or "changed"
+            lock.close()
+            return other
+        except OSError:
+            pass  # e.g. a full drive, where uninstalling has to work: this process alone is guarded then
+        _changes[package] = [me, 1, lock, action]
+        return None
 
 
 def podman() -> Optional[str]:

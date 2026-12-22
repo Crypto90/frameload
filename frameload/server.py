@@ -8,7 +8,6 @@ import json
 import mimetypes
 import os
 import queue
-import re
 import socket
 import subprocess
 import sys
@@ -66,6 +65,7 @@ from .manager.tuning import TuningManager
 from .manager.uninstaller import Uninstaller
 from .manager.updates import UpdateManager
 from .system import access, steam_session
+from .system.fsutil import is_valid_package
 from .system.protocol import PendingLinks, ProtocolHandler
 from .system.steamos import (
     ensure_host_podman_fixes,
@@ -75,16 +75,10 @@ from .system.steamos import (
 
 WEB_DIR = os.path.join(os.path.dirname(__file__), "web")
 MAX_BODY_BYTES = 4 * 1024 * 1024
-PACKAGE_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]{0,254}")
 
 _mirror_lock = threading.Lock()
 _mirror_instance: Optional[VrpMirror] = None
 _local_names: Optional[frozenset] = None
-
-
-def is_valid_package(value: Any) -> bool:
-    """Package ids become folder names, so they must not be able to leave the library folder."""
-    return isinstance(value, str) and bool(PACKAGE_RE.fullmatch(value)) and ".." not in value
 
 
 def _host_name(value: str) -> str:
