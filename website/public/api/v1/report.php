@@ -1,9 +1,9 @@
 <?php
 // POST /api/v1/report.php: one finished game session from a headset whose player turned on
 // "Share compatibility reports" in FrameLoad. Nothing personal is sent; the random install id and
-// the sender's address are stored only as HMACs, the address only for rate limiting. A game nobody listed yet
-// joins the list once three headsets reported it over at least 24 hours, under its package name until as many sent the
-// same title. An optional `icon` (base64 image) waits for the owner's approval.
+// the sender's address are stored only as HMACs, the address only for rate limiting. The report changes nothing
+// public before the site has had it for 24 hours (COUNTS_AFTER). An optional `icon` (base64 image) waits for the owner's
+// approval.
 declare(strict_types=1);
 require __DIR__ . '/../../../app/bootstrap.php';
 
@@ -49,7 +49,6 @@ if ($sessionEnd < time() - 30 * 86400 || $sessionEnd > time() + 3600) {
 }
 
 $pdo = db();
-purge_old_data($pdo);
 if (game_state($pdo, $package) === 'blocked') {
     json_out(['ok' => false, 'error' => 'the list takes no reports for this game'], 403);
 }
@@ -87,7 +86,7 @@ $engine = field($in, 'engine', '/^[A-Za-z0-9 ]{0,20}$/');
 $rating = rate_report($outcome, $duration, $drew, $autoFix);
 
 $pdo->exec('BEGIN IMMEDIATE');  // waits for its turn (busy_timeout)
-// A report adds a game nobody listed yet, without a title of its own (settle_title).
+// A report adds a game nobody listed yet, without a title of its own; upkeep() lists and names it when it is time.
 $pdo->prepare("INSERT OR IGNORE INTO games (package, title, engine, updated_at, state, title_open) VALUES (?, ?, ?, ?, 'new', 1)")
     ->execute([$package, $package, $engine, time()]);
 $stmt = $pdo->prepare(<<<SQL
@@ -104,10 +103,6 @@ $stmt->execute([
     field($in, 'lepton', '/^[\w.() \-]{0,60}$/'), time(), $title,
 ]);
 $pdo->prepare('UPDATE games SET updated_at = ? WHERE package = ?')->execute([time(), $package]);
-$pdo->prepare("UPDATE games SET state = 'listed' WHERE package = ? AND state = 'new' AND
-    (SELECT COUNT(DISTINCT install_hash) >= " . LISTING_MIN_HEADSETS . ' AND MAX(created_at) - MIN(created_at) >= ' . ONE_DAY . '
-     FROM reports WHERE package = games.package)')->execute([$package]);
-settle_title($pdo, $package);
 $pdo->exec('COMMIT');
 // The game's launcher icon, which FrameLoad sends only while the list has none.
 $iconError = isset($in['icon']) ? accept_icon_upload($pdo, $package, $in['icon'], $ipHash) : 'no icon';

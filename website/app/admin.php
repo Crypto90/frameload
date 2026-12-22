@@ -9,7 +9,7 @@ if (PHP_SAPI !== 'cli') {
 require __DIR__ . '/bootstrap.php';
 
 const HELP = <<<TEXT
-    php app/admin.php                                what is new and waits for a decision
+    php app/admin.php                                what changes within 24 hours, what is new and waits for a decision
     php app/admin.php list [state]                   every game with its state (new, listed, approved, hidden, blocked)
     php app/admin.php approve <package> ...          put a game on the list, whatever the reports say, under the title
                                                      most headsets sent (rename gives it another)
@@ -57,12 +57,12 @@ function part(string $heading, array $lines): bool
 /** For a game without a title of its own: what headsets call it, with how many do. */
 function titles_sent(PDO $pdo, string $package): string
 {
-    $sent = array_map(fn($t) => "\"{$t['title']}\" ({$t['headsets']})", sent_titles($pdo, $package));
+    $sent = array_map(fn($t) => "\"{$t['title']}\" ({$t['headsets']})", sent_titles($pdo, $package, true));
     $more = count($sent) - 5;
     return 'no title yet' . ($sent ? ', sent: ' . implode(' ', array_slice($sent, 0, 5)) : '') . ($more > 0 ? " and $more more" : '');
 }
 
-/** One line per game: package, title, headsets and when the last report came. */
+/** One line per game, by package: its title, headsets and when the last report came. */
 function game_lines(PDO $pdo, string $where): array
 {
     $lines = [];
@@ -73,7 +73,7 @@ function game_lines(PDO $pdo, string $where): array
     SQL) as $row) {
         $title = $row['title_open'] ? titles_sent($pdo, $row['package'])
             : '"' . clean_title($row['title'], $row['package']) . '"';
-        $lines[] = sprintf('%-9s %s  %s, %d headset%s%s', $row['state'], $row['package'], $title,
+        $lines[$row['package']] = sprintf('%-9s %s  %s, %d headset%s%s', $row['state'], $row['package'], $title,
             $row['headsets'], (int)$row['headsets'] === 1 ? '' : 's',
             $row['last_report'] ? ', last report ' . date('Y-m-d H:i', (int)$row['last_report']) : '');
     }
@@ -85,10 +85,55 @@ function values(array $settings): string
     return implode(' ', array_map(fn($k, $v) => "$k=$v", array_keys($settings), $settings)) ?: 'unchanged settings';
 }
 
+/** Settings learnt for a game, by version. */
+function learnt(array $game): string
+{
+    $byVersion = $game['settings_by_version'];
+    return implode(', ', array_map(fn($version, $s) => "version $version " . values($s), array_keys($byVersion), $byVersion)) ?: 'none';
+}
+
+/** What FrameLoad shows for a game: its status, and that of each version named beside it. */
+function statuses(array $game): array
+{
+    $named = array_filter($game['status_by_version'], fn($v) => $v['decides']);
+    return ['status' => $game['status']] + array_map(fn($v) => $v['status'], $named);
+}
+
+/** What changes for a game when it goes from $was to $soon: results that showed so far, and learnt settings. */
+function changes(array $was, array $soon): string
+{
+    $changes = [];
+    [$old, $new] = [statuses($was), statuses($soon)];
+    foreach ($new + $old as $version => $_) {
+        [$from, $to] = [$old[$version] ?? $was['status'], $new[$version] ?? $soon['status']];
+        if ($from !== $to && $from !== 'untested') {
+            $changes["$from -> $to"][] = $version === 'status' ? 'status' : "version $version";
+        }
+    }
+    if ($was['settings'] != $soon['settings']
+        || array_filter($was['settings_by_version']) != array_filter($soon['settings_by_version'])) {
+        $changes[learnt($was) . ' -> ' . learnt($soon)][] = 'learnt settings';
+    }
+    return implode('; ', array_map(fn($what, $change) => implode(', ', $what) . " $change", $changes, array_keys($changes)));
+}
+
 function overview(PDO $pdo): void
 {
-    $any = part('New games, not shown until ' . LISTING_MIN_HEADSETS . ' headsets reported them over 24 hours or you approve them',
-        game_lines($pdo, "g.state = 'new'"));
+    $games = games_with_status();
+    $lines = [];
+    $soon = games_with_status(null, true);
+    foreach ($soon as $package => $game) {
+        $was = $games[$package] ?? ['status' => 'untested', 'status_by_version' => [], 'settings' => [], 'settings_by_version' => []];
+        $changes = changes($was, $game);
+        if ($changes !== '') {
+            $lines[] = sprintf('%s  "%s", %d headsets: %s', $package, $game['title'], $game['reports'], $changes);
+        }
+    }
+    $any = part('Changes within 24 hours, when the waiting reports count: delete, hide or block a game to stop it', $lines);
+    $new = game_lines($pdo, "g.state = 'new'");
+    $any = part('New games, on the list within 24 hours: block what should not be there', array_intersect_key($new, $soon)) || $any;
+    $any = part('New games, not shown until ' . LISTING_MIN_HEADSETS . ' headsets reported them or you approve them',
+        array_diff_key($new, $soon)) || $any;
     $any = part('On the list without your word: approve, hide or block',
         game_lines($pdo, "g.state = 'listed' AND g.curated_status IS NULL")) || $any;
 
@@ -103,16 +148,14 @@ function overview(PDO $pdo): void
 
     $results = $settings = $used = [];
     $derived = derived_settings($pdo);
-    foreach (games_with_status() as $package => $game) {
+    foreach ($games as $package => $game) {
         if ($game['curated'] !== null && $game['reports'] >= STATUS_MIN_HEADSETS
             && ($game['community'] !== $game['curated'] || $game['status'] !== $game['curated'])) {
             $results[] = sprintf('%s  "%s": team %s, %d headsets %s, shown as %s', $package, $game['title'],
                 $game['curated'], $game['reports'], $game['community'], $game['status']);
         }
-        $learnt = $game['settings_by_version'];
-        if (array_filter($learnt)) {
-            $used[] = sprintf('%s  "%s": %s', $package, $game['title'], implode(', ',
-                array_map(fn($version, $s) => "version $version " . values($s), array_keys($learnt), $learnt)));
+        if (array_filter($game['settings_by_version'])) {
+            $used[] = sprintf('%s  "%s": %s', $package, $game['title'], learnt($game));
             continue;
         }
         $team = team_settings($game['settings']);
@@ -158,7 +201,7 @@ function decide(PDO $pdo, string $command, string $package): string
         case 'approve':
         case 'show':
             $set('approved');
-            settle_title($pdo, $package, true);
+            set_title($pdo, $package, sent_titles($pdo, $package, true)[0]['title'] ?? $package);
             return 'on the list as "' . games_with_status([$package])[$package]['title'] . '"';
         case 'hide':
             $set('hidden');
