@@ -14,14 +14,15 @@ purge_old_data(db());
 $games = [];
 foreach (games_with_status($packages) as $package => $game) {
     // Released FrameLoad versions take a version's own status from three headsets on: for a game the team tested,
-    // only versions whose reports outvote the team's test are named here.
-    $versions = array_filter($game['status_by_version'], fn($v) => $v['decides'] || $game['curated'] === null);
+    // only versions with enough reports to decide beside the team's test are named here.
+    $versions = array_filter($game['status_by_version'], fn($v) => $v['decides']);
     $icon = icon_answer($package, $game['icon_blocked']);
     $games[$package] = [
         'title' => $game['title'],
         'status' => $game['status'],
         'label' => STATUSES[$game['status']]['label'],
-        'note' => $game['note'],
+        // Released versions show an untested game as "team test": the note says what it really is.
+        'note' => $game['note'] ?: ($game['status'] === 'untested' ? STATUSES['untested']['blurb'] : ''),
         'settings' => (object)$game['settings'],
         // Per version code, each headset's latest session of it counting once; status_version names the version
         // the status is about when enough headsets played the newest one.

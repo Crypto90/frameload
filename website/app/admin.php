@@ -11,7 +11,8 @@ require __DIR__ . '/bootstrap.php';
 const HELP = <<<TEXT
     php app/admin.php                                what is new and waits for a decision
     php app/admin.php list [state]                   every game with its state (new, listed, approved, hidden, blocked)
-    php app/admin.php approve <package> ...          put a game on the list, whatever the reports say
+    php app/admin.php approve <package> ...          put a game on the list, whatever the reports say, under the title
+                                                     most headsets sent (rename gives it another)
     php app/admin.php show <package> ...             the same word for a game that was hidden or blocked
     php app/admin.php hide <package> ...             take a game off the list; its reports are still collected
     php app/admin.php block <package> ...            take a game off the list and refuse its reports from now on
@@ -25,6 +26,7 @@ const HELP = <<<TEXT
     TEXT;
 
 const NEW_LIMIT = 200; // lines per part of the overview
+const STATES = ['new', 'listed', 'approved', 'hidden', 'blocked'];
 
 function in_team_list(string $package): bool
 {
@@ -52,17 +54,27 @@ function part(string $heading, array $lines): bool
     return (bool)$lines;
 }
 
+/** For a game without a title of its own: what headsets call it, with how many do. */
+function titles_sent(PDO $pdo, string $package): string
+{
+    $sent = array_map(fn($t) => "\"{$t['title']}\" ({$t['headsets']})", sent_titles($pdo, $package));
+    $more = count($sent) - 5;
+    return 'no title yet' . ($sent ? ', sent: ' . implode(' ', array_slice($sent, 0, 5)) : '') . ($more > 0 ? " and $more more" : '');
+}
+
 /** One line per game: package, title, headsets and when the last report came. */
 function game_lines(PDO $pdo, string $where): array
 {
     $lines = [];
     foreach ($pdo->query(<<<SQL
-        SELECT g.package, g.title, g.state, COUNT(DISTINCT r.install_hash) AS headsets, MAX(r.created_at) AS last_report
+        SELECT g.package, g.title, g.title_open, g.state, COUNT(DISTINCT r.install_hash) AS headsets, MAX(r.created_at) AS last_report
         FROM games g LEFT JOIN reports r ON r.package = g.package
         WHERE $where GROUP BY g.package ORDER BY headsets DESC, last_report DESC, g.package
     SQL) as $row) {
-        $lines[] = sprintf('%-9s %s  "%s", %d headset%s%s', $row['state'], $row['package'],
-            clean_title($row['title'], $row['package']), $row['headsets'], (int)$row['headsets'] === 1 ? '' : 's',
+        $title = $row['title_open'] ? titles_sent($pdo, $row['package'])
+            : '"' . clean_title($row['title'], $row['package']) . '"';
+        $lines[] = sprintf('%-9s %s  %s, %d headset%s%s', $row['state'], $row['package'], $title,
+            $row['headsets'], (int)$row['headsets'] === 1 ? '' : 's',
             $row['last_report'] ? ', last report ' . date('Y-m-d H:i', (int)$row['last_report']) : '');
     }
     return $lines;
@@ -75,7 +87,7 @@ function values(array $settings): string
 
 function overview(PDO $pdo): void
 {
-    $any = part('New games, not shown until ' . LISTING_MIN_HEADSETS . ' headsets report them or you approve them',
+    $any = part('New games, not shown until ' . LISTING_MIN_HEADSETS . ' headsets reported them over 24 hours or you approve them',
         game_lines($pdo, "g.state = 'new'"));
     $any = part('On the list without your word: approve, hide or block',
         game_lines($pdo, "g.state = 'listed' AND g.curated_status IS NULL")) || $any;
@@ -89,13 +101,19 @@ function overview(PDO $pdo): void
     }
     $any = part('Icons to look at: icon-approve or icon-remove', $icons) || $any;
 
-    $results = $settings = [];
+    $results = $settings = $used = [];
     $derived = derived_settings($pdo);
     foreach (games_with_status() as $package => $game) {
         if ($game['curated'] !== null && $game['reports'] >= STATUS_MIN_HEADSETS
             && ($game['community'] !== $game['curated'] || $game['status'] !== $game['curated'])) {
             $results[] = sprintf('%s  "%s": team %s, %d headsets %s, shown as %s', $package, $game['title'],
                 $game['curated'], $game['reports'], $game['community'], $game['status']);
+        }
+        $learnt = $game['settings_by_version'];
+        if (array_filter($learnt)) {
+            $used[] = sprintf('%s  "%s": %s', $package, $game['title'], implode(', ',
+                array_map(fn($version, $s) => "version $version " . values($s), array_keys($learnt), $learnt)));
+            continue;
         }
         $team = team_settings($game['settings']);
         if ($team && isset($derived[$package]) && $derived[$package]['settings'] != $team) {
@@ -106,6 +124,8 @@ function overview(PDO $pdo): void
     $any = part("Reports that see a team result differently: test again, then change app/seed.php", $results) || $any;
     $any = part("Settings learnt from reports that differ from the team's: not used unless you put them into app/seed.php",
         $settings) || $any;
+    $any = part('Settings learnt from reports, which FrameLoad applies: to set your own, put the game into app/seed.php with them',
+        $used) || $any;
     if (!$any) {
         say('Nothing waits for a decision.');
     }
@@ -119,7 +139,7 @@ function decide(PDO $pdo, string $command, string $package): string
     }
     $state = game_state($pdo, $package);
     if ($command === 'block' && $state === null) { // blocked before anybody reports it
-        $pdo->prepare("INSERT INTO games (package, title, updated_at, state) VALUES (?, ?, ?, 'blocked')")
+        $pdo->prepare("INSERT INTO games (package, title, updated_at, state, title_open) VALUES (?, ?, ?, 'blocked', 1)")
             ->execute([$package, $package, time()]);
         return 'blocked';
     }
@@ -138,7 +158,8 @@ function decide(PDO $pdo, string $command, string $package): string
         case 'approve':
         case 'show':
             $set('approved');
-            return 'on the list';
+            settle_title($pdo, $package, true);
+            return 'on the list as "' . games_with_status([$package])[$package]['title'] . '"';
         case 'hide':
             $set('hidden');
             return 'off the list, reports are still collected';
@@ -181,13 +202,27 @@ function decide(PDO $pdo, string $command, string $package): string
 function main(array $args): int
 {
     $command = array_shift($args) ?? 'new';
+    if ($command === 'list' && $args && !in_array($args[0], STATES, true)) {
+        say("{$args[0]}: no such state\n");
+        $command = '';
+    }
     $decisions = ['approve', 'show', 'hide', 'block', 'delete', 'icon-approve', 'icon-remove', 'icon-allow'];
     if (!in_array($command, ['new', 'list'], true)
         && !($command === 'rename' && count($args) >= 2) && !(in_array($command, $decisions, true) && $args)) {
         echo HELP;
         return $command === 'help' ? 0 : 1;
     }
-    $pdo = db();
+    try {
+        $config = APP_DIR . '/../config.php';
+        if (is_file($config) && !is_readable($config)) {
+            throw new RuntimeException('config.php cannot be read');
+        }
+        $pdo = db();
+    } catch (RuntimeException $e) { // PDOException too: started by a user who may not write the database
+        say('Cannot open the database: ' . $e->getMessage());
+        say('Run this as the user PHP runs as, for example: sudo -u www-data php app/admin.php');
+        return 1;
+    }
     if ($command === 'new') {
         overview($pdo);
         return 0;
@@ -210,7 +245,7 @@ function main(array $args): int
             say("$package: this game is in the team's list, change its title in app/seed.php");
             return 1;
         }
-        $pdo->prepare('UPDATE games SET title = ? WHERE package = ?')->execute([$title, $package]);
+        $pdo->prepare('UPDATE games SET title = ?, title_open = 0 WHERE package = ?')->execute([$title, $package]);
         say("$package: now \"$title\"");
         return 0;
     }
