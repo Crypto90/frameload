@@ -7,6 +7,11 @@ return [
     // 'db_path' => __DIR__ . '/data/frameload.sqlite',
     // 'reports_per_hour_per_ip' => 120,
     // 'reports_per_hour_per_install' => 60,
+    // 'icon_uploads_per_hour_per_ip' => 40,
+    // 'site_url' => 'https://frameload.crypto90.de', // the site's own address, for the links in its answers
+    // Behind a reverse proxy: the proxy's own addresses. Without them all visitors share the hourly limits, because all
+    // requests come from the proxy. Name only proxies that are yours: what they say about the sender is believed.
+    // 'trusted_proxies' => ['127.0.0.1', '::1'],
 
     // The legal notice (Impressum, § 5 DDG) and the privacy page (Datenschutz, GDPR) name who runs the site.
     // They stay out of the public repository: fill them in here, on the server.

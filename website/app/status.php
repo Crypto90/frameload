@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 // Outcomes FrameLoad's session records use (frameload/manager/sessions.py).
 const NORMAL_ENDS = ['quit', 'stopped_player', 'stopped_frameload', 'closed_by_steam'];
-const FAILED_STARTS = ['start_failed', 'closed_early', 'could_not_start'];
+const FAILED_STARTS = ['start_failed', 'closed_early'];
 const KNOWN_OUTCOMES = [
     'quit', 'stopped_player', 'stopped_frameload', 'closed_by_steam', 'start_failed', 'closed_early',
     'crashed', 'gpu_hang', 'out_of_memory', 'guard_memory', 'guard_frozen', 'interrupted',
@@ -18,6 +18,7 @@ const STATUS_MIN_HEADSETS = 3;     // headsets before results are published, for
 const LISTING_MIN_HEADSETS = 3;    // headsets that reported a new game before it is listed, or sent a title before it is shown
 const TEAM_MIN_HEADSETS = 5;       // headsets with another result than the team's before it replaces the team's
 const SETTINGS_MIN_HEADSETS = 5;   // headsets that played well with settings before the site recommends them
+const NEWEST_MIN_SHARE = 0.2;      // of a game's headsets, how many played a version before it speaks for the game
 const NO_VOTES = ['working' => 0, 'partial' => 0, 'broken' => 0];
 
 /** One session: working, partial or broken. */
@@ -55,12 +56,22 @@ function status_from_votes(array $votes): string
 // value that means "unchanged". A report from before a key existed ran with that value.
 const SETTING_DEFAULTS = ['foveation' => 'gaze', 'gpu_driver' => 'default'];
 // How a session speaks for the settings it ran with: a hang, crash or freeze is against them.
-const AGAINST_SETTINGS = ['gpu_hang', 'crashed', 'guard_frozen', 'start_failed', 'closed_early', 'could_not_start'];
+const AGAINST_SETTINGS = ['gpu_hang', 'crashed', 'guard_frozen', 'start_failed', 'closed_early'];
 
 /** SQL condition for the reports that count; $waiting: as if those that still wait for COUNTS_AFTER counted, too. */
 function counting(bool $waiting = false): string
 {
     return sprintf('created_at BETWEEN %d AND %d', time() - REPORT_WINDOW, time() - ($waiting ? 0 : COUNTS_AFTER));
+}
+
+/**
+ * SQL condition for a short look: the game showed its picture and was closed normally within MIN_PLAY_SECONDS, without a
+ * fix. It says nothing about how the game runs, so the headset's report before it goes on speaking.
+ */
+function short_look(): string
+{
+    return "(rating = 'partial' AND auto_fix = '' AND duration < " . MIN_PLAY_SECONDS
+        . " AND outcome IN ('" . implode("', '", NORMAL_ENDS) . "'))";
 }
 
 /** SQL condition for the new games that enough headsets reported to list them. */
@@ -77,12 +88,12 @@ function among(PDO $pdo, ?array $packages): string
 }
 
 /**
- * The reports that decide: of those that count each headset's latest of a game, and of each version etc. with $per.
- * So a headset's older report stands until its newer one counts.
+ * The reports that decide: of those that count each headset's latest of a game, and of each version etc. with $per,
+ * short looks passed over. So a headset's older report stands until a newer one that says something counts.
  */
 function latest_reports(PDO $pdo, ?array $packages, bool $waiting, string $per = ''): PDOStatement
 {
-    $counting = counting($waiting) . ' ' . among($pdo, $packages);
+    $counting = counting($waiting) . ' AND NOT ' . short_look() . ' ' . among($pdo, $packages);
     return $pdo->query("SELECT package, version_code, outcome, rating, drew, fps, foveation, gpu_driver, created_at FROM reports
         WHERE id IN (SELECT MAX(id) FROM reports WHERE $counting GROUP BY package, install_hash $per)");
 }
@@ -96,6 +107,20 @@ function reports_decide(array $votes, ?string $team): bool
     $headsets = array_sum($votes);
     return $headsets >= STATUS_MIN_HEADSETS && ($team === null || status_from_votes($votes) === $team
         || $headsets - $votes[$team] >= TEAM_MIN_HEADSETS);
+}
+
+/**
+ * The version that speaks for the whole game: the newest one that enough of its headsets played (NEWEST_MIN_SHARE), so
+ * that a few reports with a made-up version code do not. $headsets: per version code, newest first. Null when there is none.
+ */
+function leading_version(array $headsets, int $all): ?string
+{
+    foreach ($headsets as $version => $played) {
+        if ($played >= STATUS_MIN_HEADSETS && $played >= $all * NEWEST_MIN_SHARE) {
+            return (string)$version;
+        }
+    }
+    return null;
 }
 
 /** The team's own values for the settings reports teach (app/seed.php). A game with any of them keeps the team's. */
@@ -148,11 +173,10 @@ function best_settings(array $combos): ?array
 }
 
 /**
- * Recommended settings learnt from reports, per game: ['settings' => for the newest version with evidence,
- * 'by_version' => [version_code => settings]]. Each headset's latest session per version and settings counts once.
- * For a game with team_settings() they are only a proposal, which app/admin.php shows the owner.
+ * Recommended settings learnt from reports: per game [version_code => settings], newest version first. Each headset's
+ * latest session per version and settings counts once.
  */
-function derived_settings(PDO $pdo, ?array $packages = null, bool $waiting = false): array
+function derived_settings(PDO $pdo, ?array $packages, bool $waiting): array
 {
     $combos = [];
     foreach (latest_reports($pdo, $packages, $waiting, ', version_code, foveation, gpu_driver') as $row) {
@@ -177,11 +201,10 @@ function derived_settings(PDO $pdo, ?array $packages = null, bool $waiting = fal
                 $byVersion[(string)$version] = $best;
             }
         }
-        if (!$byVersion) {
-            continue;
+        if ($byVersion) {
+            uksort($byVersion, fn($a, $b) => (int)$b <=> (int)$a);
+            $out[$package] = $byVersion;
         }
-        uksort($byVersion, fn($a, $b) => (int)$b <=> (int)$a);  // newest version first
-        $out[$package] = ['settings' => reset($byVersion), 'by_version' => $byVersion];
     }
     return $out;
 }
@@ -257,12 +280,13 @@ function games_with_status(?array $packages = null, bool $waiting = false): arra
                 ];
             }
         }
-        $newest = array_key_first($byVersion[$pkg] ?? []);
+        $all = array_sum($votes[$pkg] ?? []);
+        $headsets = array_map('array_sum', $byVersion[$pkg] ?? []);
+        $leading = leading_version($headsets, $all);
         $game['status_version'] = null;
-        if ($newest !== null && ($game['status_by_version'][$newest]['decides'] ?? false)) {
-            // Enough headsets on the newest version: they decide.
-            $game['status'] = $game['status_by_version'][$newest]['status'];
-            $game['status_version'] = (string)$newest;
+        if ($leading !== null && $game['status_by_version'][$leading]['decides']) {
+            $game['status'] = $game['status_by_version'][$leading]['status'];
+            $game['status_version'] = $leading;
         } else { // the team's test stands until enough reports say otherwise
             $game['status'] = $team !== null && !reports_decide($game['votes'], $team) ? $team : $game['community'];
         }
@@ -270,11 +294,16 @@ function games_with_status(?array $packages = null, bool $waiting = false): arra
         $rates = $fps[$pkg] ?? [];
         $game['fps'] = count($rates) >= STATUS_MIN_HEADSETS ? round(array_sum($rates) / count($rates)) : null;
         $game['updated'] = intdiv(max((int)$game['tested_at'], $shown ? $lastReport[$pkg] : 0), 86400) * 86400 ?: null;
-        // Settings learnt from reports, only for games the team gave none: the team's always win.
-        if (isset($derived[$pkg]) && !team_settings($game['settings'])) {
-            $game['settings_by_version'] = $derived[$pkg]['by_version'];
-            if ($derived[$pkg]['settings']) {
-                $game['settings'] += $derived[$pkg]['settings']; // beside what else the team noted ("FrameLoad x or newer")
+        // Settings learnt from reports. A version without evidence of its own gets those of the leading one that has some.
+        // Where the team gave settings, the team's stand: app/admin.php shows the owner the learnt ones as a proposal.
+        $learnt = $derived[$pkg] ?? [];
+        $headsets = array_intersect_key($headsets, $learnt);
+        $leading = leading_version($headsets, $all) ?? ($headsets ? array_search(max($headsets), $headsets, true) : '');
+        $game['learnt'] = $learnt[$leading] ?? null;
+        if ($learnt && !team_settings($game['settings'])) {
+            $game['settings_by_version'] = $learnt;
+            if ($game['learnt']) {
+                $game['settings'] += $game['learnt']; // beside what else the team noted ("FrameLoad x or newer")
                 $game['settings_source'] = 'reports';
             }
         }

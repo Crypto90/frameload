@@ -6,11 +6,12 @@ require __DIR__ . '/../app/layout.php';
 $op = operator();
 $address = array_filter([$op['name'], $op['street'], $op['city'], $op['country']]);
 
-page_start('Impressum', 'Legal notice of frameload.crypto90.de (Impressum according to § 5 DDG).', 'legal');
+page_start('Impressum', 'Legal notice of frameload.crypto90.de (Impressum according to § 5 DDG).', 'legal', '/impressum.php');
 ?>
 <section class="wrap page-narrow doc legal">
+  <div lang="de">
   <h1>Impressum</h1>
-  <p class="lead">Angaben gemäß § 5 Digitale-Dienste-Gesetz (DDG) · <a href="#english">English version below</a></p>
+  <p class="lead">Angaben gemäß § 5 Digitale-Dienste-Gesetz (DDG) · <a href="#english" lang="en">English version below</a></p>
   <?php if (!operator_ready()): ?>
   <p class="legal-missing">Die Angaben zum Betreiber fehlen noch: Name, Anschrift und E-Mail werden in <code>config.php</code> unter <code>operator</code> eingetragen.</p>
   <?php endif; ?>
@@ -38,6 +39,8 @@ page_start('Impressum', 'Legal notice of frameload.crypto90.de (Impressum accord
 
   <h2>Urheberrecht und Marken</h2>
   <p>FrameLoad ist ein unabhängiges Projekt und steht in keiner Verbindung zu Valve oder Meta. Steam, Steam Frame und SteamVR sind Marken der Valve Corporation; Meta Quest ist eine Marke von Meta Platforms, Inc. Spielenamen und Spielesymbole gehören ihren jeweiligen Rechteinhabern und dienen nur der Kennzeichnung des Spiels. Rechteinhaber, die ein Symbol entfernt haben möchten, erreichen uns unter der oben genannten E-Mail-Adresse.</p>
+
+  </div>
 
   <hr id="english">
   <h1>Legal notice</h1>

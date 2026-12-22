@@ -28,6 +28,8 @@ class FakeConfig:
 
 
 class FakeResponse(io.BytesIO):
+    headers = {"ETag": '"abc"'}
+
     def __enter__(self):
         return self
 
@@ -49,7 +51,7 @@ class TestCompatReports(unittest.TestCase):
         self.addCleanup(lambda: shutil.rmtree(self.tmp, ignore_errors=True))
         self.config = FakeConfig()
         self.sent = []
-        compat_reports._state.update(list=None, fetched=0.0, tried=0.0, fetching=False, last_report=None)
+        compat_reports._state.update(list=None, etag="", fetched=0.0, tried=0.0, fetching=False, last_report=None)
 
         def urlopen(request, timeout):
             self.sent.append(request)
@@ -133,6 +135,55 @@ class TestCompatReports(unittest.TestCase):
             compat_reports._state["list"] = {PKG: {"status": "working", "icon": None}}
             # A placeholder FrameLoad drew from the title is not the game's icon.
             self.assertNotIn("icon", compat_reports.payload(record(), self.write_art("generated")))
+
+    def test_a_report_does_not_fetch_the_list_again(self):
+        compat_reports.save_settings({"share": True})
+        dep = self.write_art("composed")
+        compat_reports._state.update(list={PKG: {"status": "working", "icon": None}}, fetched=time.time())
+        said = {"rating": "working", "status": "working", "icon": "too many icons, try later"}
+
+        def urlopen(request, timeout):
+            self.sent.append(request)
+            return FakeResponse(json.dumps(said).encode())
+        with patch.object(compat_reports, "_urlopen", side_effect=urlopen), \
+                patch("frameload.manager.tuning.TuningManager.effective_settings", return_value={}):
+            for icon in (True, True, False):  # its icon goes along until the site has looked at it
+                compat_reports.send(record(), dep)
+                self.assertEqual("icon" in json.loads(self.sent[-1].data), icon)
+                said["icon"] = "this is an engine's default icon, not the game's"
+        compat_reports.annotate([{"package": PKG}])
+        time.sleep(0.05)
+        self.assertEqual([request.get_method() for request in self.sent], ["POST"] * 3)
+
+    def test_an_unchanged_list_is_not_sent_again(self):
+        compat_reports._fetch()
+        self.assertFalse(self.sent[0].has_header("If-none-match"))
+        compat_reports._state.update(list=None, etag="", fetched=0.0)  # after a restart
+        compat_reports._load_cache()
+        first = compat_reports._state["fetched"]
+        answer = urllib.error.HTTPError("https://x", 304, "Not Modified", {}, None)
+        with patch.object(compat_reports, "_urlopen", side_effect=answer) as urlopen, \
+                patch.object(compat_reports, "_sync_installed"):
+            compat_reports._fetch()
+        self.assertEqual(urlopen.call_args[0][0].get_header("If-none-match"), '"abc"')
+        self.assertGreater(compat_reports._state["fetched"], first)
+        with open(compat_reports.CACHE_FILE, encoding="utf-8") as f:
+            kept = json.load(f)
+        self.assertEqual((kept["etag"], kept["fetched"], list(kept["games"])), ('"abc"', compat_reports._state["fetched"], [PKG]))
+
+    def test_a_list_too_long_to_read_keeps_the_old_one(self):
+        # A copy of the list from 1.6.1 or older has no etag.
+        with open(compat_reports.CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump({"fetched": 5, "games": {PKG: {"status": "partial"}}}, f)
+        compat_reports._load_cache()
+        out = io.StringIO()
+        with patch.object(compat_reports, "LIST_MAX_BYTES", 20), patch("sys.stdout", out):
+            compat_reports._fetch()
+        self.assertIn("larger than FrameLoad reads", out.getvalue())
+        self.assertEqual((compat_reports._state["list"], compat_reports._state["fetched"]), ({PKG: {"status": "partial"}}, 5.0))
+        with patch.object(compat_reports, "_sync_installed"):
+            compat_reports._fetch()
+        self.assertEqual(compat_reports._state["list"][PKG]["status"], "working")
 
     def test_library_gets_the_community_status_from_a_cached_list(self):
         games = [{"package": PKG}, {"package": "com.not.listed"}]

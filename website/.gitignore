@@ -1,3 +1,5 @@
 config.php
 data/*.sqlite*
 data/icons/
+data/cache/
+data/secret.php*

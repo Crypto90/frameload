@@ -25,12 +25,14 @@ from typing import Any, Dict, List, Optional
 
 from .. import __version__
 from ..config import Config, DATA_DIR, SettingsNotSaved
+from ..system.fsutil import write_json
 
 SERVER = "https://frameload.crypto90.de"
 CACHE_FILE = os.path.join(DATA_DIR, "compat_list.json")
 REFRESH_SECONDS = 6 * 3600
 RETRY_SECONDS = 15 * 60
 TIMEOUT = 8
+LIST_MAX_BYTES = 4 * 1024 * 1024  # the site keeps its list shorter (website/app/list.php)
 ICON_MAX_BYTES = 256 * 1024  # what the site takes (website/app/icons.php)
 NORMAL_ENDS = ("quit", "stopped_player", "stopped_frameload", "closed_by_steam")
 FAILED_STARTS = ("start_failed", "closed_early")
@@ -39,7 +41,7 @@ MIN_PLAY_SECONDS = 120
 RECOMMENDABLE = ("foveation", "gpu_driver", "hide_space_warp", "stable_local")
 
 _lock = threading.Lock()
-_state: Dict[str, Any] = {"list": None, "fetched": 0.0, "tried": 0.0, "fetching": False, "last_report": None}
+_state: Dict[str, Any] = {"list": None, "etag": "", "fetched": 0.0, "tried": 0.0, "fetching": False, "last_report": None}
 
 
 def _urlopen(request: urllib.request.Request, timeout: float):
@@ -167,7 +169,8 @@ def send(record: Dict[str, Any], dep: Dict[str, Any]) -> Optional[Dict[str, Any]
     if not settings()["share"] or record.get("kind") not in (None, "vr", "2d"):
         return None
     try:
-        body = json.dumps(payload(record, dep)).encode("utf-8")
+        sent = payload(record, dep)
+        body = json.dumps(sent).encode("utf-8")
     except SettingsNotSaved as e:  # without a lasting id this headset would count as a new one each time
         _state["last_report"] = {"time": int(time.time()), "package": record.get("package"), "error": str(e)}
         return None
@@ -184,8 +187,11 @@ def send(record: Dict[str, Any], dep: Dict[str, Any]) -> Optional[Dict[str, Any]
         return None
     _state["last_report"] = {"time": int(time.time()), "package": record.get("package"),
                              "rating": answer.get("rating"), "status": answer.get("status")}
-    _state["tried"] = 0.0  # the list may want no icon any more: fetch it again on the next look
-    _state["fetched"] = 0.0
+    # A report changes nothing on the list for a day, so there is no need to fetch it again. Only the icon is not
+    # sent a second time, whether the site took it or not, until the list says something new.
+    entry = (_state["list"] or {}).get(sent["package"])
+    if "icon" in sent and isinstance(entry, dict) and not str(answer.get("icon")).startswith("too many"):
+        entry["icon"] = "sent"
     return answer
 
 
@@ -203,6 +209,7 @@ def _load_cache() -> None:
             cached = json.load(f)
         _state["list"] = cached.get("games") or {}
         _state["fetched"] = float(cached.get("fetched") or 0)
+        _state["etag"] = str(cached.get("etag") or "")
     except (OSError, ValueError):
         _state["list"] = {}
 
@@ -211,17 +218,25 @@ def _fetch() -> None:
     try:
         request = urllib.request.Request(f"{SERVER}/api/v1/compat.php",
                                          headers={"User-Agent": f"FrameLoad/{__version__}"})
-        with _urlopen(request, TIMEOUT) as response:
-            games = json.loads(response.read(4 * 1024 * 1024).decode("utf-8")).get("games") or {}
+        if _state["list"] and _state["etag"]:
+            request.add_header("If-None-Match", _state["etag"])
+        try:
+            with _urlopen(request, TIMEOUT) as response:
+                raw = response.read(LIST_MAX_BYTES + 1)
+                etag = response.headers.get("ETag") or ""
+            if len(raw) > LIST_MAX_BYTES:
+                raise ValueError(f"it is larger than FrameLoad reads ({LIST_MAX_BYTES >> 20} MB)")
+            games = json.loads(raw.decode("utf-8")).get("games") or {}
+        except urllib.error.HTTPError as e:
+            if e.code != 304:
+                raise
+            games, etag = _state["list"], _state["etag"]  # nothing has changed
         if not isinstance(games, dict):
             raise ValueError("unexpected answer")
         now = time.time()
         with _lock:
-            _state["list"], _state["fetched"] = games, now
-        tmp = CACHE_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"fetched": now, "games": games}, f)
-        os.replace(tmp, CACHE_FILE)
+            _state.update(list=games, fetched=now, etag=etag)
+        write_json(CACHE_FILE, {"fetched": now, "etag": etag, "games": games}, indent=None)
     except Exception as e:
         print(f"[FrameLoad] Could not fetch the compatibility list: {e}")
         return
