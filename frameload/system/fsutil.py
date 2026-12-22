@@ -178,6 +178,15 @@ def remove_left_copies(folder: str, package: str) -> None:
         remove_tree(os.path.join(folder, name))
 
 
+def kept_folders(library: str, package: str = "") -> List[str]:
+    """What set_aside(..., "kept") left in a library folder, of one game or of all."""
+    ours = re.compile(r"\.kept-" + (re.escape(package) if package else r"[^~]+") + r"~[0-9a-f]{8}")
+    try:
+        return sorted(os.path.join(library, n) for n in os.listdir(library) if ours.fullmatch(n))
+    except OSError:
+        return []
+
+
 def _copy_changed(src: str, copy: str, folders: Tuple[str, ...]) -> None:
     """Brings the files directly in these folders of a copy up to date: src was written to while it was copied."""
     for folder in folders:
@@ -240,10 +249,11 @@ def move_tree(src: str, dst: str, live: Tuple[str, ...] = (), hold: Any = contex
     return "" if remove_tree(left) else left
 
 
-def set_aside(folder: str) -> str:
+def set_aside(folder: str, mark: str = "moved") -> str:
     """Takes the rest of a moved game out of the library, where a half-deleted one must not be found as the game.
-    Returns where it is now; remove_left_copies() deletes it with the game's next move."""
-    aside = _aside(folder, "moved")
+    Returns where it is now. remove_left_copies() deletes a "moved" one with the game's next move: only for a folder
+    whose copy move_tree() has just checked. What merely looks like a rest is "kept", and nothing deletes it."""
+    aside = _aside(folder, mark)
     try:
         os.replace(folder, aside)
     except OSError:

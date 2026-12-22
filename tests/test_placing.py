@@ -642,6 +642,16 @@ class TestWaitingInstall(LibraryCase):
         self.until(lambda: task.status == "completed")
         self.assertEqual(self.dep()["version_code"], "2")
 
+    def test_a_link_added_twice_does_not_bring_an_uninstalled_app_back(self):
+        app, _ = self.app()
+        task = self.downloader.add_to_queue(app)
+        self.until(lambda: task.status == "waiting_for_game")
+        self.assertIs(self.downloader.add_to_queue(app), task)
+        with self.downloader._one_install:
+            self.end(self.game)
+            shutil.rmtree(self.folder())
+        self.assert_it_stays_away(task)
+
     def test_a_download_that_waits_for_another_install_says_so(self):
         self.end(self.game)
         with self.downloader._one_install:

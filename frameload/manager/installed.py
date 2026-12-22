@@ -1,15 +1,17 @@
 """Installed games scanner and manager."""
 from __future__ import annotations
 
+import contextlib
 import glob
 import json
 import os
 import subprocess
 import time
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from ..config import ANCHOR_DIR
 from ..installer.artwork import artwork_info
+from ..system import fsutil
 from ..system.fsutil import is_valid_package, tree_stats
 
 # What deployment.json holds as text. The file comes from the drive it lies on, which can be anybody's card.
@@ -132,19 +134,43 @@ PARTS = ("launch.sh", ".last_played", "lepton-app/game.apk", "lepton-data", "lep
          "bin", "data")
 
 
-def _has_more(here: str, there: str) -> bool:
-    """Whether here has a file that there lacks, or a newer one. Deleting only ever takes files away: then somebody
-    went on using here (a mod was added, a setting saved), and it must not be taken for what a move left."""
-    for root, _, files in os.walk(here):
+# What FrameLoad writes into a game's folder when a setting is saved, v1.6.0 also into what a move had left of one.
+WRITTEN = ("launch.sh", "deployment.json", "settings.conf", ".refresh_rate", "framebridge.conf", "artwork.json")
+
+
+def _files(folder: str) -> Optional[Dict[str, Tuple[int, int]]]:
+    """Size and time of every file in a game's folder, looked at inside the container namespace: an app's private
+    saves belong to it, and this user may not even list them. None when some of them could not be looked at."""
+    if fsutil.podman():
+        with contextlib.suppress(ValueError):  # a file name that is not UTF-8
+            code, out = fsutil.unshare(["find", folder, "!", "-type", "d", "-printf", "%s %T@ %P\\0"])
+            if code == 0:
+                entries = (entry.split(" ", 2) for entry in out.split("\0") if entry)
+                return {name: (int(size), int(float(when))) for size, when, name in entries}
+    found, hidden = {}, []
+    for root, _, files in os.walk(folder, onerror=hidden.append):
         for name in files:
             path = os.path.join(root, name)
-            try:
-                if int(os.lstat(path).st_mtime) > int(os.lstat(os.path.join(there, os.path.relpath(path, here))).st_mtime):
-                    return True
-            except FileNotFoundError:
-                return True
-            except OSError:
-                continue
+            with contextlib.suppress(FileNotFoundError):
+                found[os.path.relpath(path, folder)] = (os.lstat(path).st_size, int(os.lstat(path).st_mtime))
+    return None if hidden else found
+
+
+def _has_more(here: str, there: str, but: Tuple[str, ...] = (), unplayed: bool = False) -> bool:
+    """Whether here has a file that there lacks, or a newer one. Deleting only ever takes files away: then somebody
+    went on using here (a mod was added, a setting saved), and it must not be taken for what a move left.
+    unplayed: nobody played either since, so a save that differs at all, an older one put back too, says the same."""
+    one, two = _files(here), _files(there)
+    if one is None or two is None:
+        return True  # nothing is given up that cannot be looked at
+    for path, (size, when) in one.items():
+        name = os.path.basename(path)
+        if name in but:
+            continue
+        if path not in two or when > two[path][1]:
+            return True
+        if unplayed and path.startswith("lepton-data/") and name != "framebridge.conf" and (size, when) != two[path]:
+            return True
     return False
 
 
@@ -155,15 +181,14 @@ def is_a_rest(old: Dict[str, Any], new: Dict[str, Any]) -> bool:
         return False  # another install: updated since it was copied, or the copy is from another headset
     here, there = old["anchor"], new["anchor"]
     played, then = (play_stats(folder)["last_played"] for folder in (here, there))
-    if played and played != then:
+    if played and played != then and not (_last_played(there) and not _last_played(here)):
         return False  # it was played after it was copied, so nobody was deleting it
-    if _has_more(here, there):
-        return False
-    if any(os.path.exists(os.path.join(there, p)) and not os.path.exists(os.path.join(here, p)) for p in PARTS):
-        return True
+    lost = any(os.path.exists(os.path.join(there, p)) and not os.path.exists(os.path.join(here, p)) for p in PARTS)
     # A game deletes files of its own, too: its saves tell only when it was not played since.
     inside = ["lepton-app/obb", *([f"lepton-data/internal/{old['package']}"] if played else [])]
-    return any(tree_stats(os.path.join(here, p))[0] < tree_stats(os.path.join(there, p))[0] for p in inside)
+    if not lost and not any(tree_stats(os.path.join(here, p))[0] < tree_stats(os.path.join(there, p))[0] for p in inside):
+        return False
+    return not _has_more(here, there, WRITTEN if lost else (), played == then)
 
 
 def former_places(dep: Dict[str, Any]) -> List[str]:

@@ -27,7 +27,7 @@ class Uninstaller:
                              "shows the names, in [brackets].")
         with fsutil.game_change(package_name, "uninstalled"):
             from .storage import StorageManager
-            shown = os.path.realpath(StorageManager.resolve_anchor(device_id)) if device_id else ""
+            shown = os.path.realpath(StorageManager.library_of(device_id)) if device_id else ""
             game = InstalledManager.get_game(package_name)
             home = os.path.realpath(game["anchor"]) if game else ""
             places = {os.path.join(place["path"], package_name): place for place in InstalledManager.get_all_anchor_dirs()}
@@ -43,8 +43,10 @@ class Uninstaller:
                 if res["success"]:
                     copy = InstalledManager.get_game(package_name)
                     if copy and copy.get("moved_from") and not stays:  # it is the game now, whatever drive is out
-                        with contextlib.suppress(OSError):
+                        try:
                             StorageManager._repair(copy)
+                        except Exception as e:  # the uninstall is done all the same; Play tries it again
+                            print(f"[FrameLoad] Could not set up {copy['anchor']} yet: {e}")
                     res["warning"] = " ".join(filter(None, [res["warning"], Uninstaller._what_is_left(
                         res["title"], package_name, folder, stays, list(places))]))
                 return res
@@ -63,6 +65,9 @@ class Uninstaller:
         for folder in folders:
             if os.path.lexists(folder) and not (left and os.path.realpath(folder) == os.path.realpath(left["anchor"])):
                 texts.append(f"More files of {title} are in {folder}. Delete that folder if you do not need them.")
+        for folder in folders:
+            for kept in fsutil.kept_folders(os.path.dirname(folder), package_name):
+                texts.append(f"What an unfinished move left of {title} is in {kept}. Delete that folder if you do not need it.")
         return " ".join(texts)
 
     @staticmethod
@@ -326,6 +331,10 @@ class Uninstaller:
         except OSError as e:
             summary["details"].append(f"{library} could not be read, so it was left as it is: {e}")
             return {os.path.realpath(library)}
+        for folder in fsutil.kept_folders(library) if keep_saves else ():
+            kept.add(os.path.realpath(folder))
+            summary["details"].append(f"What an unfinished move left of a game stays in {folder}. Delete that folder if "
+                                      "you do not need it.")
         for name in names:
             folder = os.path.join(library, name)
             if name.startswith(".") or not os.path.isdir(folder) or os.path.realpath(folder) in stay:

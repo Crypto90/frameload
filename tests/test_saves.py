@@ -2,6 +2,7 @@
 under another path. `podman` is a stand-in script here that runs the commands it is given."""
 from __future__ import annotations
 
+import contextlib
 import http.client
 import io
 import json
@@ -13,6 +14,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
@@ -634,6 +636,14 @@ class TestUninstall(SavesCase):
 
 
 class TestRemoveFrameLoadWithGames(SavesCase):
+    def test_what_only_looked_like_a_rest_stays_with_the_backups(self):
+        kept = write(os.path.join(self.internal, f".kept-{PKG}~0123abcd", "save.dat"), "level 9")
+        summary = self.purge(keep_backups=True)
+        self.assertEqual(read(kept), "level 9")
+        self.assertIn(os.path.dirname(kept), " ".join(summary["details"]))
+        self.purge(keep_backups=False)
+        self.assertFalse(os.path.exists(kept))
+
     def purge(self, keep_backups=True):
         home = os.path.join(self.tmp, "home")
         with patch("frameload.manager.uninstaller.HOME", home), \
@@ -723,7 +733,8 @@ class TestTwoFolders(SavesCase):
 
     def clear(self):
         for library in (self.internal, self.card()):
-            shutil.rmtree(os.path.join(library, PKG), True)
+            for name in os.listdir(library):
+                shutil.rmtree(os.path.join(library, name), True)
 
     def assert_is_the_game(self, folder, save):
         """For every action: the folder its launcher and Steam tile start."""
@@ -783,10 +794,12 @@ class TestTwoFolders(SavesCase):
                     self.assertEqual(StorageManager.repair_returned_games(), [])
                     self.assert_is_the_game(copy, "level 9")
                     [left] = [n for n in self.names(library) if PKG in n]
-                    self.assertTrue(left.startswith(f".moved-{PKG}~"))
+                    self.assertTrue(left.startswith(f".kept-{PKG}~"))
                     StorageManager.move_game(PKG, "internal" if library == self.internal else "ext_SD")
                     self.assert_is_the_game(rest, "level 9")
-                    self.assertEqual((self.names(library), self.names(other)), ([PKG], []))
+                    self.assertEqual((self.names(library), self.names(other)), ([left, PKG], []))
+                    self.assertIn(os.path.join(library, left), Uninstaller.uninstall(PKG)["warning"])
+                    self.assertEqual(self.names(library), [left])  # it only looked like a rest: nothing deletes it
 
     def test_a_card_from_another_headset_does_not_replace_the_game(self):
         folder = self.game(self.internal, save="", time=1_790_000_000.5)  # never played, so it has less than the other
@@ -888,6 +901,51 @@ class TestTwoFolders(SavesCase):
                     StorageManager.repair_returned_games()
                     self.assertEqual(InstalledManager.get_game(PKG)["anchor"], folder)
                     self.assertEqual(self.names(library), [PKG])
+
+    def test_saves_that_cannot_be_looked_at_or_were_put_back_are_not_given_up(self):
+        real = installed._files
+        for library, other, _ in self.libraries():
+            for case in ("private", "put back"):
+                with self.subTest(library=library, case=case):
+                    self.clear()
+                    folder, copy = self.pair(library, other, save="level 9", played=0)
+                    for place in (folder, copy):
+                        write(os.path.join(place, "lepton-app", "obb", "main.1.obb"), "old")
+                    os.remove(os.path.join(folder, "lepton-app/obb/main.1.obb"))
+                    if case == "put back":
+                        write(self.save_of(library), "level 7 (from a friend)")
+                        os.utime(self.save_of(library), (1_600_000_000, 1_600_000_000))
+                    hidden = patch.object(installed, "_files", lambda f: None if f == folder else real(f)) \
+                        if case == "private" else contextlib.nullcontext()
+                    with hidden:
+                        StorageManager.repair_returned_games()
+                        self.assertEqual(InstalledManager.get_game(PKG)["anchor"], folder)
+                    self.assertEqual(self.names(library), [PKG])
+
+    def test_a_rest_that_an_older_version_saved_a_setting_into(self):
+        for library, other, _ in self.libraries():
+            with self.subTest(library=library):
+                self.clear()
+                rest, copy = self.pair(library, other, save="level 9", played=0)
+                os.remove(os.path.join(rest, "lepton-app", "game.apk"))
+                shutil.rmtree(os.path.join(rest, "lepton-data"))
+                later = time.time() + 60
+                for name in ("launch.sh", "deployment.json"):
+                    os.utime(os.path.join(rest, name), (later, later))
+                self.assertEqual(InstalledManager.get_game(PKG)["anchor"], copy)
+                StorageManager.repair_returned_games()
+                self.assert_is_the_game(copy, "level 9")
+
+    def test_games_on_a_drive_nothing_can_be_installed_on(self):
+        self.game(self.card(), device_id="ext_SD")
+        plain = self.devices
+        with patch.object(StorageManager, "get_devices", side_effect=lambda: [
+                {**d, "supports_lepton": not d["is_external"], "filesystem": "exfat"} for d in plain()]):
+            self.assertEqual(StorageManager.batch_move([PKG], "internal", "ext_SD")["errors"], [])
+            self.game(self.card(), "com.other.game", device_id="ext_SD")
+            self.assertEqual(StorageManager.batch_uninstall(["com.other.game"], device_id="ext_SD")["uninstalled_count"], 1)
+            with self.assertRaisesRegex(FileNotFoundError, "not connected"):
+                StorageManager.library_of("ext_GONE")
 
     def test_games_moved_by_hand_while_their_card_is_connected(self):
         folder = self.game(self.card(), device_id="ext_SD")

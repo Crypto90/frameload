@@ -291,6 +291,14 @@ class StorageManager:
         raise FileNotFoundError(f"Storage drive '{device_id}' is not connected.")
 
     @staticmethod
+    def library_of(device_id: str) -> str:
+        """Where the games on a connected drive are, on one that nothing can be installed on as well (resolve_anchor)."""
+        dev = next((d for d in StorageManager.get_devices() if d["id"] == device_id), None)
+        if not dev:
+            raise FileNotFoundError(f"Storage drive '{device_id}' is not connected.")
+        return os.path.join(dev["path"], "quest-frame") if dev.get("is_external") else ANCHOR_DIR
+
+    @staticmethod
     def get_storage_overview(device_id: Optional[str] = None) -> Dict[str, Any]:
         """Calculates segmented storage telemetry matching Steam's storage manager."""
         devices = StorageManager.get_devices()
@@ -833,11 +841,11 @@ class StorageManager:
             there = read_record(os.path.join(old, "deployment.json"), dep)
             if not there or not is_a_rest(there, dep):
                 return  # the game is still there, with its shortcut: this one is a copy
-            rest = fsutil.set_aside(old)
+            rest = fsutil.set_aside(old, "kept")
             if rest == old:
                 return
-            print(f"[FrameLoad] What an unfinished move left of {dep['package']} in {old} is in {rest} now. It is "
-                  "deleted when the game is moved or uninstalled.")
+            print(f"[FrameLoad] What an unfinished move left of {dep['package']} in {old} is in {rest} now. FrameLoad "
+                  "does not use or delete it: delete that folder yourself once the game works and its saves are there.")
         launch_script = os.path.join(anchor, "launch.sh")
         places = former_places(dep)
         if away(dep) and os.path.basename(old) == dep["package"]:
@@ -907,7 +915,7 @@ class StorageManager:
         for pkg in packages:
             try:
                 game = InstalledManager.get_game(pkg) if device_id else None
-                shown = os.path.join(StorageManager.resolve_anchor(device_id), pkg) if game else ""
+                shown = os.path.join(StorageManager.library_of(device_id), pkg) if game else ""
                 if game and os.path.realpath(shown) != os.path.realpath(game["anchor"]):
                     raise RuntimeError(f"This is only a copy of {game.get('title', pkg)}. The game itself is on "
                                        f"{game['device_name']}.")

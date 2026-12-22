@@ -191,7 +191,8 @@ class Downloader:
                     if device_id:
                         task.device_id, task.device_chosen = drive, True
                     self._go_on(task, updates)
-                task.updates = updates  # asked for now: an app uninstalled meanwhile is wanted again
+                # Asked for now: an app uninstalled meanwhile is wanted again. A link names its app only in the APK.
+                task.updates = updates or _installed(task.updates)
                 return task
             other = task if task and task.status in ACTIVE_STATES else self._other_download(game)
             if other:
