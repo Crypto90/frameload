@@ -49,6 +49,7 @@ START_LINES = 25              # lines of dashboard.log / the OpenXR client log i
 SHOW_LINES = 10
 COPY_MAX_CHARS = 60000        # what Copy Log puts on the clipboard (fits a GitHub issue)
 EVIDENCE_LINES = 40
+START_SECONDS = 180           # a game that drew and ran this long did start, whatever its log says
 BACKTRACE_LINES = 120
 SHOWN_LINES = 400
 
@@ -617,7 +618,11 @@ def classify(pkg: str, title: str, lines: Sequence[str], crash: Sequence[str] = 
     lines = [ANSI_RE.sub("", ln).replace("\r", "") for ln in lines]
     pids = game_pids(pkg, lines, system)
     own = game_lines(lines, pids)
-    findings = launchlog.diagnose(own + ([launch_error] if launch_error else []))
+    try:
+        findings = launchlog.diagnose(own + ([launch_error] if launch_error else []))
+    except Exception as e:  # how the session ended is known without it
+        print(f"[FrameLoad] Could not read the launch log of {pkg}: {e}")
+        findings = []
     guard_state = guard_state or {}
     after = f", {_duration(duration)} after it started" if duration else ""
     out: Dict[str, Any] = {"findings": findings, "evidence": [], "cause": "", "advice": ""}
@@ -656,13 +661,18 @@ def classify(pkg: str, title: str, lines: Sequence[str], crash: Sequence[str] = 
         return done("closed_by_steam", f"{t} was closed by Steam",
                     f"Its launcher was told to end it (Steam's Exit game, or the system){after}.")
 
+    # Games log such a line about something optional and go on (Unity asks for OpenXR 1.1 first, then for 1.0), so it
+    # is why a game did not start only when it never drew or ended soon. A 2D app reports no picture: its time tells.
+    drew = any(FRAME_SEEN_RE.search(ln) for ln in own) or bool(guard_state.get("drew"))
+    ran = duration >= START_SECONDS and (drew or not is_vr)
     failed = [f for f in findings if f["title"] in START_FAILURES]
-    if launch_error or failed or (rc is not None and rc != 0):
+    if launch_error or ((failed or rc) and not ran):
         cause = launch_error or (failed[0]["title"] if failed else f"Its launcher ended with error code {rc}.")
         advice = failed[0]["advice"] if failed else "The launch log says more about why."
-        evidence = [ln for ln in own if any(re.search(p, ln) for p, _, title_, _a in launchlog.RULES
-                                            if title_ in START_FAILURES)][-8:] or own[-12:]
+        evidence = launchlog.matching_lines(own, START_FAILURES)[-8:] or own[-12:]
         return done("start_failed", f"{t} could not start", cause, advice, evidence)
+    for finding in failed:
+        finding["severity"] = "warn"  # a note beside how the session really ended
 
     comm = {pkg[-15:], pkg[:15]}
     oom = [ln for ln in kernel if KERNEL_OOM_RE.search(ln) and any(c in ln for c in comm)]
@@ -712,12 +722,12 @@ def classify(pkg: str, title: str, lines: Sequence[str], crash: Sequence[str] = 
                     "If it crashes at the same point again, copy the log and include it when you ask for help.",
                     evidence)
 
-    drew = any(FRAME_SEEN_RE.search(ln) for ln in own) or bool(guard_state.get("drew"))
     if duration and ((is_vr and duration < 60 and not drew) or (not is_vr and duration < 15)):
         return done("closed_early", f"{t} closed right after it started",
                     f"It ended {_duration(duration)} after it started" + (" and never showed a VR picture." if is_vr else "."),
                     "The launch log usually says why. Copy it and include it when you ask for help.", own[-12:])
-    return done("quit", f"{t} closed", f"It closed normally{after}.")
+    return done("quit", f"{t} closed",
+                f"It closed{after}. Its launcher ended with error code {rc}." if rc else f"It closed normally{after}.")
 
 
 # --------------------------------------------------------------------------- recording sessions

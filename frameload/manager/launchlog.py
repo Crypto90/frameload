@@ -8,14 +8,15 @@ from __future__ import annotations
 import json
 import os
 import re
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Sequence
 
 from ..config import ANCHOR_DIR
 from .installed import InstalledManager
 
 MAX_LINES = 400
 
-# (pattern, severity, title, advice); the first match of each is reported, most specific first.
+# (pattern, severity, title, advice); the last match of each is reported, most specific first. A group named fps is
+# shown behind the title; every rule needs a sample line in tests/test_launchlog.py.
 RULES = [
     (r"APP_ACTIVITY is empty", "error", "The APK has no launcher activity",
      "Lepton only starts an activity with the LAUNCHER category. Port the game (Port & Play on its page) or use a build made for the Frame."),
@@ -43,7 +44,7 @@ RULES = [
      "It asked Android for a system service (for example NsdManager, which finds media servers on the network) "
      "and got none, so it stopped while starting. Lepton's Android does not include that service; the app can "
      "only start on the Frame once Lepton or the app changes."),
-    (r"dlopen failed.*(libOVRPlugin|libvrapi|libovrplatform)|UnsatisfiedLinkError.*(OVR|vrapi)", "error",
+    (r"dlopen failed.*(?:libOVRPlugin|libvrapi|libovrplatform)|UnsatisfiedLinkError.*(?:OVR|vrapi)", "error",
      "The game needs Meta's runtime", "It was built for Quest and has not been ported. Press Port & Play on its page."),
     (r"already starting or running", "warn", "The game was already starting",
      "A second launch while the first is still booting is ignored. Wait about ten seconds after pressing Play."),
@@ -55,7 +56,7 @@ RULES = [
      "The lines around the crash are in the log below. Game-specific fixes come from FramePort's patches."),
     (r"Signal SIG(?:TERM|INT) received", "info", "Closed by its launcher",
      "Steam's Exit game, or the system, told the game to end."),
-    (r"FrameBridge: pacing: ([0-9.]+) fps", "ok", "The game was running",
+    (r"FrameBridge: pacing: (?P<fps>[0-9.]+) fps", "ok", "The game was running",
      "FrameBridge reported frames being shown."),
     (r"Early-exit", "warn", "The container stopped early",
      "Lepton ended before the app was running. The lines above that message usually say why."),
@@ -187,19 +188,33 @@ def session_findings(base: str, dep: Dict[str, Any]) -> List[Dict[str, str]]:
 NOTHING_FOUND = "No known problem found in the log"
 
 
+def matching_lines(lines: Sequence[str], titles: Sequence[str]) -> List[str]:
+    """The lines that the rules with these titles are about."""
+    patterns = []
+    for pattern, _, title, _ in RULES:
+        if title in titles:
+            try:
+                patterns.append(re.compile(pattern))
+            except re.error:
+                pass  # diagnose names it
+    return [line for line in lines if any(p.search(line) for p in patterns)]
+
+
 def diagnose(lines: List[str]) -> List[Dict[str, str]]:
     text = "\n".join(lines)
     findings: List[Dict[str, str]] = []
     for pattern, severity, title, advice in RULES:
-        match = None
-        for match in re.finditer(pattern, text):
-            pass  # keep the last occurrence
-        if not match:
-            continue
-        finding = {"severity": severity, "title": title, "advice": advice}
-        if match.groups():  # FrameBridge prints "%.1f fps"
-            finding["title"] = f"{title} ({round(float(match.group(1)))} fps)"
-        findings.append(finding)
+        try:
+            match = None
+            for match in re.finditer(pattern, text):
+                pass  # keep the last occurrence
+            if not match:
+                continue
+            fps = match.groupdict().get("fps")  # FrameBridge prints "%.1f fps"
+            findings.append({"severity": severity, "advice": advice,
+                             "title": f"{title} ({round(float(fps))} fps)" if fps else title})
+        except Exception as e:  # one bad rule must not take the log, the session record and the report with it
+            print(f"[FrameLoad] Launch log rule {title!r} failed: {e}")
     if "FrameBridge" in text and "pacing:" not in text and not any(f["severity"] == "error" for f in findings):
         findings.append({
             "severity": "warn", "title": "The game started but has not shown a VR frame",
