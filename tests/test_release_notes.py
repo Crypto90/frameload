@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+import unittest.mock
 
 from scripts.build_release import create_release_notes, extract_changelog_section, extract_git_commits
 
