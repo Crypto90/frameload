@@ -168,7 +168,8 @@ window.SteamOSK = {
     this.enabled = !!val;
     localStorage.setItem("frameload_osk_auto", this.enabled ? "true" : "false");
     this.updateUI();
-    apiPost("/api/system/keyboard", { auto_trigger: this.enabled }).catch(() => {});
+    apiPost("/api/system/keyboard", { auto_trigger: this.enabled })
+      .catch(e => window.showToast(`The keyboard setting is kept on this device only. ${e.message}`, "warning"));
     if (window.showToast) {
       window.showToast(this.enabled ? "⌨️ Steam Frame Keyboard: Auto-trigger on focus enabled" : "⌨️ Steam Frame Keyboard: Auto-trigger disabled (Manual mode)", "info");
     }
@@ -5524,7 +5525,12 @@ function pickDrive({ title, note, okLabel, listLabel, drives, offerDefault }) {
       list.onclick = ok.onclick = cancel.onclick = modal.onclick = null;
       if (window.gamepadNav) window.gamepadNav.updateFocusables();
       if (answer && offerDefault && makeDefault.checked) {
-        try { await apiPost("/api/storage/default", { device_id: answer }); } catch (e) { /* still installs */ }
+        try {
+          const saved = await apiPost("/api/storage/default", { device_id: answer });
+          if (!saved.success) throw new Error(saved.error);
+        } catch (e) {
+          showToast(`The install goes on, but your default drive was not changed. ${e.message}`, "warning");
+        }
       }
       resolve(answer);
     };

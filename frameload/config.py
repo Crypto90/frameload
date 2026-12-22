@@ -228,8 +228,9 @@ class Config:
         return self._config.get(key, {})
 
     def __setitem__(self, key: str, value: Any) -> None:
-        self._config[key] = value
-        self.save()
+        with Config.lock:  # set and saved at once: a load() in between would bring the old value back
+            self._config[key] = value
+            self.save()
 
     @property
     def raw(self) -> Dict[str, Any]:

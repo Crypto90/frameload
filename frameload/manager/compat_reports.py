@@ -64,12 +64,13 @@ def save_settings(body: Dict[str, Any]) -> Dict[str, Any]:
 
 def _install_id() -> str:
     """A random id made once on this headset, so each headset's latest session counts once."""
-    cfg = Config.get()
-    compat = dict(cfg.raw.get("compat", {}))
-    if not compat.get("install_id"):
-        compat["install_id"] = str(uuid.uuid4())
-        cfg["compat"] = compat
-    return compat["install_id"]
+    with Config.lock:
+        cfg = Config.get()
+        compat = dict(cfg.raw.get("compat", {}))
+        if not compat.get("install_id"):
+            compat["install_id"] = str(uuid.uuid4())
+            cfg["compat"] = compat
+        return compat["install_id"]
 
 
 def rating(record: Dict[str, Any]) -> str:

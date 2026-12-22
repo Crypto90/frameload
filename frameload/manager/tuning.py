@@ -246,17 +246,18 @@ class TuningManager:
 
     @staticmethod
     def save_global_tuning(settings: Dict[str, Any]) -> Dict[str, Any]:
-        cfg = Config.get()
-        current = normalize_settings(cfg.raw.get("game_defaults", {}))
-        for key, value in (settings or {}).items():
-            if key not in SCHEMA_BY_KEY:
-                continue
-            value = _coerce(key, value)
-            if value == DEFAULTS[key]:
-                current.pop(key, None)
-            else:
-                current[key] = value
-        cfg["game_defaults"] = current
+        with Config.lock:
+            cfg = Config.get()
+            current = normalize_settings(cfg.raw.get("game_defaults", {}))
+            for key, value in (settings or {}).items():
+                if key not in SCHEMA_BY_KEY:
+                    continue
+                value = _coerce(key, value)
+                if value == DEFAULTS[key]:
+                    current.pop(key, None)
+                else:
+                    current[key] = value
+            cfg["game_defaults"] = current
         for game in InstalledManager.list_installed():
             if game.get("kind") in LEPTON_KINDS:
                 TuningManager.apply_tuning_to_game(game["package"])
