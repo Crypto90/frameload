@@ -106,7 +106,8 @@
 
   function colours(g) {
     const c = (g.artwork && g.artwork.colors) || [];
-    return `--c-top:${c[0] || "#2a1640"};--c-bottom:${c[1] || "#07080d"}`;
+    const colour = (value, fallback) => (/^#[0-9a-f]{6}$/i.test(value) ? value : fallback);
+    return `--c-top:${colour(c[0], "#2a1640")};--c-bottom:${colour(c[1], "#07080d")}`;
   }
 
   function artHtml(ctx, g) {
@@ -131,7 +132,7 @@
       <button type="button" class="c-tile${on ? " on" : ""}${g.is_running ? " running" : ""}" data-pkg="${ctx.esc(g.package)}"
         aria-label="${ctx.esc(g.title)}${g.is_running ? ", playing now" : ""}" aria-current="${on ? "true" : "false"}">
         <img src="${ctx.esc(ctx.art(g, "icon"))}" alt="" draggable="false" decoding="async" loading="lazy"
-          onerror="this.onerror=null; this.src='/static/assets/fallback_cover.svg';">
+          data-fallback>
         ${g.is_running ? `<b class="c-live" aria-hidden="true"></b>` : ""}${badge(ctx, g)}
       </button>`;
   }

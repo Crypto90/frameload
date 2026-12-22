@@ -73,7 +73,7 @@
   function artImg(ctx, game, slot, cls) {
     const fallback = ctx.esc(ctx.art(game, "poster"));
     return `<img class="${cls}" src="${ctx.esc(ctx.art(game, slot))}" alt="" draggable="false" decoding="async" loading="lazy"
-      onerror="if (this.dataset.f) { this.onerror = null; this.src = '/static/assets/fallback_cover.svg'; } else { this.dataset.f = 1; this.src = '${fallback}'; }">`;
+      data-fallback="${fallback}">`;
   }
 
   function recentCard(ctx, game) {
@@ -81,7 +81,7 @@
     const meta = `${ctx.played(game)}${total ? ` · ${total}` : ""}`;
     return `
       <div class="recent-card nd-rc${game.is_running ? " is-running" : ""}" draggable="false" onclick="openGameModal(${ctx.arg(game.package)}, 'installed')">
-        <div class="recent-backdrop" style="background-image:url('${ctx.esc(ctx.art(game, "banner"))}'), url('${ctx.esc(ctx.art(game, "poster"))}')"></div>
+        <div class="recent-backdrop" style="background-image:${ctx.esc(ctx.cssUrl(ctx.art(game, "banner")))}, ${ctx.esc(ctx.cssUrl(ctx.art(game, "poster")))}"></div>
         ${artImg(ctx, game, "icon", "recent-cover")}
         <div class="recent-info">
           <div class="recent-title" title="${ctx.esc(game.title)}">${ctx.esc(game.title)}</div>
