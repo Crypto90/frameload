@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [v1.6.1] - 2026-12-22
 
 ### Security
 - **If you use the VR game mirror, update.** What a mirror sends is handled much more strictly now: each game is unpacked in a folder of its own (`data/releases/`), a sync keeps only the game list, covers and notes, only 7z archives without links are unpacked, and the mirror's certificate is checked.
@@ -31,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Moving a game can no longer lose it.** The copy becomes the game only after it was checked, a failed move removes nothing but its own copy, and a move that was cut off is finished or cleaned up later.
-- **With a second folder of a game on another drive, the one you play stays the game.** A copy you made yourself, or what a move by v1.6.0 that was cut off left behind, is no longer started, backed up, updated or moved in its place. The library shows the game once. The Storage tab marks the other folder as **(copy)** and can uninstall it on its own, and uninstalling a game says what is left on other drives. While the card with the game is out, FrameLoad asks for the card instead of using the copy.
+- **With a second folder of a game on another drive, the one you play stays the game.** A copy you made yourself, or what a move by v1.6.0 that was cut off left behind, is no longer started, backed up, updated or moved in its place. The library shows the game once. The Storage tab marks the other folder as **(copy)** and can uninstall it on its own, and uninstalling a game says what is left on other drives. A folder that only looks like such a leftover is set aside, never deleted. While the card with the game is out, FrameLoad asks for the card instead of using the copy.
 - **A save backup counts only when it can be read back to its end.** On a full drive, Backup Saves said "Backup saved" for a file that could not be opened. It now says that it failed and why. A backup that lacks files is kept, with a warning. Automatic backups replace an older complete one only once a new complete one is there; of the ones that lack files the newest three stay. A damaged backup is refused before the present saves change.
 - **A failed update no longer breaks the game.** FrameLoad checks the free space first and tells you how much is missing. New files replace the old ones only when all of them have been copied.
 - **Updates stay on the drive the app is on.** Update All and updates from links installed apps from a microSD card a second time on the default drive, without their data.
