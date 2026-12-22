@@ -98,9 +98,17 @@ class DownloadTask:
     stopped: bool = False    # the worker noticed a pause or cancel; the next Resume starts a new run
     retries: int = 0         # failed attempts in a row in which no new byte arrived
     reached: int = 0         # the furthest byte any attempt got to
-    starts_over: bool = False  # the server answered the last attempt with the file from its start again
+    starts_over: bool = False  # the last attempt could not continue: the file comes from its start again
+    ends_at: int = 0         # the byte after which the server had nothing more, without telling the file's size
     retry_at: float = 0.0    # when a waiting download is tried again (time.monotonic)
-    waits_for: str = ""      # the running app this install waits for
+    waits_for: str = ""      # the app this install is for, known once its APK is here
+    updates: str = ""        # the app it was an update of when the player asked for it or its APK arrived
+
+    @property
+    def folder(self) -> str:
+        """Names its folders (downloader.task_folder). The mirror's list decides the ids of its games, and one can be
+        that of an install link: those get names no other download can have."""
+        return self.id if self.game.download_url else f"mirror:{self.id}"
 
     @property
     def speed_formatted(self) -> str:

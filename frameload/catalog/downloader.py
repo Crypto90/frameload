@@ -19,7 +19,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..config import CACHE_DIR, Config, DATA_DIR, has_own_mirror, mirror_enabled
 from ..installer import placing
-from ..system.fsutil import GameBusy, is_valid_package
+from ..installer.apk_analysis import inspect_apk
+from ..system.fsutil import GameBusy, game_change, is_valid_package
 from .extractor import extract_archive, is_7z_name
 from .models import CatalogGame, DownloadTask
 
@@ -50,25 +51,45 @@ class DownloadConflict(RuntimeError):
     """Another download of the same package is already queued or running."""
 
 
+class CutShort(ConnectionError):
+    """The answer ended before the file did, or was another part of it."""
+
+
 class TryLater(RuntimeError):
     """No connection right now. The worker takes the download up again by itself; the message says so."""
 
 
-def folder_name(task_id: Any) -> str:
-    """What a task's folders are called. FrameLoad's own ids are MD5 sums. Any other id was written by a
-    catalog, so it is hashed: it can neither lead out of a folder nor name a neighbour (cache/framebridge)."""
-    task_id = str(task_id)
-    if re.fullmatch(r"[0-9a-f]{32}", task_id):
-        return task_id
-    return hashlib.md5(task_id.encode("utf-8", "replace")).hexdigest()
+def folder_name(name: Any) -> str:
+    """What a task's folders are called, from its DownloadTask.folder. FrameLoad's own ids are MD5 sums. Any other
+    name was written by a catalog, so it is hashed: it can neither lead out of a folder nor name a neighbour
+    (cache/framebridge)."""
+    name = str(name)
+    if re.fullmatch(r"[0-9a-f]{32}", name):
+        return name
+    return hashlib.md5(name.encode("utf-8", "replace")).hexdigest()
 
 
-def task_folder(root: str, task_id: str) -> str:
-    """The folder below root that belongs to this task alone. Refuses one that is a link to another place."""
-    path = os.path.join(root, folder_name(task_id))
-    if os.path.realpath(path) != os.path.join(os.path.realpath(root), folder_name(task_id)):
+def task_folder(root: str, name: str) -> str:
+    """The folder below root that belongs to this task (DownloadTask.folder) alone. Refuses one that is a link to
+    another place."""
+    path = os.path.join(root, folder_name(name))
+    if os.path.realpath(path) != os.path.join(os.path.realpath(root), folder_name(name)):
         raise RuntimeError(f"{path} is a link to another place. Delete it and try again.")
     return path
+
+
+def _package_in(task: DownloadTask) -> str:
+    """The app a finished download installs, as its APK says: a link names none, and a mirror's list can be wrong."""
+    try:
+        analysis = inspect_apk(task.target_apk)
+    except Exception:  # no APK: the installer says what is wrong with it
+        return task.game.package_name
+    return analysis.package_name if analysis.manifest_parsed else task.game.package_name
+
+
+def _installed(package: str) -> str:
+    """The package when that app is in the library, else ''. For DownloadTask.updates."""
+    return package if placing.installed_places(package) else ""
 
 
 def _content_range(headers: Any) -> Tuple[Optional[int], Optional[int]]:
@@ -78,19 +99,30 @@ def _content_range(headers: Any) -> Tuple[Optional[int], Optional[int]]:
     return int(start) if start else None, int(total) if total and total != "*" else None
 
 
-def _why_it_failed(error: Exception, url: str) -> RuntimeError:
-    """What to tell the player about a failed download: TryLater when it goes on by itself."""
+def _checks_out(path: str, task: DownloadTask) -> bool:
+    """Whether a file is the one the catalog means. False without a checksum."""
+    return bool(task.game.sha256) and _sha256_file(path) == task.game.sha256.lower()
+
+
+def _why_it_failed(error: Exception, url: str, link: bool = False) -> RuntimeError:
+    """What to tell the player about a failed download: TryLater when it goes on by itself. link: it came from an
+    install link, not from a list in Browse."""
     host = urllib.parse.urlsplit(url).hostname or "the server"
     if isinstance(error, urllib.error.HTTPError):
         if error.code >= 500 or error.code in (408, 425, 429):
             return TryLater(f"{host} is busy or has a problem (error {error.code}). The download goes on by itself.")
-        gone = " The file is not there any more." if error.code in (404, 410) else ""
-        return RuntimeError(f"{host} refused the download (error {error.code}).{gone}")
+        if error.code in (404, 410):
+            return RuntimeError(f"The file is not there any more ({host}, error {error.code}). " + (
+                "Get a new link." if link else "Press Sync Catalog in Browse, then install the app again."))
+        return RuntimeError(f"{host} refused the download (error {error.code}). "
+                            + ("Get a new link." if link else "Try again later."))
     cause = error.reason if isinstance(error, urllib.error.URLError) else error
+    if isinstance(cause, ssl.SSLCertVerificationError):
+        return RuntimeError(f"The connection to {host} is not secure, so nothing was downloaded. If this Wi-Fi has a "
+                            "sign-in page, sign in first. Also check the headset's date and time. Then press Retry.")
     if isinstance(cause, OSError) and not isinstance(cause, ssl.SSLError) and cause.errno in DISK_ERRORS:
         return RuntimeError(f"The download could not be saved: {cause.strerror}. Check the free space and try again.")
-    if (isinstance(cause, (OSError, http.client.IncompleteRead, http.client.BadStatusLine))
-            and not isinstance(cause, ssl.SSLCertVerificationError)):
+    if isinstance(cause, (OSError, http.client.IncompleteRead, http.client.BadStatusLine)):
         return TryLater(f"No connection to {host}. The download goes on by itself when the connection is back.")
     return RuntimeError(f"Download failed: {cause}")
 
@@ -143,18 +175,20 @@ class Downloader:
             _, drive = placing.choose_library(game.package_name, game.name, device_id)
         else:
             drive = placing.drive_for(game.package_name)
+        updates = _installed(game.package_name)
         with self._lock:
             task = self.tasks.get(game.id)
-            if task and task.status in ACTIVE_STATES:
+            same = task and bool(task.game.download_url) == bool(game.download_url)  # see DownloadTask.folder
+            if task and same and task.status in ACTIVE_STATES:
                 if task.status in ("paused", "waiting"):  # Install was pressed again: go on with it
                     if task is not self._active:
                         task.game = game  # the catalog may list a newer version by now
                         task.total_bytes = game.size_bytes or task.total_bytes
                     if device_id:
                         task.device_id, task.device_chosen = drive, True
-                    self._go_on(task)
+                    self._go_on(task, updates)
                 return task
-            other = self._other_download(game)
+            other = task if task and task.status in ACTIVE_STATES else self._other_download(game)
             if other:
                 raise DownloadConflict(f"{other.game.name} is already being downloaded"
                                        f"{f' from {other.game.source_name}' if other.game.source_name else ''}. "
@@ -168,13 +202,14 @@ class Downloader:
                 device_chosen=bool(device_id),
             )
             self.tasks[game.id] = task
-            self._go_on(task)
+            self._go_on(task, updates)
             return task
 
-    def _go_on(self, task: DownloadTask) -> None:
+    def _go_on(self, task: DownloadTask, updates: str) -> None:
         """Queues a task. One the worker is still busy with, because it has not noticed the pause yet, just
         runs on. Called with the lock held."""
-        task.retries = task.reached = 0
+        task.updates = updates
+        task.retries = task.reached = task.ends_at = 0
         task.error_message = ""
         if task.status == "paused" and task is self._active and not task.stopped:
             task.status = "downloading"
@@ -196,7 +231,8 @@ class Downloader:
             task = self.tasks.get(task_id)
             if not task or task.status in ("installing", "completed"):
                 return False
-            self._drop_release(task)
+            if task.status == "waiting_for_game":
+                self._drop_release(task)
             task.status = "canceled"
             task.speed_bps = 0.0
             task.eta_seconds = 0
@@ -204,10 +240,9 @@ class Downloader:
             return True
 
     def _drop_release(self, task: DownloadTask) -> None:
-        """An unpacked release that waits for its game takes gigabytes nobody sees: it goes with its task."""
-        if task.status == "waiting_for_game":
-            with contextlib.suppress(RuntimeError):
-                shutil.rmtree(task_folder(os.path.join(DATA_DIR, RELEASES_DIR), task.id), ignore_errors=True)
+        """An unpacked release that waits to be installed takes gigabytes nobody sees: it goes with its task."""
+        with contextlib.suppress(RuntimeError):
+            shutil.rmtree(task_folder(os.path.join(DATA_DIR, RELEASES_DIR), task.folder), ignore_errors=True)
 
     def cancel_mirror_tasks(self) -> int:
         """The player turned the VR game mirror off: ends what is still coming from it. Apps from an app
@@ -237,11 +272,13 @@ class Downloader:
 
     def resume_task(self, task_id: str) -> bool:
         """Resume, Retry and Try Now. False when the task is already on its way (a double tap)."""
+        task = self.get_task(task_id)
+        updates = _installed(task.game.package_name) if task else ""
         with self._lock:
             task = self.tasks.get(task_id)
             if not task or task.status not in ("paused", "waiting", "error") or self._other_download(task.game):
                 return False
-            self._go_on(task)
+            self._go_on(task, updates)
             return True
 
     def clear_completed(self) -> int:
@@ -256,7 +293,8 @@ class Downloader:
             task = self.tasks.get(task_id)
             if not task or task.status == "installing":
                 return False
-            self._drop_release(task)
+            if task.status == "waiting_for_game":
+                self._drop_release(task)
             if task is self._active or task.status == "waiting_for_game":
                 task.status = "canceled"
             del self.tasks[task_id]
@@ -311,6 +349,8 @@ class Downloader:
 
     def _failed(self, task: DownloadTask, error: Exception) -> None:
         with self._lock:
+            if self._stopped(task):
+                return
             task.status = "error"
             task.error_message = str(error)
         print(f"[FrameLoad] Download error for {task.game.name}: {error}")
@@ -346,9 +386,9 @@ class Downloader:
         opener = download_opener(task.game.source)
         if opener and not task.game.download_url.startswith("https://"):
             raise RuntimeError("The catalog lists this app at an address that is not https; it was not downloaded.")
-        game_dir = task_folder(CACHE_DIR, task.id)
+        game_dir = task_folder(CACHE_DIR, task.folder)
         os.makedirs(game_dir, exist_ok=True)
-        dest_file = os.path.join(game_dir, f"{folder_name(task.id)}.apk")
+        dest_file = os.path.join(game_dir, f"{folder_name(task.folder)}.apk")
         expected = (task.game.sha256 or "").lower()
 
         if not (expected and os.path.isfile(dest_file) and _sha256_file(dest_file) == expected):
@@ -377,19 +417,38 @@ class Downloader:
         self._install(task)
 
     def _install(self, task: DownloadTask) -> None:
-        """Hands a complete download to the installer. While its game runs (or is being moved, backed up ...) the
-        files stay as they are and the task waits for that; other downloads go on meanwhile."""
-        if not self._advance(task, "installing", "Installing..."):
-            return
+        """Hands a complete download to the installer, now or as soon as its game allows it."""
+        package = _package_in(task)
+        updates = _installed(package)
+        with self._lock:
+            task.waits_for = package
+            task.updates = updates or task.updates
+        self._try_install(task)
+        if task.status == "canceled":  # before its turn came
+            self._drop_release(task)
+
+    def _try_install(self, task: DownloadTask) -> None:
+        """Installs a complete download. While its game runs (or is being moved, backed up ...) the files stay as
+        they are and the task waits for that; other downloads go on meanwhile. The task is `installing`, which
+        cannot be canceled, only once nothing else can change the game."""
+        from ..manager.installed import InstalledManager
+
+        package = task.waits_for
         try:
             with self._one_install:
-                self._on_complete_hook(task)  # sets the final status and detail
+                if placing.is_running(package):
+                    title = (InstalledManager.get_game(package) or {}).get("title") or task.game.name
+                    raise placing.GameRunning(title, package)
+                with game_change(package, "updated") if is_valid_package(package) else contextlib.nullcontext():
+                    if self._was_uninstalled(task) or not self._advance(task, "installing", "Installing..."):
+                        return
+                    self._on_complete_hook(task)  # sets the final status and detail
         except GameBusy as e:
-            running = isinstance(e, placing.GameRunning)
             with self._lock:
+                if self._stopped(task):
+                    return
                 task.status = "waiting_for_game"
-                task.waits_for = e.package if running else ""
-                task.status_detail = (f"Installs when you close {e.title}" if running else
+                task.status_detail = (f"Installs when you close {e.title}" if isinstance(e, placing.GameRunning) else
                                       "Installs as soon as this game's move, backup or other change is done")
                 if self._installer is None:
                     self._installer = threading.Thread(target=self._install_waiting, daemon=True)
@@ -398,7 +457,19 @@ class Downloader:
         # The install copied the files: what was downloaded and unpacked is a second copy of them.
         if task.status == "completed" and self.config["download"].get("delete_cache_after_install", True):
             for root in (CACHE_DIR, os.path.join(DATA_DIR, RELEASES_DIR)):
-                shutil.rmtree(task_folder(root, task.id), ignore_errors=True)
+                shutil.rmtree(task_folder(root, task.folder), ignore_errors=True)
+
+    def _was_uninstalled(self, task: DownloadTask) -> bool:
+        """Ends an update whose app is not there any more: it would bring the app back, without its saves. Asked
+        while the install holds the game, so an uninstall is either over or has to wait, wherever it was started."""
+        if not task.updates or _installed(task.updates):
+            return False
+        with self._lock:
+            if not self._stopped(task):
+                self._drop_release(task)
+                task.status = "canceled"
+                task.status_detail = "This app is not in the library any more, so its update was not installed."
+        return True
 
     def _install_waiting(self) -> None:
         """Installs what waits for its game, soon after the game was closed. A thread of its own: the worker can be
@@ -411,8 +482,7 @@ class Downloader:
                     return
             for task in waiting:
                 try:
-                    if not (task.waits_for and placing.is_running(task.waits_for)):
-                        self._install(task)
+                    self._try_install(task)
                 except Exception as e:
                     self._failed(task, e)
 
@@ -441,7 +511,7 @@ class Downloader:
             raise RuntimeError("No download mirror is set up. Set one under System > Mirror Manager, or install the APK from the Install File tab.")
 
         # Names from the mirror's list (release, title, file names) never become part of a path here.
-        game_dir = task_folder(CACHE_DIR, task.id)
+        game_dir = task_folder(CACHE_DIR, task.folder)
         os.makedirs(game_dir, exist_ok=True)
 
         from . import vrsrc as _vrsrc
@@ -556,7 +626,7 @@ class Downloader:
             return
         task.progress = 0.05
         releases = os.path.join(DATA_DIR, RELEASES_DIR)
-        extract_dest = task_folder(releases, task.id)
+        extract_dest = task_folder(releases, task.folder)
         shutil.rmtree(extract_dest, ignore_errors=True)  # what an earlier attempt left
         os.makedirs(extract_dest, exist_ok=True)
 
@@ -591,7 +661,7 @@ class Downloader:
 
         # Delete cache archives if configured
         if self.config["download"].get("delete_cache_after_install", True):
-            shutil.rmtree(task_folder(CACHE_DIR, task.id), ignore_errors=True)
+            shutil.rmtree(task_folder(CACHE_DIR, task.folder), ignore_errors=True)
 
         # Trigger auto-install hook if present
         if self._on_complete_hook:
@@ -604,7 +674,8 @@ class Downloader:
         """Downloads a single file with resume support, auto-retry, and speed calculation. False when the
         player stopped it.
 
-        The VR game mirror gets max_retries attempts per file, then False. Everything else counts only
+        The VR game mirror gets max_retries attempts per file, then False; a file it ends early is not continued
+        but a failed download (on purpose, see AGENTS.md). Everything else counts only
         attempts in a row that brought nothing new, and then raises: TryLater when the network or the
         server is to blame (the worker goes on with it later, others are not held up), else what is wrong."""
         open_url = opener.open if opener else urllib.request.urlopen
@@ -616,6 +687,8 @@ class Downloader:
             try:
                 return self._fetch(open_url, url, dest_path, task)
             except Exception as e:
+                if from_mirror and isinstance(e, CutShort):
+                    raise RuntimeError("The mirror's download ended early. Press Retry to try it again.") from e
                 if from_mirror:
                     attempt += 1
                 else:
@@ -637,12 +710,20 @@ class Downloader:
                 if task.starts_over:
                     raise RuntimeError("The connection keeps breaking, and this server only sends the file from the "
                                        "start again. Try it on a better connection.") from e
-                raise _why_it_failed(e, url) from e
+                raise _why_it_failed(e, url, link=task.game.source == "link") from e
         return False
+
+    def _fetch_anew(self, open_url: Callable, url: str, dest_path: str, task: DownloadTask) -> bool:
+        """What is on disk is of no use. Counts as starting over, so a server that does this each time gets no
+        endless attempts."""
+        task.starts_over = True
+        os.remove(dest_path)
+        return self._fetch(open_url, url, dest_path, task)
 
     def _fetch(self, open_url: Callable, url: str, dest_path: str, task: DownloadTask) -> bool:
         """One request for what is still missing of a file. True when the file is complete, False when the
         player stopped it; raises when the connection ended before that."""
+        own_address = bool(task.game.download_url)  # it is not from the mirror
         size = os.path.getsize(dest_path) if os.path.isfile(dest_path) else 0
         headers = {"User-Agent": USER_AGENT}
         if size > 0:
@@ -651,42 +732,57 @@ class Downloader:
             resp = open_url(urllib.request.Request(url, headers=headers), timeout=NETWORK_TIMEOUT)
         except urllib.error.HTTPError as e:
             e.close()
-            if e.code != 416 or not size or not task.game.download_url:
+            if e.code != 416 or not size or not own_address:
                 raise
-            # Nothing comes after the bytes on disk: it was complete, or the server has another file by now.
-            if _content_range(e.headers)[1] == size:
+            # Nothing comes after the bytes on disk: the file is complete, or the server has another one by now. When
+            # it does not tell the size, the file is fetched again, and is complete if it ends at the same byte.
+            whole = _content_range(e.headers)[1]
+            if whole == size or (whole is None and (task.ends_at == size or _checks_out(dest_path, task))):
                 return True
-            os.remove(dest_path)
-            return self._fetch(open_url, url, dest_path, task)
+            task.ends_at = size
+            return self._fetch_anew(open_url, url, dest_path, task)
 
         with resp:
-            start, total = _content_range(resp.headers)
+            start, whole = _content_range(resp.headers)
+            left = getattr(resp, "length", None)  # Content-Length; None when the server does not say
+            chunked = getattr(resp, "chunked", False)
             if resp.status == 206:  # Partial Content
-                another_file = (task.game.source == "link" and task.total_bytes and total not in (None, task.total_bytes))
-                if start not in (None, size) or another_file:
-                    os.remove(dest_path)
-                    raise ConnectionError("the server went on with another part or another file")
+                if start not in (None, size):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(dest_path)
+                    raise CutShort("the server went on with another part of the file")
+                if size and task.game.source == "link" and whole and task.total_bytes and whole != task.total_bytes:
+                    resp.close()  # another file by now
+                    return self._fetch_anew(open_url, url, dest_path, task)
                 mode = "ab"
             else:
                 mode = "wb"
-                task.starts_over = size > 0
+                task.starts_over = task.starts_over or size > 0
                 size = 0
-            left = getattr(resp, "length", None)  # Content-Length; None when the server does not say
-            if total is None and left is not None:
-                total = size + left
-            if total and not task.total_bytes and task.game.download_url:
-                task.total_bytes = total  # a link's size is known only now
+                whole = left if whole is None else whole
+            end = None if left is None else size + left  # of this answer
+            total = end if whole is None else whole
+            if own_address and not task.game.size_bytes and (mode == "wb" or not task.total_bytes):
+                task.total_bytes = total or (0 if chunked else task.total_bytes)  # a link's size is known only now
+            if own_address and whole is None and (mode == "ab" or not chunked):
+                # The size of the whole file is missing in this answer. (The last of the chunks would mark the end.)
+                total = max(total or 0, task.total_bytes) or None
 
             last_time = time.time()
             bytes_in_interval = 0
             chunk_size = self.config["download"].get("chunk_size_kb", 1024) * 1024
 
             with open(dest_path, mode) as out_f:
-                while total is None or size < total:
+                while whole is None or size < whole:
                     if self._stopped(task):
                         return False
 
-                    chunk = resp.read1(chunk_size)
+                    try:
+                        chunk = resp.read1(chunk_size)
+                    except http.client.IncompleteRead:  # newer Pythons notice a short answer themselves
+                        if left is None:
+                            raise
+                        break
                     if not chunk:
                         break
                     out_f.write(chunk)
@@ -714,6 +810,6 @@ class Downloader:
                             remaining_bytes = max(0, task.total_bytes - task.downloaded_bytes)
                             task.eta_seconds = int(remaining_bytes / max(task.speed_bps, 1.0))
 
-            if total is not None and size < total:
-                raise ConnectionError(f"the connection ended after {size} of {total} bytes")
+            if total is not None and size < total and not (whole is None and _checks_out(dest_path, task)):
+                raise CutShort(f"the connection ended after {size} of {total} bytes")
         return True

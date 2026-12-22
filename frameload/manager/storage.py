@@ -501,7 +501,7 @@ class StorageManager:
         busy = set()
         try:
             from ..catalog.downloader import ACTIVE_STATES, Downloader, folder_name
-            busy = {folder_name(t["id"]) for t in Downloader.get().get_all_tasks() if t["status"] in ACTIVE_STATES}
+            busy = {folder_name(t.folder) for t in list(Downloader.get().tasks.values()) if t.status in ACTIVE_STATES}
             from ..installer import porting
             if porting.PortingJobs.active():
                 busy |= {"port-source", "ported"}

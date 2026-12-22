@@ -34,6 +34,7 @@ from frameload.manager.installed import InstalledManager  # noqa: E402
 from frameload.manager.launcher import GameLauncher  # noqa: E402
 from frameload.manager.storage import StorageManager  # noqa: E402
 from frameload.manager.tuning import TuningManager  # noqa: E402
+from frameload.manager.uninstaller import Uninstaller  # noqa: E402
 from frameload.system import fsutil, power  # noqa: E402
 
 PKG = "com.studio.game"
@@ -506,7 +507,7 @@ class TestWaitingInstall(LibraryCase):
         self.assertEqual(third.status, "downloading")
         self.assertEqual(self.dep()["version_code"], "2")
         self.assertEqual(len(files.requests), 1)
-        self.assertFalse(os.path.exists(os.path.join(self.cache, task.id)))
+        self.until(lambda: not os.path.exists(os.path.join(self.cache, task.id)))
         self.until(lambda: self.downloader._installer is None)
         slow_files.gate.set()
         self.until(lambda: third.status == "completed")
@@ -558,6 +559,132 @@ class TestWaitingInstall(LibraryCase):
         self.assertIn("move", task.status_detail)
         moved.set()
         self.until(lambda: task.status == "completed")
+
+    def hold(self, action="moved"):
+        """Another change to the game that takes its time. Returns what ends it."""
+        on, off = threading.Event(), threading.Event()
+        self.addCleanup(off.set)
+
+        def change():
+            with fsutil.game_change(PKG, action):
+                on.set()
+                off.wait(20)
+        thread = threading.Thread(target=change, daemon=True)
+        thread.start()
+        on.wait(10)
+        return lambda: (off.set(), thread.join(10))
+
+    def uninstall(self):
+        """As `frameload uninstall` in a terminal does it: nobody tells the server's downloader."""
+        with patch("frameload.manager.uninstaller.unregister_game_from_steam", return_value=True), patch("subprocess.run"):
+            self.assertTrue(Uninstaller.uninstall(PKG)["success"])
+
+    def assert_it_stays_away(self, task):
+        self.until(lambda: self.downloader._active is None and self.downloader._installer is None)
+        self.assertEqual(task.status, "canceled")
+        self.assertIn("not in the library any more", task.status_detail)
+        self.assertFalse(os.path.exists(self.folder()))
+
+    def test_an_uninstalled_game_does_not_come_back_with_its_waiting_update(self):
+        for source in ("link", ""):
+            task = self.downloader.add_to_queue(self.app(source=source)[0])
+            self.until(lambda: task.status == "waiting_for_game")
+            release = write(os.path.join(task_folder(os.path.join(self.data, "releases"), task.id), "big.obb"))
+            self.end(self.game)
+            self.uninstall()
+            self.assert_it_stays_away(task)
+            self.assertFalse(os.path.exists(release))
+            self.downloader.add_to_queue(task.game)  # the player wants it after all
+            self.until(lambda: self.downloader.get_task(task.id).status == "completed")
+            self.assertEqual(self.dep()["version_code"], "2")
+            self.game = self.start_game()
+
+    def test_nor_with_one_that_was_ready_while_it_was_being_uninstalled(self):
+        self.end(self.game)
+        finish = self.hold("uninstalled")
+        task = self.downloader.add_to_queue(self.app()[0])
+        self.until(lambda: task.status == "waiting_for_game")
+        self.assertEqual(task.waits_for, PKG)  # the server's cancel_updates finds a link by it
+        shutil.rmtree(self.folder())
+        finish()
+        self.assert_it_stays_away(task)
+
+    def test_nor_with_one_that_was_still_being_downloaded(self):
+        self.end(self.game)
+        app, files = self.app(source="")
+        files.gate.clear()
+        task = self.downloader.add_to_queue(app)
+        files.half_sent.wait(10)
+        self.uninstall()
+        files.gate.set()
+        self.assert_it_stays_away(task)
+
+    def test_a_retry_after_the_uninstall_installs_it(self):
+        self.end(self.game)
+        app, files = self.app(source="")
+        files.gate.clear()
+        task = self.downloader.add_to_queue(app)
+        files.half_sent.wait(10)
+        self.downloader.pause_task(task.id)
+        files.gate.set()
+        self.until(lambda: self.downloader._active is None)
+        self.uninstall()
+        self.assertTrue(self.downloader.resume_task(task.id))
+        self.until(lambda: task.status == "completed")
+        self.assertEqual(self.dep()["version_code"], "2")
+
+    def test_a_first_install_that_has_to_wait_is_no_update(self):
+        self.end(self.game)
+        self.uninstall()
+        finish = self.hold("updated")  # another install of it, which fails
+        for app in (self.app()[0], self.app(source="")[0]):
+            task = self.downloader.add_to_queue(app)
+            self.until(lambda: task.status == "waiting_for_game")
+        finish()
+        self.until(lambda: task.status == "completed")
+
+    def test_an_apk_with_another_package_than_the_list_says(self):
+        # The list's package is installed, the APK's is not: a first install.
+        app, _ = self.app(source="link")
+        app.source, app.package_name = "", PKG
+        self.end(self.game)
+        shutil.rmtree(self.folder())
+        other = "com.studio.other"
+        LeptonInstaller.install_quest_game(other, "Other", self.apk(1, other))
+        app.package_name = other
+        task = self.downloader.add_to_queue(app)
+        self.until(lambda: task.status == "completed")
+        self.assertEqual(self.dep()["version_code"], "2")
+
+    def test_cancel_while_nothing_has_begun_always_works(self):
+        # `installing` is shown, and Cancel refused, only once the install holds the game.
+        self.end(self.game)
+        self.patch(placing, "WAIT", 3.0)
+        finish = self.hold()
+        task = self.downloader.add_to_queue(self.app()[0])
+        seen, end = set(), time.monotonic() + 1.5
+        while time.monotonic() < end:
+            seen.add(task.status)
+            time.sleep(0.005)
+        self.assertNotIn("installing", seen)
+        started = time.monotonic()
+        other = self.downloader.add_to_queue(self.app("com.other.app")[0])
+        self.until(lambda: other.status == "completed")
+        self.assertLess(time.monotonic() - started, 2.5)  # and it is not held up
+        self.assertTrue(self.downloader.cancel_task(task.id))
+        finish()
+        self.until(lambda: self.downloader._installer is None)
+        self.assertEqual((task.status, self.dep()["version_code"]), ("canceled", "1"))
+
+    def test_a_running_game_is_not_waited_for_as_an_install(self):
+        self.patch(placing, "WAIT", 3.0)
+        seen = []
+        real = Downloader._advance
+        self.patch(Downloader, "_advance", lambda me, task, status, detail: seen.append(status) or real(me, task, status, detail))
+        task = self.downloader.add_to_queue(self.app()[0])
+        self.until(lambda: task.status == "waiting_for_game" and "Game" in task.status_detail)
+        self.assertNotIn("installing", seen)
+        self.assertEqual(task.status_detail, "Installs when you close Game")
 
 
 class TestDrive(LibraryCase):
