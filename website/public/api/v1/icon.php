@@ -1,6 +1,7 @@
 <?php
 // POST /api/v1/icon.php {"package": "a.b", "icon": "<base64 PNG/WebP/JPEG>"}: a listed game's icon,
-// kept only when it has none yet (first upload wins). Same limits as an icon sent with a report.
+// taken only when it has none yet (first upload wins) and shown once the site's owner approved it. Same limits as an
+// icon sent with a report.
 declare(strict_types=1);
 require __DIR__ . '/../../../app/bootstrap.php';
 
@@ -29,4 +30,4 @@ if ($error !== '') {
     $status = str_starts_with($error, 'too many') ? 429 : (str_contains($error, 'already') ? 409 : 422);
     json_out(['ok' => false, 'error' => $error], $status);
 }
-json_out(['ok' => true, 'icon' => icon_url($package)]);
+json_out(['ok' => true, 'icon' => 'waiting']);

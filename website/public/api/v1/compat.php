@@ -10,8 +10,13 @@ if (isset($_GET['packages'])) {
 }
 $base = (empty($_SERVER['HTTPS']) || $_SERVER['HTTPS'] === 'off' ? 'http://' : 'https://')
     . ($_SERVER['HTTP_HOST'] ?? 'frameload.crypto90.de');
+purge_old_data(db());
 $games = [];
 foreach (games_with_status($packages) as $package => $game) {
+    // Released FrameLoad versions take a version's own status from three headsets on: for a game the team tested,
+    // only versions whose reports outvote the team's test are named here.
+    $versions = array_filter($game['status_by_version'], fn($v) => $v['decides'] || $game['curated'] === null);
+    $icon = icon_answer($package, $game['icon_blocked']);
     $games[$package] = [
         'title' => $game['title'],
         'status' => $game['status'],
@@ -20,10 +25,10 @@ foreach (games_with_status($packages) as $package => $game) {
         'settings' => (object)$game['settings'],
         // Per version code, each headset's latest session of it counting once; status_version names the version
         // the status is about when enough headsets played the newest one.
-        'status_by_version' => (object)$game['status_by_version'],
+        'status_by_version' => (object)array_map(fn($v) => array_diff_key($v, ['decides' => 1]), $versions),
         'status_version' => $game['status_version'],
         'settings_text' => settings_text($game['settings']),
-        // Learnt from reports for each version code ("team" when the team's test still stands).
+        // Learnt from reports for each version code, only for games without settings from the team.
         'settings_by_version' => (object)array_map(fn($s) => (object)$s, $game['settings_by_version']),
         'settings_source' => $game['settings_source'],
         'reports' => $game['reports'],
@@ -32,7 +37,7 @@ foreach (games_with_status($packages) as $package => $game) {
         'tested_version' => $game['tested_version'],
         'tested_frameload' => $game['tested_frameload'],
         'updated' => $game['updated'],
-        'icon' => ($icon = icon_url($package)) ? $base . $icon : null,
+        'icon' => $icon !== null ? $base . $icon : null,
         'url' => $base . '/game.php?package=' . rawurlencode($package),
     ];
 }

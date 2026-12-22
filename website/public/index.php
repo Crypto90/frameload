@@ -120,7 +120,7 @@ page_start('FrameLoad', 'Install and play Quest games and Android apps on the Va
         </span>
       </a>
     <?php endforeach; ?>
-    <p class="empty" id="empty" hidden>No game matches. Played one that is missing? Turn on <em>Share compatibility reports</em> in FrameLoad and it appears here after your next session.</p>
+    <p class="empty" id="empty" hidden>No game matches. Played one that is missing? Turn on <em>Share compatibility reports</em> in FrameLoad: it appears here once <?= LISTING_MIN_HEADSETS ?> headsets have reported it.</p>
   </div>
 </section>
 
@@ -141,6 +141,6 @@ page_start('FrameLoad', 'Install and play Quest games and Android apps on the Va
 
 <section class="share wrap">
   <h2>Help the list grow</h2>
-  <p class="muted">In FrameLoad, open <strong>System</strong> and turn on <strong>Share compatibility reports</strong>. After each session your headset sends how it went: the game, how long it ran, whether it showed its picture, how it ended and the settings it used. No name, account or log is sent, and the site keeps your headset's random id and your connection's address only as one-way hashes (the address just to stop abuse). The <a href="/api.php">reporting API</a> is open.</p>
+  <p class="muted">In FrameLoad, open <strong>System</strong> and turn on <strong>Share compatibility reports</strong>. After each session your headset sends how it went: the game and its version, how long it ran, whether it showed its picture, its frame rate, how it ended, the settings it used and the versions of FrameLoad, SteamOS and Lepton; the game's icon goes along while the list has none. No name, account or log is sent, only results per game are published, and the site keeps your headset's random id and your connection's address only as one-way hashes (the address just to stop abuse). The <a href="/api.php">reporting API</a> is open.</p>
 </section>
 <?php page_end();

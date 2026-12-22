@@ -3,7 +3,8 @@
 declare(strict_types=1);
 require __DIR__ . '/../app/bootstrap.php';
 
-$file = icon_file((string)($_GET['package'] ?? ''));
+$package = (string)($_GET['package'] ?? '');
+$file = is_listed(db(), $package) ? icon_file($package) : null; // a hidden game's icon is hidden with it
 if (!$file) {
     http_response_code(404);
     header('Cache-Control: public, max-age=3600');
