@@ -33,6 +33,9 @@ DOWNLOADS = "https://github.com/Crypto90/frameload/releases/latest/download/"
 
 SERVER = "-m frameload.cli_test serve"
 
+# In a release: the files are put in place as always, and the rest of the installation is left out (it takes a second).
+FILES_ONLY = "#!/bin/bash\n# FrameLoad: 1-Click On-Device Installer for Steam Frame\necho files only\n"
+
 # A program with the modules install.sh and run.sh call. "serve" answers /api/config, without a version when
 # ~/tells-no-version is there (FrameLoad up to v1.6.0). It ends when its home folder is gone.
 PROGRAM = {
@@ -194,10 +197,10 @@ class ScriptCase(unittest.TestCase):
         """Writes a FrameLoad of this version into the folder (inside self.tmp)."""
         files = {name: text.format(version=version) for name, text in PROGRAM.items()}
         files.update(more.get("files", {}))
-        for name, text in files.items():
-            self.write(os.path.join(folder, name), text)
         for name in SCRIPTS:
-            self.write(os.path.join(folder, name), self.script(name), 0o755)
+            files.setdefault(name, self.script(name))
+        for name, text in files.items():
+            self.write(os.path.join(folder, name), text, 0o755 if name in SCRIPTS else 0o644)
 
     def release(self, version, **more):
         """Publishes a release of this version: the archive and SHA256SUMS that curl finds."""
@@ -244,6 +247,30 @@ class ScriptCase(unittest.TestCase):
                 if args[1:4] == SERVER.split() and str(self.port) in args:
                     return version, pid
         return version, None
+
+    def cut_off(self, command, item):
+        """The one-liner is killed (an empty battery) when it runs this command with this argument."""
+        stub = os.path.join(self.tmp, "stubs", command)
+        real = shutil.which(command)
+        if os.path.exists(stub):
+            real = stub + ".real"
+            os.rename(stub, real)
+        self.write(stub, f'''#!/bin/bash
+for arg; do
+    [[ "$arg" == {item} ]] || continue
+    installer=$PPID
+    while read -r _ _ _ parent _ < /proc/$installer/stat && [[ $parent != {os.getpid()} ]]; do installer=$parent; done
+    kill -9 $installer
+    exit 1
+done
+exec {real} "$@"
+''', 0o755)
+        code, out = self.one_liner()
+        os.remove(stub)
+        if real == stub + ".real":
+            os.rename(real, stub)
+        self.assertEqual(code, -signal.SIGKILL, (command, item, out))
+        self.assertTrue([name for name in os.listdir(self.app) if name.startswith(".frameload-update.")], (command, item))
 
     def assertUserData(self):
         self.assertEqual(self.read(self.data, "config.json"), '{"mine": 1}')
@@ -344,6 +371,102 @@ class TestOneLineInstaller(ScriptCase):
         self.assertEqual((code, self.running()[0]), (0, "1.0.1"), out)
         self.assertEqual(sorted(os.listdir(self.app)), ["frameload", *SCRIPTS])
 
+    def test_somebody_elses_files_are_never_taken_for_a_frameload(self):
+        self.release("1.0.1", files={"docs/new.md": "new", "README.md": "new"})
+        ours = self.script("install.sh")
+        for files in ({"install.sh": "#!/bin/bash\necho mine\n", "run.sh": "mine", "docs/letter.txt": "mine"},
+                      {"install.sh": ours, "docs/letter.txt": "mine", "README.md": "mine"},  # only our installer was downloaded
+                      {"frameload/game.apk": "mine"}, {"frameload/frameload/cli.py": "mine", "docs/letter.txt": "mine"}):
+            shutil.rmtree(self.app, ignore_errors=True)
+            for name, text in files.items():
+                self.write(os.path.join(self.app, name), text)
+            code, out = self.one_liner()
+            self.assertNoSuccess(code, out)
+            self.assertIn("holds other files, but no FrameLoad. Nothing was changed.", out)
+            self.assertEqual({name: self.read(self.app, name) for name in files}, files)
+            self.assertEqual(sorted(os.listdir(self.app)), sorted({name.split("/")[0] for name in files}))
+
+    def test_a_broken_install_is_repaired(self):
+        self.program(self.app, "1.0.1")
+        self.write(os.path.join(self.app, "my-notes.txt"), "mine")
+        self.release("1.0.2", files={"install.sh": FILES_ONLY, "README.md": ""})
+        for broken in ("frameload/__init__.py", "frameload/cli.py", "install.sh", "run.sh", "frameload"):
+            path = os.path.join(self.app, broken)
+            shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
+            code, out = self.one_liner()
+            self.assertEqual(code, 0, (broken, out))
+            self.assertEqual(sorted(os.listdir(self.app)), ["README.md", "frameload", "install.sh", "my-notes.txt", "run.sh",
+                                                            "uninstall.sh"], broken)
+            self.assertTrue(os.path.exists(path), broken)
+
+        shutil.rmtree(os.path.join(self.app, "frameload"))
+        self.write(os.path.join(self.app, "install.sh"), self.script("install.sh"))
+        self.release("1.0.3")
+        code, out = self.installed()  # the installer that is still there does it too
+        self.assertEqual((code, self.running()[0]), (0, "1.0.3"), out)
+        self.assertIn("FrameLoad 1.0.3 successfully installed!", out)
+
+    # Every step at which an update can end: downloading, unpacking, before and after each file is moved out and in.
+    STEPS = [("curl", "*/SHA256SUMS"), ("tar", "*.tar.gz"), *(("mv", item) for name in ("frameload", "docs", *SCRIPTS)
+             for item in (f"{{app}}/{name}", f"*/new/{name}")), ("rm", "{app}/.frameload-update.[!?]*")]
+
+    def test_an_update_that_was_cut_off_loses_nothing(self):
+        sums = os.path.join(self.www, "SHA256SUMS")
+        self.program("before", "1.0.1", files={"docs/old.md": "old"})
+        self.release("1.0.2", files={"docs/new.md": "new"})
+        for command, item in self.STEPS:
+            shutil.rmtree(self.app, ignore_errors=True)
+            shutil.copytree(os.path.join(self.tmp, "before"), self.app)
+            self.write(os.path.join(self.app, "my-notes.txt"), "mine")
+            self.cut_off(command, item.replace("{app}", self.app))
+            # Without a network the next run brings back what had been moved out: nothing is missing or half there.
+            os.rename(sums, sums + ".away")
+            code, out = self.one_liner()
+            os.rename(sums + ".away", sums)
+            self.assertNoSuccess(code, out)
+            self.assertIn("could not be downloaded", out)
+            self.assertEqual(sorted(os.listdir(self.app)), sorted(["docs", "frameload", "my-notes.txt", *SCRIPTS]), (command, item))
+            for name in ("docs", "frameload", *SCRIPTS):
+                self.assertTrue(any(subprocess.run(["diff", "-r", os.path.join(self.tmp, side, name), os.path.join(self.app, name)],
+                                                   capture_output=True).returncode == 0 for side in ("before", "src")), (item, name))
+
+        self.cut_off("mv", "*/new/frameload")
+        self.assertFalse(os.path.exists(os.path.join(self.app, "frameload")))
+        code, out = self.one_liner()
+        self.assertEqual((code, self.running()[0]), (0, "1.0.2"), out)
+        self.assertEqual(sorted(os.listdir(self.app)), ["docs", "frameload", "install.sh", "my-notes.txt", "run.sh", "uninstall.sh"])
+        self.assertUserData()
+
+    def test_a_first_install_that_was_cut_off_is_finished_by_the_next_run(self):
+        self.release("1.0.1", files={"README.md": "", "docs/new.md": "new", "install.sh": FILES_ONLY})
+        for command, item in [step for step in self.STEPS if "{app}/" not in step[1]] + [("mv", "*/new/README.md")]:
+            shutil.rmtree(self.app, ignore_errors=True)
+            self.cut_off(command, item)
+            code, out = self.one_liner()
+            self.assertEqual(code, 0, (command, item, out))
+            self.assertIn("files only", out)
+            self.assertEqual(sorted(os.listdir(self.app)), ["README.md", "docs", "frameload", *SCRIPTS], (command, item))
+
+    def test_a_full_drive_is_named_beside_the_network(self):
+        self.release("1.0.1")
+        full = CURL.replace('if [[ -n "$out" ]]; then', 'if [[ -n "$out" ]]; then head -c 99 "$file" > "$out"; '
+                            'echo "curl: (23) Failure writing output to destination" >&2; exit 23; fi\nif [[ -n "$out" ]]; then')
+        self.write("stubs/curl", full, 0o755)
+        code, out = self.one_liner()  # a first install
+        self.assertNoSuccess(code, out)
+        self.assertIn("the free space on the drive", out)
+        self.write("stubs/curl", CURL, 0o755)
+        self.one_liner()
+        self.release("1.0.2")
+        for name, text in (("curl", full), ("tar", "#!/bin/sh\necho 'tar: Cannot write: No space left on device' >&2\nexit 2\n")):
+            self.write(f"stubs/{name}", text, 0o755)
+            code, out = self.one_liner()
+            self.assertNoSuccess(code, out)
+            self.assertIn("Nothing was changed.", out)
+            self.assertIn("the free space on the drive", out)
+            self.assertEqual(self.running()[0], "1.0.1")
+            self.write("stubs/curl", CURL, 0o755)
+
     def test_files_come_back_when_the_new_ones_cannot_be_put_in_place(self):
         self.release("1.0.1")
         self.one_liner()
@@ -375,8 +498,8 @@ class TestGitInstall(ScriptCase):
         return subprocess.run(["git", *args], cwd=cwd or self.tmp, env=self.env, check=True, capture_output=True,
                               text=True).stdout.strip()
 
-    def publish(self, version, note=""):
-        self.program("up", version)
+    def publish(self, version, note="", **more):
+        self.program("up", version, **more)
         self.write("up/notes.txt", note)
         self.git("add", "-A", cwd=os.path.join(self.tmp, "up"))
         self.git("commit", "-q", "-m", version + note, cwd=os.path.join(self.tmp, "up"))
@@ -399,6 +522,23 @@ class TestGitInstall(ScriptCase):
         self.assertEqual(self.read(self.app, "mine.txt"), "mine")
         self.assertEqual(self.git("status", "--porcelain", cwd=self.app), "?? mine.txt")
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "curl.log")), "a git install needs no release")
+
+    def test_a_first_install_that_was_cut_off_is_finished_by_the_next_run(self):
+        files = {"install.sh": FILES_ONLY, ".gitignore": "*.pyc\n"}
+        self.publish("1.0.1", files=files)
+        self.release("1.0.1", files=files)
+        for command, item in (("git", "clone"), ("mv", "*/new/frameload"), ("mv", "*/new/notes.txt"), ("mv", "*/new/.git"),
+                              ("rm", "*/.frameload-update.[!?]*")):
+            shutil.rmtree(self.app)
+            self.cut_off(command, item)
+            code, out = self.one_liner()
+            self.assertEqual(code, 0, (command, item, out))
+            self.assertIn("files only", out)
+            self.assertFalse([name for name in os.listdir(self.app) if name.startswith(".frameload-update")], (command, item))
+            if item in ("*/new/notes.txt", "*/new/.git"):  # the program is there, but not git's folder: a release install
+                self.assertFalse(os.path.exists(os.path.join(self.app, ".git")), item)
+            else:
+                self.assertEqual(self.git("status", "--porcelain", cwd=self.app), "", (command, item))
 
     def test_a_failed_pull_shows_what_git_says_and_keeps_changed_files(self):
         before = self.running()

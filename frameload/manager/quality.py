@@ -39,8 +39,9 @@ def enabled() -> bool:
 
 
 def set_enabled(on: bool) -> Dict[str, Any]:
-    cfg = Config.get()
-    cfg["auto_quality"] = {**cfg.raw.get("auto_quality", {}), "enabled": bool(on)}
+    with Config.lock:
+        cfg = Config.get()
+        cfg["auto_quality"] = {**cfg.raw.get("auto_quality", {}), "enabled": bool(on)}
     return {"enabled": enabled()}
 
 

@@ -13,6 +13,7 @@ FRAMEPORT_HOME keeps FramePort's data inside FrameLoad's folder and out of the u
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -284,7 +285,7 @@ def repair_adapter(version: str, log: Log) -> None:
     log(f"FramePort {version} still has the adapter of FramePort 1.4.0. Installing FramePort {version} again...")
     try:
         _pip_install(_release_wheel(RELEASE_BY_VERSION.format(version=version))[1], log, again=True)
-    except (OSError, ValueError, KeyError, PortingError) as e:
+    except (OSError, http.client.HTTPException, ValueError, KeyError, PortingError) as e:
         log(f"That did not work, so this game gets the old adapter: {e}")
         return
     _save_state(adapter_repair={**attempt, "done": True})

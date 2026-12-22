@@ -1,6 +1,7 @@
 """Porting through FramePort's command line, migration of old installs, and the self-test."""
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import shutil
@@ -251,10 +252,10 @@ class TestOldAdapterRepair(LibraryTestCase):
         def release_wheel(url):
             self.asked.append(url)
             if self.offline:
-                raise OSError("no network")
+                raise self.offline
             return "v9.9.9", "https://example.org/frameport-9.9.9-py3-none-any.whl"
 
-        self.offline = False
+        self.offline = None
         for p in (patch.object(porting, "STATE_FILE", os.path.join(self.tmp, "porting_state.json")),
                   patch.object(porting, "_venv_cli", return_value=FAKE_CLI[0]),  # FrameLoad's own FramePort
                   patch.object(porting, "_run", side_effect=run),
@@ -284,9 +285,9 @@ class TestOldAdapterRepair(LibraryTestCase):
         self.assertEqual((self.runs, self.asked), ([], []))
 
     def test_without_network_or_when_pip_fails_the_game_is_ported_anyway_and_it_is_tried_again_later(self):
-        self.offline = True
+        self.offline = OSError("no network")
         self.assertTrue(any("no network" in line for line in self.port()))
-        self.offline = False
+        self.offline = None
         self.port()
         self.assertEqual((len(self.asked), len(self.runs)), (1, 0))  # not at every port
         state = json.loads(read_text(porting.STATE_FILE))
@@ -295,6 +296,14 @@ class TestOldAdapterRepair(LibraryTestCase):
         self.code = 1
         self.assertTrue(any("pip says no" in line for line in self.port()))
         self.assertEqual((len(self.asked), len(self.runs)), (2, 1))
+
+    def test_a_connection_cut_during_the_lookup_does_not_fail_the_port(self):
+        self.offline = http.client.IncompleteRead(b'{"assets": [', 4988)  # no OSError, unlike a refused connection
+        porting.port_and_record("com.studio.game", (lines := []).append)
+        self.assertTrue(any("That did not work, so this game gets the old adapter" in line for line in lines), lines)
+        game = InstalledManager.get_game("com.studio.game")
+        self.assertEqual((game["framebridge"], bool(game.get("port_failed"))), (True, False))
+        self.assertNotIn("done", json.loads(read_text(porting.STATE_FILE))["adapter_repair"])  # tried again later
 
 
 class TestAutomaticPorting(LibraryTestCase):

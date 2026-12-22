@@ -300,5 +300,67 @@ process.stdout.write(JSON.stringify(opened));
         self.assertEqual(json.loads(run_node(script)), ["game", "starting", "free", ["a.game", True], ["b.game", True]])
 
 
+class TestSettingsThatWereNotSaved(unittest.TestCase):
+    """A full drive, or a drive that is gone: the player is told that the choice was not kept."""
+
+    def setUp(self):
+        self.app = read(WEB, "static", "js", "app.js")
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_the_default_drive_in_the_install_dialog(self):
+        script = "\n".join(declaration(self.app, name) for name in ("escapeHtml", "driveIcon", "pickDrive")) + """
+const element = () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, setAttribute() {}, focus() {}, querySelectorAll: () => [] });
+const els = {}, toasts = [], posts = [];
+var window = {}, document = { getElementById: (id) => els[id] = els[id] || element() };
+let answer;
+async function apiPost(url, data) { posts.push([url, data.device_id]); return answer(); }
+function showToast(text, type) { toasts.push([text, type]); }
+async function choose(asDefault, server) {
+  answer = server; toasts.length = posts.length = 0;
+  const result = pickDrive({ title: "Install App", note: "", okLabel: "Install", listLabel: "", offerDefault: true,
+                             drives: [{ id: "internal", unusable: "Not enough free space" }, { id: "ext_stick" }] });
+  els["install-drive-default"].checked = asDefault;
+  els["install-drive-ok"].onclick();
+  return [await result, [...posts], [...toasts]];
+}
+(async () => process.stdout.write(JSON.stringify([
+  await choose(true, () => ({ success: true })),
+  await choose(true, () => { throw new Error("The drive is full, so this was not saved."); }),
+  await choose(true, () => ({ success: false, error: "That drive is not connected." })),
+  await choose(false, () => { throw new Error("not asked"); }),
+])))();
+"""
+        saved, full, gone, once = json.loads(run_node(script))
+        asked = [["/api/storage/default", "ext_stick"]]
+        self.assertEqual(saved, ["ext_stick", asked, []])
+        for (drive, posts, toasts), reason in ((full, "The drive is full, so this was not saved."), (gone, "That drive is not connected.")):
+            self.assertEqual((drive, posts), ("ext_stick", asked))  # it installs there all the same
+            self.assertEqual(toasts, [[f"The install goes on, but your default drive was not changed. {reason}", "warning"]])
+        self.assertEqual(once, ["ext_stick", [], []])
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_the_keyboard_switch(self):
+        switch = re.search(r"^  setEnabled\(val\) \{\n.*?^  \},$", self.app, re.M | re.S).group(0)
+        script = """
+const toasts = [], stored = {};
+var window = { showToast: (text, type) => toasts.push([text, type]) };
+var localStorage = { setItem: (key, value) => { stored[key] = value; } };
+let fails = false;
+async function apiPost() { if (fails) throw new Error("The drive is full, so this was not saved."); }
+const osk = { updateUI() {}, """ + switch + """ };
+(async () => {
+  osk.setEnabled(true); await null; await null;
+  const before = toasts.length;
+  fails = true;
+  osk.setEnabled(false); await new Promise(done => setTimeout(done, 5));
+  process.stdout.write(JSON.stringify([before, osk.enabled, stored, toasts.slice(before)]));
+})();
+"""
+        before, enabled, stored, toasts = json.loads(run_node(script))
+        self.assertEqual((before, enabled, stored), (1, False, {"frameload_osk_auto": "false"}))  # it works here all the same
+        self.assertEqual(toasts[1:], [["The keyboard setting is kept on this device only. The drive is full, so this was not saved.",
+                                       "warning"]])
+
+
 if __name__ == "__main__":
     unittest.main()

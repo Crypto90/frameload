@@ -1,4 +1,5 @@
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -196,6 +197,19 @@ class TestFrameBridgePatch(unittest.TestCase):
             fb.ensure("1.4.0", self.venv, lines.append, cache=os.path.join(self.tmp, "cache"))
         self.assertEqual(self.adapter(), ORIGINAL)
         self.assertIn("could not be downloaded", lines[0])
+
+    def test_a_connection_that_is_cut_never_stops_a_port(self):
+        class CutOff(FakeResponse):
+            def read(self, *args):
+                raise http.client.IncompleteRead(b"[", 4999)
+
+        real = fb._urlopen.side_effect
+        for cut, says in ((fb.RELEASES_API, "none for FramePort 1.4.0"), ("SHA256SUMS", "none for FramePort 1.4.0"),
+                          (".so", "could not be downloaded")):
+            with patch.object(fb, "_urlopen", side_effect=lambda url, timeout=30: CutOff() if url.endswith(cut) else real(url)):
+                self.assertIn(says, self.ensure("1.4.0"))
+            self.assertEqual(self.adapter(), ORIGINAL)
+        self.assertIn("arm64-v8a patched", self.ensure("1.4.0"))  # nothing of it is remembered
 
     def test_an_unknown_adapter_is_left_alone(self):
         with open(os.path.join(self.art, "arm64-v8a", fb.ADAPTER), "wb") as f:

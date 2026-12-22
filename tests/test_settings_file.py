@@ -8,6 +8,7 @@ import os
 import shutil
 import tempfile
 import threading
+import time
 import unittest
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
@@ -107,6 +108,55 @@ class TestSaving(SettingsCase):
         self.assertEqual(os.stat(self.path + ".bak").st_mode & 0o777, 0o600)
         self.write("")
         self.assertTrue(self.start()["mirrors"]["custom_mirrors"])
+
+    def test_a_setting_changed_while_the_file_is_read_is_kept(self):
+        cfg = self.start()
+        cfg["app_sources"] = {"disabled": [], "custom": [], "order": []}
+        real, changes = config_module._read_settings, []
+
+        def read(path):  # another request changes the setting while this one has read the old one
+            saved = real(path)
+            if not changes:
+                changes.append(threading.Thread(target=cfg.__setitem__, args=(
+                    "app_sources", {"disabled": ["izzyondroid"], "custom": [], "order": []})))
+                changes[0].start()
+                time.sleep(0.1)
+            return saved
+        with patch.object(config_module, "_read_settings", read):
+            cfg.load()
+            changes[0].join()
+        self.assertEqual(cfg["app_sources"]["disabled"], ["izzyondroid"])
+        self.assertEqual(self.start()["app_sources"]["disabled"], ["izzyondroid"])
+
+    def test_two_changes_to_one_section_at_the_same_time_are_both_kept(self):
+        from frameload.manager import compat_reports, quality
+        from frameload.manager.tuning import TuningManager
+
+        class Settings(dict):
+            def get(self, key, default=None):  # the other change comes right after this one has read the section
+                value = super().get(key, default)
+                if threading.current_thread() is change:
+                    value = dict(value)
+                    has_read.set()
+                    time.sleep(0.1)
+                return value
+
+        for section, call, name in (
+                ("game_defaults", lambda: TuningManager.save_global_tuning({"foveation": "off"}), "foveation"),
+                ("auto_quality", lambda: quality.set_enabled(False), "enabled"),
+                ("compat", compat_reports._install_id, "install_id")):
+            cfg = self.start()
+            cfg._config = Settings(cfg._config)
+            has_read, change = threading.Event(), threading.Thread(target=call)
+            with patch("frameload.manager.tuning.InstalledManager.list_installed", return_value=[]):
+                change.start()
+                has_read.wait(5)
+                with Config.lock:
+                    cfg.raw.setdefault(section, {})["refresh_rate"] = 90
+                    cfg.save()
+                change.join()
+            saved = self.start()[section]
+            self.assertEqual((saved.get("refresh_rate"), name in saved), (90, True), section)
 
     def test_without_a_good_copy_the_defaults_apply(self):
         self.write("{")

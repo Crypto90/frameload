@@ -49,15 +49,25 @@ describe() {
     printf '%s' "$version${commit:+ ($commit)}"
 }
 
-# Puts the latest release into $1. It is downloaded and unpacked beside the installed files and checked against the
-# release's SHA256SUMS first; only a complete one replaces them, and other files in the folder stay.
-# $2: "new" when the folder is empty. Only then FrameLoad's main branch will do when no release can be had.
-install_release() {
-    local target="$1" line name item
-    WORK="$(mktemp -d "$target/.frameload-update.XXXXXX")" || fail "FrameLoad cannot write to $target."
-    trap 'rm -rf "$WORK"' EXIT
-    mkdir "$WORK/new" "$WORK/old"
+# Whether a folder holds a FrameLoad, also a broken one: without its program folder only its scripts are left.
+is_frameload() {
+    [[ -n "$(version_in "$1")" || -f "$1/frameload/cli.py" ]] || \
+        { [[ -f "$1/run.sh" ]] && grep -qsx '# FrameLoad: 1-Click On-Device Installer for Steam Frame' "$1/install.sh"; }
+}
 
+# Puts back into $1 what an update moved out without putting the new one in its place: that may be the only copy left.
+put_back() {
+    local item
+    for item in "$1"/.frameload-update.??????/old/*; do
+        [[ -e "$item" && ! -e "$1/${item##*/}" ]] || continue
+        mv "$item" "$1/" || return 1
+    done
+}
+
+# Downloads the latest release into $WORK/new, checked against the release's SHA256SUMS.
+# $1: "new" for a first install. Only then FrameLoad's main branch will do when no release can be had.
+download_release() {
+    local line name space="free space on the drive, then run this again."
     line="$(curl -fsSL "$REPO_URL/releases/latest/download/SHA256SUMS" || true)"
     line="$(grep -m1 -E '^[0-9a-f]{64} [ *]frameload-v[^ /]+-standalone\.tar\.gz$' <<< "$line" || true)"
     name="${line:66}"
@@ -65,39 +75,63 @@ install_release() {
        curl -fsSL -o "$WORK/$name" "$REPO_URL/releases/latest/download/$name"; then
         (cd "$WORK" && sha256sum -c --status <<< "$line") || \
             fail "The downloaded release does not match its checksum. Nothing was changed. Run this again later."
-        tar -xzf "$WORK/$name" -C "$WORK/new" || fail "The release could not be unpacked. Nothing was changed."
-    elif [[ "$2" == "new" ]]; then
+        tar -xzf "$WORK/$name" -C "$WORK/new" || fail "The release could not be unpacked. Nothing was changed. Check the $space"
+    elif [[ "$1" == "new" ]]; then
         curl -fsSL "$REPO_URL/archive/refs/heads/main.tar.gz" | tar -xzf - --strip-components=1 -C "$WORK/new" || \
-            fail "FrameLoad could not be downloaded from GitHub. Check the network and run this again."
+            fail "FrameLoad could not be downloaded from GitHub. Check the network and the $space"
     else
-        fail "The latest release could not be downloaded from GitHub. Nothing was changed. Check the network and run this again."
+        fail "The latest release could not be downloaded from GitHub. Nothing was changed. Check the network and the $space"
+    fi
+}
+
+# Puts FrameLoad into $1: the latest release, or for a first install ($2: "new", else "update") a git checkout when git
+# can make one. It is made ready beside the installed files; only a complete one replaces them, and other files in the
+# folder stay.
+install_files() {
+    local target="$1" name item
+    WORK="$(mktemp -d "$target/.frameload-update.XXXXXX")" && mkdir "$WORK/new" "$WORK/old" || \
+        fail "FrameLoad cannot write to $target. Check the free space on the drive."
+    trap 'rm -rf "$WORK"' EXIT
+
+    if [[ "$2" != "new" ]]; then
+        download_release update
+    elif ! which git >/dev/null 2>&1 || ! git clone --depth 1 "$REPO_URL.git" "$WORK/new" 2>/dev/null; then
+        say "Fetching latest FrameLoad release archive from GitHub..."
+        download_release new
     fi
     for item in frameload/__init__.py frameload/cli.py install.sh run.sh; do
         [[ -s "$WORK/new/$item" ]] || fail "The download is not complete ($item is missing). Nothing was changed."
     done
 
+    # From here on the battery may run out at any moment, and the next run goes on from there: the new files are on the
+    # drive before an old one goes, an old one stays in $WORK/old until the new one is in place, the program comes first
+    # and git's own folder last.
+    sync -f "$WORK" 2>/dev/null || true
+    trap - EXIT
     trap '' INT TERM HUP  # no stopping half-way
-    for item in "$WORK"/new/*; do
-        name="${item##*/}"
-        if { [[ -e "$target/$name" ]] && ! mv "$target/$name" "$WORK/old/"; } || ! mv "$item" "$target/"; then
-            for name in "$WORK"/old/*; do
-                [[ -e "$name" ]] || continue
-                rm -rf "${target:?}/${name##*/}"
-                mv "$name" "$target/"
+    for name in frameload $(ls -A "$WORK/new" | grep -vx '\.git') .git; do
+        [[ -e "$WORK/new/$name" ]] || continue
+        if { [[ -e "$target/$name" ]] && ! mv "$target/$name" "$WORK/old/"; } || ! mv "$WORK/new/$name" "$target/"; then
+            for name in $(ls "$WORK/old"); do
+                [[ ! -e "$target/$name" ]] || mv "$target/$name" "$WORK/new/" || true
             done
+            put_back "$target" && [[ -z "$(ls "$WORK/old")" ]] || \
+                fail "The new files could not be put into $target. The old ones are in $WORK/old."
+            rm -rf "$WORK"
             fail "The new files could not be put into $target. The old ones are back in place."
         fi
     done
     trap - INT TERM HUP
     rm -rf "$WORK"
-    trap - EXIT
 }
 
 # 0. Self-bootstrapping: from a pipe or outside FrameLoad's folder, install FrameLoad or update it first
 if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/frameload/cli.py" ]]; then
     APP_TARGET="${FRAMELOAD_INSTALL_DIR:-$HOME/Applications/FrameLoad}"
     mkdir -p "$APP_TARGET"
-    rm -rf "$APP_TARGET"/.frameload-update.??????  # left over from an interrupted run
+    # An update that was cut off (empty battery, kill)
+    put_back "$APP_TARGET" || fail "The last update was cut off, and its files could not be put back into $APP_TARGET."
+    rm -rf "$APP_TARGET"/.frameload-update.??????
     BEFORE="$(describe "$APP_TARGET")"
 
     if [[ -e "$APP_TARGET/.git" ]]; then
@@ -109,17 +143,14 @@ if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/frameload/cli.py" ]]; then
         fi
         [[ -f "$APP_TARGET/frameload/cli.py" ]] || \
             fail "Program files are missing in $APP_TARGET. 'git -C \"$APP_TARGET\" status' lists them, 'git -C \"$APP_TARGET\" checkout -- .' brings them back."
-    elif [[ -d "$APP_TARGET/frameload" ]]; then
+    elif is_frameload "$APP_TARGET"; then
         say "Updating FrameLoad ${BEFORE:+$BEFORE }in $APP_TARGET to the latest release..."
-        install_release "$APP_TARGET" update
+        install_files "$APP_TARGET" update
     elif [[ -n "$(ls -A "$APP_TARGET")" ]]; then
-        fail "$APP_TARGET holds other files, but no FrameLoad. Nothing was changed. Give an empty folder with FRAMELOAD_INSTALL_DIR."
+        fail "$APP_TARGET holds other files, but no FrameLoad. Nothing was changed. Move them away, or give an empty folder with FRAMELOAD_INSTALL_DIR."
     else
         say "Bootstrapping FrameLoad into $APP_TARGET..."
-        if ! which git >/dev/null 2>&1 || ! git clone --depth 1 "$REPO_URL.git" "$APP_TARGET" 2>/dev/null; then
-            say "Fetching latest FrameLoad release archive from GitHub..."
-            install_release "$APP_TARGET" new
-        fi
+        install_files "$APP_TARGET" new
     fi
 
     AFTER="$(describe "$APP_TARGET")"
