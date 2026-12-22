@@ -276,6 +276,32 @@ class TestClassify(unittest.TestCase):
         res = self.outcome(lines, launch_error="Lepton runtime not found on this system.", rc=1, end=4600)
         self.assertEqual((res["outcome"], res["cause"]), ("start_failed", "Lepton runtime not found on this system."))
 
+    def test_a_game_that_drew_and_ended_soon_is_judged_by_its_ending_first(self):
+        asks = lc(2, 1234, "E", "OpenXR", "xrCreateInstance: XR_ERROR_API_VERSION_UNSUPPORTED")
+        lost = lc(90, 1234, "E", "MESA", "error: ZINK: vkQueueSubmit failed (VK_ERROR_DEVICE_LOST)")
+        oom = [f"1790000100.2 kernel: Out of memory: Killed process 4321 ({PKG[-15:]}) total-vm:9000000kB"]
+        quit_crash = [lc(69, 1234, "I", "Unity", "System.exit called, status: 0"), NATIVE_CRASH]
+        for kw in ({}, {"rc": 1}):
+            for lines, more, outcome in (([lost], {}, "gpu_hang"), ([NATIVE_CRASH], {"crash": TOMBSTONE}, "crashed"),
+                                         ([], {"kernel": oom}, "out_of_memory"), (quit_crash, {}, "quit"),
+                                         ([], {}, "start_failed")):
+                res = self.outcome([START_PROC, asks, PACING, *lines], end=1095, **kw, **more)
+                self.assertEqual(res["outcome"], outcome, (kw, lines))
+                note = next(f for f in res["findings"] if f["title"] == "The game asks for OpenXR 1.1")
+                self.assertEqual(note["severity"], "error" if outcome == "start_failed" else "warn", (kw, lines))
+        # Without a picture the line stays the reason, whatever came after it.
+        res = self.outcome([START_PROC, asks, NATIVE_CRASH], crash=TOMBSTONE, end=1080)
+        self.assertEqual((res["outcome"], res["cause"]), ("start_failed", "The game asks for OpenXR 1.1"))
+
+    def test_a_picture_only_androids_own_log_tells_of_counts(self):
+        # Lepton's copy of the log ended early, and FrameLoad was down when the game ended: nobody else saw it draw.
+        asks = lc(2, 1234, "E", "OpenXR", "xrCreateInstance: XR_ERROR_API_VERSION_UNSUPPORTED")
+        system = [START_PROC, asks, PACING]
+        res = self.outcome([START_PROC, asks], system=system, end=4600)
+        self.assertEqual((res["outcome"], res["drew"]), ("quit", True))
+        crash = self.outcome([START_PROC, asks], system=system + [NATIVE_CRASH], crash=[NATIVE_CRASH], rc=1, end=4600)
+        self.assertEqual((crash["outcome"], crash["signal"]), ("crashed", "SIGSEGV"))
+
     def test_a_broken_rule_never_loses_the_session(self):
         from frameload.manager import launchlog
         with patch.object(launchlog, "RULES", [(r"Early-exit(", "error", sessions.START_FAILURES[0], "")] + launchlog.RULES):
@@ -596,6 +622,27 @@ class TestTheGamesRecord(SessionCase):
         self.assertEqual(self.stored()["auto_quality"]["scale"], 1.0)
         self.assertEqual(self.stored()["game_refresh_rate"], 90)
         self.assertIn("back to 1.0x", record["quality"])
+
+    def test_a_hang_soon_after_the_first_picture_is_fixed_whatever_else_the_log_says(self):
+        asks = lc(2, 1234, "E", "Unity", "XR_ERROR_API_VERSION_UNSUPPORTED, trying OpenXR 1.0")
+        self.session([START_PROC, asks, PACING, self.HANG], length=95)
+        self.fixed(sessions.finalize(PKG, {"drew": True}))
+        self.session([START_PROC, asks, PACING, self.HANG], length=95, ago=5)
+        self.assertEqual(sessions.finalize(PKG, {"drew": True})["auto_fix"], "gpu_sysmem")
+
+    def test_a_session_nobody_watched_is_recorded_with_the_picture_its_log_shows(self):
+        from frameload.manager import compat_reports
+        self.session([START_PROC], length=3600)
+        self.write("logcat-main.log", "\n".join([START_PROC, PACING]) + "\n", base=self.dump)
+        record = sessions.finalize(PKG)  # caught up when FrameLoad started: no guard saw it
+        self.assertEqual((record["outcome"], record["frames"]["drew"]), ("quit", True))
+        self.assertEqual(compat_reports.rating(record), "working")
+        self.session([START_PROC], length=3600, rc=143, ago=8)  # ended with Steam's Exit game
+        record = sessions.finalize(PKG)
+        self.assertEqual((record["outcome"], record["frames"]["drew"]), ("closed_by_steam", True))
+        os.remove(os.path.join(self.dump, "logcat-main.log"))
+        self.session([START_PROC], length=3600, ago=5)
+        self.assertIsNone(sessions.finalize(PKG)["frames"]["drew"])  # nothing tells
 
     def test_the_second_hang_takes_the_second_step(self):
         self.session([START_PROC, self.ASKS_90, PACING, self.HANG], length=600)
