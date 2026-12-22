@@ -14,6 +14,7 @@ from frameload.installer import framebridge_patch as fb  # noqa: E402
 
 ORIGINAL = b"\x7fELF framebridge 1.4.0"
 PATCHED = b"\x7fELF framebridge 1.4.0 wait_balance: began and ended it empty"
+NEWER = b"\x7fELF framebridge 1.4.1 wait_balance: ended the frame the game never began"  # FramePort's own fix
 
 
 def sha(data):
@@ -63,9 +64,26 @@ class TestFrameBridgePatch(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
+    def path(self, abi="arm64-v8a", suffix=""):
+        return os.path.join(self.art, abi, fb.ADAPTER + suffix)
+
     def adapter(self, abi="arm64-v8a"):
-        with open(os.path.join(self.art, abi, fb.ADAPTER), "rb") as f:
+        with open(self.path(abi), "rb") as f:
             return f.read()
+
+    def frameport_ships(self, data, write=True):
+        """The installed FramePort: its artifacts/SHA256SUMS and (write) its adapters, as pip puts them there."""
+        with open(os.path.join(self.art, "SHA256SUMS"), "w", encoding="utf-8") as f:
+            f.write("0" * 64 + "  ./arm64-v8a/libvrapi.so\n")
+            f.writelines(f"{sha(data)}  ./{abi}/{fb.ADAPTER}\n" for abi in fb.ABIS)
+        for abi in fb.ABIS if write else ():
+            with open(self.path(abi), "wb") as f:
+                f.write(data)
+
+    def ensure(self, version):
+        lines = []
+        fb.ensure(version, self.venv, lines.append, cache=os.path.join(self.tmp, "cache"))
+        return lines[0]
 
     def test_finds_the_newest_build_for_the_installed_framePort_and_keeps_the_answer(self):
         self.releases.append({"tag_name": "framebridge-1.4.0-p2",
@@ -93,6 +111,79 @@ class TestFrameBridgePatch(unittest.TestCase):
         # No build to vouch for a file that still carries the patch (the armv7 one here): the original goes back.
         self.assertEqual(self.adapter("armeabi-v7a"), ORIGINAL)
         self.assertFalse(os.path.isfile(os.path.join(self.art, "armeabi-v7a", fb.ADAPTER + fb.ORIGINAL_SUFFIX)))
+
+    def test_a_newer_framePort_keeps_its_own_adapter_even_with_the_same_log_text(self):
+        # FramePort 1.4.1 and later log "wait_balance:" too: that text says nothing about whose file it is.
+        self.frameport_ships(ORIGINAL)
+        self.ensure("1.4.0")
+        self.assertEqual(self.adapter(), PATCHED)
+        self.frameport_ships(NEWER)
+        self.assertIn("none for FramePort 1.4.1", self.ensure("1.4.1"))
+        for abi in fb.ABIS:
+            self.assertEqual(self.adapter(abi), NEWER)
+            self.assertEqual(os.listdir(os.path.join(self.art, abi)), [fb.ADAPTER])  # the old original is gone
+
+    def test_a_newer_framePort_gets_its_own_build_and_its_own_original_back(self):
+        self.frameport_ships(ORIGINAL)
+        self.ensure("1.4.0")
+        self.frameport_ships(NEWER)
+        newer_patched = NEWER + b" and more"
+        entry = {"tag": "framebridge-1.4.1-p1", "patched": {a: sha(newer_patched) for a in fb.ABIS},
+                 "original": {a: sha(NEWER) for a in fb.ABIS}}
+        with patch.object(fb, "find_build", return_value=entry), \
+                patch.object(fb, "_urlopen", side_effect=lambda url, timeout=30: FakeResponse(newer_patched)):
+            self.ensure("1.4.1")
+            self.assertEqual(self.adapter(), newer_patched)
+            self.ensure("1.4.1")  # again: nothing changes
+            self.assertEqual(self.adapter(), newer_patched)
+        self.ensure("1.4.1")  # no build vouches for it any more
+        self.assertEqual(self.adapter(), NEWER)
+        self.assertEqual(os.listdir(os.path.join(self.art, "arm64-v8a")), [fb.ADAPTER])
+
+    def test_originals_kept_by_older_versions_have_no_note(self):
+        def as_before_this_version(current):
+            for abi in fb.ABIS:
+                with open(self.path(abi, fb.ORIGINAL_SUFFIX), "wb") as f:
+                    f.write(ORIGINAL)
+                with open(self.path(abi), "wb") as f:
+                    f.write(current)
+
+        # FramePort updated itself since: its file stays, the old original goes.
+        as_before_this_version(NEWER)
+        self.frameport_ships(NEWER, write=False)
+        self.ensure("1.4.1")
+        self.assertEqual(self.adapter(), NEWER)
+        self.assertFalse(os.path.exists(self.path(suffix=fb.ORIGINAL_SUFFIX)))
+        # Still the FramePort that was patched, and no build vouches for the file: its original goes back.
+        as_before_this_version(PATCHED)
+        self.frameport_ships(ORIGINAL, write=False)
+        self.releases.clear()
+        self.ensure("1.4.0")
+        self.assertEqual(self.adapter(), ORIGINAL)
+        self.assertFalse(os.path.exists(self.path(suffix=fb.ORIGINAL_SUFFIX)))
+        # Patched with a build that is still offered: stays patched, and its original stays beside it.
+        as_before_this_version(PATCHED)
+        self.releases.append({"tag_name": "framebridge-1.4.0-p1",
+                              "assets": [{"name": "SHA256SUMS"}, {"name": "ORIGINAL_SHA256SUMS"}]})
+        os.remove(fb.BUILDS_CACHE)
+        self.ensure("1.4.0")
+        self.assertEqual(self.adapter(), PATCHED)
+        self.assertTrue(os.path.isfile(self.path(suffix=fb.ORIGINAL_SUFFIX)))
+
+    def test_recognises_an_install_that_still_has_the_old_adapter(self):
+        old = {abi: sha(ORIGINAL) for abi in fb.ABIS}
+        with patch.object(fb, "ORIGINAL_1_4_0", old):
+            self.assertFalse(fb.has_old_adapter(self.venv))  # no list to compare with
+            self.frameport_ships(ORIGINAL)
+            self.assertFalse(fb.has_old_adapter(self.venv))  # FramePort 1.4.0 itself
+            self.frameport_ships(NEWER, write=False)
+            self.assertTrue(fb.has_old_adapter(self.venv))
+            self.frameport_ships(NEWER)
+            self.assertFalse(fb.has_old_adapter(self.venv))
+            with open(self.path(), "wb") as f:
+                f.write(b"\x7fELF someone else's build")
+            self.assertFalse(fb.has_old_adapter(self.venv))  # not ours to replace
+        self.assertFalse(fb.has_old_adapter(os.path.join(self.tmp, "no-venv")))
 
     def test_a_download_that_does_not_match_is_never_used(self):
         def bad(url, timeout=30):

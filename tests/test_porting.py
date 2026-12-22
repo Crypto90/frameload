@@ -230,6 +230,73 @@ class TestInstallWithoutCompiler(unittest.TestCase):
         self.assertTrue(any("without" in line for line in lines))
 
 
+class TestOldAdapterRepair(LibraryTestCase):
+    """FrameLoad up to v1.6.0 could put FramePort 1.4.0's adapter back into a newer FramePort. The next port
+    installs that FramePort again, once."""
+
+    def setUp(self):
+        super().setUp()
+        self.runs, self.asked, self.code = [], [], 0
+        real_run = porting._run
+        self.old = patch("frameload.installer.framebridge_patch.has_old_adapter", return_value=True).start()
+        self.addCleanup(patch.stopall)
+
+        def run(cmd, log, timeout):
+            if "pip" not in cmd:
+                return real_run(cmd, log, timeout)
+            self.runs.append(cmd)
+            log("pip ran")
+            return self.code, "pip says no" if self.code else ""
+
+        def release_wheel(url):
+            self.asked.append(url)
+            if self.offline:
+                raise OSError("no network")
+            return "v9.9.9", "https://example.org/frameport-9.9.9-py3-none-any.whl"
+
+        self.offline = False
+        for p in (patch.object(porting, "STATE_FILE", os.path.join(self.tmp, "porting_state.json")),
+                  patch.object(porting, "_venv_cli", return_value=FAKE_CLI[0]),  # FrameLoad's own FramePort
+                  patch.object(porting, "_run", side_effect=run),
+                  patch.object(porting, "_release_wheel", side_effect=release_wheel),
+                  patch("frameload.installer.framebridge_patch.ensure", return_value="")):
+            p.start()
+        self.install_unported("com.studio.game")
+
+    def port(self):
+        lines = []
+        self.assertTrue(porting.port_installed_game("com.studio.game", lines.append)["framebridge"])
+        return lines
+
+    def test_installs_the_same_framePort_again_once(self):
+        lines = self.port()
+        self.assertEqual(self.asked, [porting.RELEASE_BY_VERSION.format(version="9.9.9")])
+        self.assertEqual(self.runs[0][-3:], ["--force-reinstall", "--no-deps",
+                                             "https://example.org/frameport-9.9.9-py3-none-any.whl"])
+        self.assertLess(lines.index("pip ran"), next(i for i, line in enumerate(lines) if " scan " in line))
+        self.port()  # still there (it should not be): never tried a second time for this FramePort
+        self.assertEqual(len(self.runs), 1)
+        self.assertEqual(len(self.asked), 1)
+
+    def test_nothing_to_repair_asks_nobody(self):
+        self.old.return_value = False
+        self.port()
+        self.assertEqual((self.runs, self.asked), ([], []))
+
+    def test_without_network_or_when_pip_fails_the_game_is_ported_anyway_and_it_is_tried_again_later(self):
+        self.offline = True
+        self.assertTrue(any("no network" in line for line in self.port()))
+        self.offline = False
+        self.port()
+        self.assertEqual((len(self.asked), len(self.runs)), (1, 0))  # not at every port
+        state = json.loads(read_text(porting.STATE_FILE))
+        state["adapter_repair"]["time"] -= porting.RETRY_SECONDS
+        write_text(porting.STATE_FILE, json.dumps(state))
+        self.code = 1
+        self.assertTrue(any("pip says no" in line for line in self.port()))
+        self.assertEqual((len(self.asked), len(self.runs)), (2, 1))
+
+
 class TestAutomaticPorting(LibraryTestCase):
     def wait(self, job):
         for _ in range(300):
