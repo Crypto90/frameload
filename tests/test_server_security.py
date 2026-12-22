@@ -1,6 +1,7 @@
 """The dashboard API is unauthenticated: only its own pages may call it."""
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 import threading
@@ -65,6 +66,17 @@ class TestRequestOrigin(unittest.TestCase):
         origin = f"http://127.0.0.1:{self.port}"
         status, _, _ = self.request("POST", "/api/installed/stop", {"Origin": origin}, {"package": "com.not.installed"})
         self.assertEqual(status, 200)
+
+    def test_the_config_tells_the_running_version_but_never_keeps_it(self):
+        from frameload import __version__, config
+        status, _, body = self.request("GET", "/api/config")
+        data = json.loads(body)
+        self.assertEqual((status, data["version"]), (200, __version__))  # install.sh compares it
+        self.assertNotIn("version", config.Config.get().raw)
+        self.request("POST", "/api/config", body={"version": data["version"], "keyboard": data["keyboard"]})
+        self.assertNotIn("version", config.Config.get().raw)
+        with contextlib.suppress(FileNotFoundError), open(config.CONFIG_FILE, encoding="utf-8") as f:
+            self.assertNotIn("version", json.load(f))
 
     def test_other_sites_cannot_call_the_api(self):
         evil = {"Origin": "https://evil.example"}

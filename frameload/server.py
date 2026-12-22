@@ -41,6 +41,7 @@ def color_excepthook(exc_type, exc_value, exc_traceback):
 sys.excepthook = color_excepthook
 
 
+from . import __version__
 from .catalog.app_sources import BUILTIN as BUILTIN_SOURCE_IDS
 from .catalog.app_sources import AppSources, RepoCatalog, RepoUnavailable, app_origin, switch_refusal
 from .catalog.downloader import DownloadConflict, Downloader
@@ -594,7 +595,8 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 ]
             })
         elif path == "/api/config":
-            self.send_json(Config.get().raw)
+            # The version this server runs, which install.sh compares with the installed one. Not a setting.
+            self.send_json({**Config.get().raw, "version": __version__})
         elif path == "/api/storage":
             device_id = params.get("device", [None])[0]
             self.send_json(StorageManager.get_storage_overview(device_id))
@@ -1285,7 +1287,8 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 self.send_json({"error": "This can only be done on the headset."}, status=HTTPStatus.FORBIDDEN)
                 return
             for k, v in body.items():
-                cfg[k] = v
+                if k != "version":  # GET adds it; it is not a setting
+                    cfg[k] = v
             cfg.save()
             self.send_json({"success": True, "config": cfg.raw})
         else:
