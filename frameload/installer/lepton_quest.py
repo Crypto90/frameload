@@ -6,18 +6,17 @@ the same library: an anchor folder per game with launch.sh + deployment.json, an
 """
 from __future__ import annotations
 
-import json
 import os
 import re
 import shlex
-import shutil
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-from ..config import ANCHOR_DIR
+from ..system.fsutil import write_json
 from ..system.shortcuts import register_game_in_steam, shortcut_appid
 from ..system.steamos import lepton_status
-from .apk_analysis import headset_identity, inspect_apk
+from . import placing
+from .apk_analysis import ApkAnalysis, headset_identity, inspect_apk
 from .artwork import ArtworkManager
 
 FLATSCREEN_MARKER = "lepton-show-flatscreen"
@@ -42,8 +41,13 @@ fail() {{ echo "$1" >&2; {{ echo "$1" > "$app_dir/.launch_error"; }} 2>/dev/null
 [[ -d "$app_dir/lepton-app" ]] || fail "Game files missing at $app_dir (storage not mounted?)"
 
 # One launcher per game: a second Lepton started while the first still boots stops its container.
-exec 9>"$app_dir/.launch.lock"
-flock -n 9 || {{ echo "already starting or running: second launch ignored" >&2; exit 0; }}
+# FrameLoad takes the lock too while it replaces the game's files, and writes that into it (installer/placing.py).
+exec 9>>"$app_dir/.launch.lock"
+if ! flock -n 9; then
+    [[ ! -s "$app_dir/.launch.lock" ]] || fail "$(head -c 300 "$app_dir/.launch.lock")"
+    echo "already starting or running: second launch ignored" >&2; exit 0
+fi
+: >"$app_dir/.launch.lock"
 
 # Lepton ships with the Steam Frame; its folder depends on the Steam library it lives in.
 lepton={lepton_q}
@@ -239,16 +243,16 @@ class LeptonInstaller:
         return path
 
     @staticmethod
-    def _resolve_anchor(package_name: str, target_anchor: Optional[str], device_id: Optional[str]) -> tuple:
-        if target_anchor:
-            return os.path.join(target_anchor, package_name), device_id or "internal"
-        if not device_id:
-            from ..config import Config
-            device_id = Config.get().get("storage", {}).get("default_device_id", "internal")
-        if device_id and device_id != "internal":
-            from ..manager.storage import StorageManager
-            return os.path.join(StorageManager.resolve_anchor(device_id), package_name), device_id
-        return os.path.join(ANCHOR_DIR, package_name), "internal"
+    def _obb_files(obb_path: Optional[str], package_name: str, target: str) -> Tuple[int, placing.Files]:
+        """(how many files and folders, what to copy where) of an app's OBB data. They sit directly in
+        lepton-app/obb/, which Lepton links to Android/obb/<package>."""
+        if obb_path and os.path.isfile(obb_path):
+            # A main.<version>.<package>.obb often comes with a patch.<version>.<package>.obb beside it.
+            folder = os.path.dirname(os.path.abspath(obb_path))
+            names = {os.path.basename(obb_path)} | {n for n in os.listdir(folder) if is_own_obb(n, package_name)}
+            return len(names), [(os.path.join(folder, name), os.path.join(target, name)) for name in sorted(names)]
+        obb_dir = find_obb_dir(obb_path, package_name)
+        return (len(os.listdir(obb_dir)), placing.below(obb_dir, target)) if obb_dir else (0, [])
 
     @staticmethod
     def install_quest_game(
@@ -271,6 +275,9 @@ class LeptonInstaller:
         {"source": "file"}); None keeps what an earlier install recorded. expected_package is the package
         a catalog listed: an APK for any other package is refused before anything is copied, so a
         repository cannot replace another app's install.
+
+        device_id is the drive the player chose (see placing.choose_library), target_anchor the library folder a
+        caller has settled on. Raises placing.GameRunning while the app runs. A failed install changes nothing.
         """
         analysis = inspect_apk(apk_path)
         if expected_package and analysis.manifest_parsed and analysis.package_name != expected_package:
@@ -283,49 +290,37 @@ class LeptonInstaller:
         is_vr = False if force_flat else analysis.is_vr
         title = (title or analysis.label or package_name).strip()
 
-        anchor, device_id = LeptonInstaller._resolve_anchor(package_name, target_anchor, device_id)
-        base = anchor
+        with placing.target(package_name, title, target_anchor, device_id) as place:
+            return LeptonInstaller._install_into(place, package_name, title, apk_path, obb_path, analysis, is_vr,
+                                                 custom_settings, icon_url, origin)
+
+    @staticmethod
+    def _install_into(place: placing.Target, package_name: str, title: str, apk_path: str, obb_path: Optional[str],
+                      analysis: ApkAnalysis, is_vr: bool, custom_settings: Optional[Dict[str, Any]], icon_url: str,
+                      origin: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        anchor, base = place.anchor, place.base
         app_dir = os.path.join(base, "lepton-app")
         data_dir = os.path.join(base, "lepton-data")
         art_dir = os.path.join(anchor, "artwork")
-        for d in (anchor, app_dir, data_dir, os.path.join(base, "lepton-shaders"), art_dir):
-            os.makedirs(d, exist_ok=True)
-
-        # Lepton starts the single APK in the app folder; a second one makes its lookup ambiguous.
         dest_apk = os.path.join(app_dir, "game.apk")
+        obb_target = os.path.join(app_dir, "obb")
+
+        # Without OBB data (a port, an update of the APK alone) the game keeps what it has. The APK comes last:
+        # should the replacing be cut off, the old one still finds its own OBB files.
+        obb_count, files = LeptonInstaller._obb_files(obb_path, package_name, obb_target)
+        files.append((apk_path, dest_apk))
+        place.check_room(files)
         # An update, port or reinstall replaces the APK of a game that may hold saves: keep a copy first.
-        if os.path.isfile(os.path.join(anchor, "deployment.json")) and os.path.isfile(dest_apk):
+        if os.path.isfile(dest_apk):
             from ..manager.backup import SaveBackupManager
-            SaveBackupManager.backup_before_change(package_name, anchor)
-        if os.path.abspath(apk_path) != os.path.abspath(dest_apk):
-            tmp_apk = dest_apk + ".incoming"
-            shutil.copy2(apk_path, tmp_apk)
-            os.replace(tmp_apk, dest_apk)
+            SaveBackupManager.backup_before_change(package_name, base)
+        for d in (anchor, app_dir, obb_target, data_dir, os.path.join(base, "lepton-shaders"), art_dir):
+            os.makedirs(d, exist_ok=True)
+        place.put(files)
+        # Lepton starts the single APK in the app folder; a second one makes its lookup ambiguous.
         for name in os.listdir(app_dir):
             if name.lower().endswith(".apk") and name != "game.apk":
                 os.remove(os.path.join(app_dir, name))
-
-        # OBB files sit directly in lepton-app/obb/; Lepton links that folder to Android/obb/<package>.
-        obb_target = os.path.join(app_dir, "obb")
-        os.makedirs(obb_target, exist_ok=True)
-        obb_count = 0
-        if obb_path and os.path.isfile(obb_path):
-            # A main.<version>.<package>.obb often comes with a patch.<version>.<package>.obb beside it.
-            folder = os.path.dirname(os.path.abspath(obb_path))
-            names = {os.path.basename(obb_path)} | {n for n in os.listdir(folder) if is_own_obb(n, package_name)}
-            for name in sorted(names):
-                shutil.copy2(os.path.join(folder, name), os.path.join(obb_target, name))
-            obb_count = len(names)
-        else:
-            obb_dir = find_obb_dir(obb_path, package_name)
-            if obb_dir:
-                for item in os.listdir(obb_dir):
-                    src = os.path.join(obb_dir, item)
-                    if os.path.isdir(src):
-                        shutil.copytree(src, os.path.join(obb_target, item), dirs_exist_ok=True)
-                    else:
-                        shutil.copy2(src, os.path.join(obb_target, item))
-                    obb_count += 1
 
         for sub in ("files", "cache"):
             os.makedirs(os.path.join(data_dir, "external/Android/data", package_name, sub), exist_ok=True)
@@ -338,14 +333,7 @@ class LeptonInstaller:
         appid = shortcut_appid(f'"{launch_script}"', title)
 
         from ..manager.tuning import TuningManager, normalize_settings
-        previous: Dict[str, Any] = {}
-        dep_path = os.path.join(anchor, "deployment.json")
-        if os.path.isfile(dep_path):  # an update keeps the game's settings
-            try:
-                with open(dep_path, "r", encoding="utf-8") as f:
-                    previous = json.load(f)
-            except (OSError, ValueError):
-                previous = {}
+        previous = place.read_record()  # an update keeps the game's settings, also those saved while it was copied
         settings = normalize_settings(previous.get("settings", {}), keep_defaults=True)
         settings.update(normalize_settings(custom_settings or {}, keep_defaults=True))
 
@@ -355,7 +343,7 @@ class LeptonInstaller:
             "appid": appid,
             "base": base,
             "anchor": anchor,
-            "device_id": device_id,
+            "device_id": place.device_id,
             "kind": "quest" if is_vr else "flat",
             "is_vr": is_vr,
             "engine": analysis.engine,
@@ -370,7 +358,7 @@ class LeptonInstaller:
             "framebridge_keys": previous.get("framebridge_keys", []),
             "headset": headset_identity(dest_apk),
             "installed_by": "frameload",
-            "layout_version": 14,
+            "layout_version": 15,
             "time": time.time(),
         }
         # Learnt on this game, not on this APK: the rate it asks for, and which FramePort already re-ported it.
@@ -381,8 +369,7 @@ class LeptonInstaller:
             origin = previous.get("origin")  # a port or a reinstall keeps where the app came from
         if isinstance(origin, dict) and origin.get("source"):
             dep["origin"] = origin
-        with open(dep_path, "w", encoding="utf-8") as f:
-            json.dump(dep, f, indent=2)
+        write_json(os.path.join(anchor, "deployment.json"), dep)
 
         # Launcher, 2D-window marker and FrameBridge settings
         TuningManager.apply_tuning_to_game(package_name, dep=dep)
@@ -404,7 +391,7 @@ class LeptonInstaller:
             "is_vr": is_vr,
             "kind": dep["kind"],
             "anchor": anchor,
-            "device_id": device_id,
+            "device_id": place.device_id,
             "obb_files": obb_count,
             "compat": analysis.compat,
             "hand_tracking": analysis.hand_tracking,

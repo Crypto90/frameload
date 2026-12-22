@@ -1,6 +1,7 @@
 """Download queue manager with resumption and speed tracking."""
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import http.client
@@ -17,7 +18,8 @@ import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..config import CACHE_DIR, Config, DATA_DIR, has_own_mirror, mirror_enabled
-from ..system.fsutil import is_valid_package
+from ..installer import placing
+from ..system.fsutil import GameBusy, is_valid_package
 from .extractor import extract_archive, is_7z_name
 from .models import CatalogGame, DownloadTask
 
@@ -33,13 +35,14 @@ def _sha256_file(path: str) -> str:
 
 
 # A task in one of these states still writes, or will write, the package's install.
-ACTIVE_STATES = ("queued", "downloading", "waiting", "decompressing", "installing", "paused")
+ACTIVE_STATES = ("queued", "downloading", "waiting", "decompressing", "waiting_for_game", "installing", "paused")
 
 RELEASES_DIR = "releases"  # below DATA_DIR: unpacked mirror releases, each in its own task_folder()
 
 NETWORK_TIMEOUT = 20  # seconds without an answer or a byte
 QUICK_TRIES = 3  # attempts within a few seconds; after them only a download that is not from the mirror goes on:
 RETRY_LATER = (5, 15, 30, 60)  # seconds until it is tried again; the last one repeats
+GAME_CHECK = 5  # seconds between two looks whether a running game was closed, so that its update can be installed
 DISK_ERRORS = (errno.ENOSPC, errno.EDQUOT, errno.EFBIG, errno.EIO, errno.EROFS, errno.EACCES, errno.ENOENT)
 
 
@@ -104,6 +107,8 @@ class Downloader:
         self._turns = itertools.count(1)
         self._active: Optional[DownloadTask] = None  # the one the worker is busy with
         self._worker_thread: Optional[threading.Thread] = None
+        self._installer: Optional[threading.Thread] = None  # there while an install waits for its game
+        self._one_install = threading.Lock()  # the worker's and the installer's: both write Steam's shortcut list
         self._stop_event = threading.Event()
         self._on_complete_hook: Optional[Callable[[DownloadTask], None]] = None
         self._start_worker()
@@ -132,6 +137,12 @@ class Downloader:
                      and t.game.package_name == game.package_name), None)
 
     def add_to_queue(self, game: CatalogGame, device_id: Optional[str] = None) -> DownloadTask:
+        """device_id is the drive the player chose. Without one an app that is installed stays on its drive and a
+        new one goes to the default drive. Raises placing.InstalledElsewhere when it is on another than the chosen."""
+        if device_id:
+            _, drive = placing.choose_library(game.package_name, game.name, device_id)
+        else:
+            drive = placing.drive_for(game.package_name)
         with self._lock:
             task = self.tasks.get(game.id)
             if task and task.status in ACTIVE_STATES:
@@ -139,7 +150,8 @@ class Downloader:
                     if task is not self._active:
                         task.game = game  # the catalog may list a newer version by now
                         task.total_bytes = game.size_bytes or task.total_bytes
-                    task.device_id = device_id or task.device_id
+                    if device_id:
+                        task.device_id, task.device_chosen = drive, True
                     self._go_on(task)
                 return task
             other = self._other_download(game)
@@ -148,15 +160,12 @@ class Downloader:
                                        f"{f' from {other.game.source_name}' if other.game.source_name else ''}. "
                                        "Wait until it has finished, or cancel it first.")
 
-            if not device_id:
-                cfg = Config.get()
-                device_id = cfg.get("storage", {}).get("default_device_id", "internal")
-
             task = DownloadTask(
                 id=game.id,
                 game=game,
                 total_bytes=game.size_bytes,
-                device_id=device_id or "internal"
+                device_id=drive,
+                device_chosen=bool(device_id),
             )
             self.tasks[game.id] = task
             self._go_on(task)
@@ -187,11 +196,18 @@ class Downloader:
             task = self.tasks.get(task_id)
             if not task or task.status in ("installing", "completed"):
                 return False
+            self._drop_release(task)
             task.status = "canceled"
             task.speed_bps = 0.0
             task.eta_seconds = 0
             task.status_detail = "Canceled"
             return True
+
+    def _drop_release(self, task: DownloadTask) -> None:
+        """An unpacked release that waits for its game takes gigabytes nobody sees: it goes with its task."""
+        if task.status == "waiting_for_game":
+            with contextlib.suppress(RuntimeError):
+                shutil.rmtree(task_folder(os.path.join(DATA_DIR, RELEASES_DIR), task.id), ignore_errors=True)
 
     def cancel_mirror_tasks(self) -> int:
         """The player turned the VR game mirror off: ends what is still coming from it. Apps from an app
@@ -233,7 +249,8 @@ class Downloader:
             task = self.tasks.get(task_id)
             if not task or task.status == "installing":
                 return False
-            if task is self._active:
+            self._drop_release(task)
+            if task is self._active or task.status == "waiting_for_game":
                 task.status = "canceled"
             del self.tasks[task_id]
             return True
@@ -283,6 +300,10 @@ class Downloader:
                 task.status_detail = str(error)
                 task.retry_at = time.monotonic() + RETRY_LATER[min(max(task.retries - QUICK_TRIES, 0), len(RETRY_LATER) - 1)]
                 return
+        self._failed(task, error)
+
+    def _failed(self, task: DownloadTask, error: Exception) -> None:
+        with self._lock:
             task.status = "error"
             task.error_message = str(error)
         print(f"[FrameLoad] Download error for {task.game.name}: {error}")
@@ -346,11 +367,47 @@ class Downloader:
         if not self._on_complete_hook:
             self._advance(task, "ready_to_install", "Downloaded")
             return
+        self._install(task)
+
+    def _install(self, task: DownloadTask) -> None:
+        """Hands a complete download to the installer. While its game runs (or is being moved, backed up ...) the
+        files stay as they are and the task waits for that; other downloads go on meanwhile."""
         if not self._advance(task, "installing", "Installing..."):
             return
-        self._on_complete_hook(task)  # sets the final status
+        try:
+            with self._one_install:
+                self._on_complete_hook(task)  # sets the final status and detail
+        except GameBusy as e:
+            running = isinstance(e, placing.GameRunning)
+            with self._lock:
+                task.status = "waiting_for_game"
+                task.waits_for = e.package if running else ""
+                task.status_detail = (f"Installs when you close {e.title}" if running else
+                                      "Installs as soon as this game's move, backup or other change is done")
+                if self._installer is None:
+                    self._installer = threading.Thread(target=self._install_waiting, daemon=True)
+                    self._installer.start()
+            return
+        # The install copied the files: what was downloaded and unpacked is a second copy of them.
         if task.status == "completed" and self.config["download"].get("delete_cache_after_install", True):
-            shutil.rmtree(task_folder(CACHE_DIR, task.id), ignore_errors=True)
+            for root in (CACHE_DIR, os.path.join(DATA_DIR, RELEASES_DIR)):
+                shutil.rmtree(task_folder(root, task.id), ignore_errors=True)
+
+    def _install_waiting(self) -> None:
+        """Installs what waits for its game, soon after the game was closed. A thread of its own: the worker can be
+        hours into another download by then."""
+        while not self._stop_event.wait(GAME_CHECK):
+            with self._lock:
+                waiting = [t for t in self.tasks.values() if t.status == "waiting_for_game"]
+                if not waiting:
+                    self._installer = None
+                    return
+            for task in waiting:
+                try:
+                    if not (task.waits_for and placing.is_running(task.waits_for)):
+                        self._install(task)
+                except Exception as e:
+                    self._failed(task, e)
 
     def _execute_download(self, task: DownloadTask) -> None:
         if task.game.download_url:
@@ -531,17 +588,7 @@ class Downloader:
 
         # Trigger auto-install hook if present
         if self._on_complete_hook:
-            if not self._advance(task, "installing", "Installing into Lepton container..."):
-                return
-            try:
-                self._on_complete_hook(task)  # sets the final status and detail
-                # The install copied the APK and OBB files; the extracted release is a second copy of them.
-                if task.status == "completed" and self.config["download"].get("delete_cache_after_install", True):
-                    shutil.rmtree(task_folder(releases, task.id), ignore_errors=True)
-            except Exception as e:
-                task.status = "error"
-                task.error_message = f"Install failed: {e}"
-                task.status_detail = f"Install failed: {e}"
+            self._install(task)
         else:
             self._advance(task, "completed", "Ready to Play")
 

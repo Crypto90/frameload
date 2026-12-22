@@ -1,16 +1,15 @@
 """Native Linux ARM64 binary, AppImage, and shell launcher installer for Steam Frame."""
 from __future__ import annotations
 
-import json
 import os
 import re
 import shlex
-import shutil
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
-from ..config import ANCHOR_DIR, HOME
+from ..system.fsutil import write_json
 from ..system.shortcuts import register_game_in_steam, shortcut_appid
+from . import placing
 from .artwork import ArtworkManager, steam_icon
 
 LINUX_LAUNCH_TEMPLATE = r"""#!/usr/bin/env bash
@@ -125,47 +124,31 @@ class LinuxNativeInstaller:
         final_title = title or info["title"]
         is_vr = force_vr if force_vr is not None else info["is_vr"]
 
-        if target_anchor:
-            anchor = os.path.join(target_anchor, pkg)
-        elif device_id and device_id != "internal":
-            from ..manager.storage import StorageManager
-            target_base = StorageManager.resolve_anchor(device_id)
-            anchor = os.path.join(target_base, pkg)
-        else:
-            from ..config import Config
-            cfg = Config.get()
-            default_dev = cfg.get("storage", {}).get("default_device_id", "internal")
-            if default_dev and default_dev != "internal":
-                from ..manager.storage import StorageManager
-                target_base = StorageManager.resolve_anchor(default_dev)
-                anchor = os.path.join(target_base, pkg)
-                device_id = default_dev
-            else:
-                anchor = os.path.join(ANCHOR_DIR, pkg)
-                device_id = "internal"
+        with placing.target(pkg, final_title, target_anchor, device_id) as place:
+            return LinuxNativeInstaller._install_into(place, pkg, final_title, source_path, info, is_vr)
 
+    @staticmethod
+    def _install_into(place: placing.Target, pkg: str, final_title: str, source_path: str, info: Dict[str, Any],
+                      is_vr: bool) -> Dict[str, Any]:
+        anchor = place.anchor
         bin_dir = os.path.join(anchor, "bin")
         data_dir = os.path.join(anchor, "data")
         config_dir = os.path.join(anchor, "config")
         art_dir = os.path.join(anchor, "artwork")
-        for d in (bin_dir, data_dir, config_dir, art_dir):
-            os.makedirs(d, exist_ok=True)
 
         primary_bin = info["primary_bin"]
         if os.path.isdir(source_path):
             rel_bin = os.path.relpath(primary_bin, source_path)
-            for item in os.listdir(source_path):
-                s = os.path.join(source_path, item)
-                d = os.path.join(bin_dir, item)
-                if os.path.isdir(s):
-                    shutil.copytree(s, d, dirs_exist_ok=True)
-                else:
-                    shutil.copy2(s, d)
+            files = placing.below(source_path, bin_dir)
         else:
             rel_bin = os.path.basename(primary_bin)
-            dest = os.path.join(bin_dir, rel_bin)
-            shutil.copy2(primary_bin, dest)
-            os.chmod(dest, 0o755)
+            files = [(primary_bin, os.path.join(bin_dir, rel_bin))]
+        place.check_room(files)
+        for d in (bin_dir, data_dir, config_dir, art_dir):
+            os.makedirs(d, exist_ok=True)
+        place.put(files)
+        if not os.path.isdir(source_path):
+            os.chmod(os.path.join(bin_dir, rel_bin), 0o755)
 
         # Setup Artwork
         ArtworkManager.ensure_artwork(pkg, final_title, art_dir)
@@ -197,11 +180,10 @@ class LinuxNativeInstaller:
             "kind": "linux_native",
             "anchor": anchor,
             "appid": appid,
-            "device_id": device_id or "internal",
+            "device_id": place.device_id,
             "primary_bin": rel_bin
         }
-        with open(os.path.join(anchor, "deployment.json"), "w", encoding="utf-8") as f:
-            json.dump(meta, f, indent=2)
+        write_json(os.path.join(anchor, "deployment.json"), meta)
 
         # Register in Steam library
         icon_path = steam_icon(art_dir)
@@ -222,6 +204,7 @@ class LinuxNativeInstaller:
             "runtime": "linux_native",
             "is_vr": is_vr,
             "anchor": anchor,
+            "device_id": place.device_id,
             "appid": appid,
             "steam": steam_res
         }

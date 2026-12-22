@@ -107,7 +107,7 @@
     if (tab === "downloads") {
       const all = state.downloads || [];
       const busy = all.filter(t => BUSY.includes(t.status));
-      const waiting = all.filter(t => ["queued", "waiting", "pending"].includes(t.status)).length;
+      const waiting = all.filter(t => ["queued", "waiting", "waiting_for_game", "pending"].includes(t.status)).length;
       if (!busy.length && !waiting) return all.length ? "Nothing is downloading right now." : "Downloads and installs from Browse show up here.";
       const parts = [];
       if (busy.length) parts.push(`${busy.length} downloading${busy[0].speed_formatted ? ` at ${busy[0].speed_formatted}` : ""}`);

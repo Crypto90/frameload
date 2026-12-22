@@ -2961,7 +2961,7 @@ html { scrollbar-gutter: stable; }
   background: rgb(var(--accent-rgb) / 0.14);
   color: var(--accent-cyan);
 }
-.download-state.completed { background: rgb(var(--ok-rgb) / 0.15); color: var(--accent-emerald); }
+.download-state.completed, .download-state.waiting_for_game { background: rgb(var(--ok-rgb) / 0.15); color: var(--accent-emerald); }
 .download-state.error { background: rgb(var(--danger-rgb) / 0.15); color: #ff8fa8; }
 .download-state.paused, .download-state.waiting { background: rgb(var(--warn-rgb) / 0.15); color: var(--accent-amber); }
 .download-detail {

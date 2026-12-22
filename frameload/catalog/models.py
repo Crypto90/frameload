@@ -77,8 +77,8 @@ class CatalogGame:
 class DownloadTask:
     id: str  # Game MD5 ID
     game: CatalogGame
-    # queued, downloading, waiting (for the network), decompressing, ready_to_install, installing, completed,
-    # error, paused, canceled
+    # queued, downloading, waiting (for the network), decompressing, ready_to_install, waiting_for_game (it runs:
+    # the files are here and are installed when it is closed), installing, completed, error, paused, canceled
     status: str = "queued"
     progress: float = 0.0   # 0.0 to 1.0
     downloaded_bytes: int = 0
@@ -89,6 +89,7 @@ class DownloadTask:
     target_apk: str = ""
     extracted_path: str = ""
     device_id: str = "internal"
+    device_chosen: bool = False  # by the player; otherwise the install finds the app's drive once more by itself
 
     status_detail: str = ""
 
@@ -99,6 +100,7 @@ class DownloadTask:
     reached: int = 0         # the furthest byte any attempt got to
     starts_over: bool = False  # the server answered the last attempt with the file from its start again
     retry_at: float = 0.0    # when a waiting download is tried again (time.monotonic)
+    waits_for: str = ""      # the running app this install waits for
 
     @property
     def speed_formatted(self) -> str:
