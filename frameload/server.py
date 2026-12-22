@@ -65,7 +65,7 @@ from .manager.tuning import TuningManager
 from .manager.uninstaller import Uninstaller
 from .manager.updates import UpdateManager
 from .system import access, steam_session
-from .system.fsutil import is_valid_package
+from .system.fsutil import GameBusy, is_valid_package
 from .system.protocol import PendingLinks, ProtocolHandler
 from .system.steamos import (
     ensure_host_podman_fixes,
@@ -960,7 +960,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 res = SaveBackupManager.backup_saves(pkg)
                 self.send_json(res)
             except Exception as e:
-                self.send_json({"error": str(e)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                self.send_json({"error": str(e)}, status=change_error(e))
         elif path == "/api/installed/restore":
             pkg = body.get("package", "")
             filename = os.path.basename(str(body.get("filename", "")))
@@ -968,7 +968,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 success = SaveBackupManager.restore_backup(pkg, filename)
                 self.send_json({"success": success})
             except Exception as e:
-                self.send_json({"error": str(e)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                self.send_json({"error": str(e)}, status=change_error(e))
         elif path == "/api/installed/uninstall":
             pkg = body.get("package", "")
             keep_saves = body.get("keep_saves", False)
@@ -976,7 +976,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 res = Uninstaller.uninstall(pkg, keep_saves=keep_saves)
                 self.send_json(res)
             except Exception as e:
-                self.send_json({"error": str(e)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                self.send_json({"error": str(e)}, status=change_error(e))
         elif path.startswith("/api/installed/artwork/"):
             # Pictures the dashboard drew for a game's Steam library entry.
             pkg = path.rsplit("/", 1)[-1]
@@ -1118,7 +1118,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 res = StorageManager.move_game(pkg, target_device)
                 self.send_json(res)
             except Exception as e:
-                self.send_json({"error": str(e)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                self.send_json({"error": str(e)}, status=change_error(e))
         elif path == "/api/storage/batch-move":
             packages = body.get("packages", [])
             target_device = body.get("target_device_id", "internal")
@@ -1505,6 +1505,13 @@ def refresh_keep_awake(downloader: Any) -> None:
         print(f"[FrameLoad] Keep-awake check failed: {e}")
 
 
+def change_error(e: Exception) -> HTTPStatus:
+    """The answer when a game could not be moved, uninstalled, backed up or restored."""
+    if isinstance(e, GameBusy):
+        return HTTPStatus.CONFLICT  # something else is being done to it: the message says what
+    return HTTPStatus.BAD_REQUEST if isinstance(e, ValueError) else HTTPStatus.INTERNAL_SERVER_ERROR
+
+
 def on_download_complete(task) -> None:
     """The downloader's hook: installs what a finished download fetched into Lepton."""
     config = Config.get()
@@ -1579,12 +1586,26 @@ def run_server(host: str = "0.0.0.0", port: int = 5050) -> None:
     downloader = Downloader.get()
     downloader.set_complete_hook(on_download_complete)
 
-    def migrate() -> None:
+    def look_after_installs() -> None:
+        """Puts games right whose card came back under another path: at the start (then old installs are updated),
+        when the drives change, and again while one of them has to wait for its session to end."""
         from .manager.migrate import migrate_installs
-        for package, changes in migrate_installs().items():
-            print(f"[FrameLoad] Updated {package}: {'; '.join(changes) or 'nothing to change'}")
+        drives, waiting = None, []
+        while True:
+            try:
+                now = [place["path"] for place in InstalledManager.get_all_anchor_dirs()]
+                first, changed = drives is None, now != drives
+                drives = now
+                if changed or waiting:
+                    waiting = StorageManager.repair_returned_games()
+                if first:
+                    for package, changes in migrate_installs().items():
+                        print(f"[FrameLoad] Updated {package}: {'; '.join(changes) or 'nothing to change'}")
+            except Exception as e:
+                print(f"[FrameLoad] Could not look after the installed games: {e}")
+            time.sleep(10)
 
-    threading.Thread(target=migrate, daemon=True, name="migrate-installs").start()
+    threading.Thread(target=look_after_installs, daemon=True, name="look-after-installs").start()
     file_manager.clean_stale_uploads()
 
     def record_missed_sessions() -> None:

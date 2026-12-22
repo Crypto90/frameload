@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import threading
 import time
+import uuid
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 PACKAGE_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]{0,254}")
@@ -154,29 +155,60 @@ def tree_stats(path: str) -> Tuple[int, int]:
     return count, total
 
 
-def move_tree(src: str, dst: str) -> None:
-    """Moves a folder, across drives if needed. The source is deleted only after the copy checked out."""
+def _aside(path: str, mark: str) -> str:
+    """A new name beside path. The dot hides it from the library, which lists quest-frame/*/deployment.json;
+    no package name holds a "~", so remove_left_copies() never takes one game's copy for another's."""
+    folder, name = os.path.split(path)
+    return os.path.join(folder, f".{mark}-{name}~{uuid.uuid4().hex[:8]}")
+
+
+def remove_left_copies(folder: str, package: str) -> None:
+    """Deletes what a move of this game that was cut off (a crash, an empty battery) left in a library folder:
+    a copy that never became the game, or the rest of the old folder after the copy had. move_tree() makes
+    neither while the other place is incomplete. Call it inside the game's game_change() only."""
+    ours = re.compile(r"\.(moving|moved)-" + re.escape(package) + r"~[0-9a-f]{8}")
+    try:
+        names = [n for n in os.listdir(folder) if ours.fullmatch(n)]
+    except OSError:
+        return
+    for name in names:
+        remove_tree(os.path.join(folder, name))
+
+
+def move_tree(src: str, dst: str) -> str:
+    """Moves a folder, across drives if needed. A copy gets the name dst only after it checked out, and only
+    then is the source deleted; when anything fails before that, just this call's own copy goes.
+    Returns the path of what is left of the source ("" when all of it is gone)."""
     if os.path.lexists(dst):
         raise FileExistsError(f"{dst} already exists")
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     try:
         os.rename(src, dst)  # same drive: instant, ownership untouched
-        return
+        return ""
     except OSError:
         pass
 
-    if podman():
-        code, out = unshare(["cp", "-a", "--", src, dst])
-        if code:
-            remove_tree(dst)
-            raise OSError(f"Copy failed: {out[-300:]}")
-    else:
-        shutil.copytree(src, dst, symlinks=True)
-    if tree_stats(src) != tree_stats(dst):
-        remove_tree(dst)
-        raise OSError("The copy does not match the original; nothing was moved.")
-    if not remove_tree(src):
-        raise OSError(f"Copied to {dst}, but the original at {src} could not be removed.")
+    copy = _aside(dst, "moving")
+    try:
+        if podman():
+            code, out = unshare(["cp", "-a", "--", src, copy])
+            if code:
+                raise OSError(f"Copy failed: {out[-300:]}")
+        else:
+            shutil.copytree(src, copy, symlinks=True)
+        if tree_stats(src) != tree_stats(copy):
+            raise OSError("The copy does not match the original; nothing was moved.")
+        os.replace(copy, dst)  # fails when another folder with files took the name meanwhile
+    except BaseException:
+        remove_tree(copy)
+        raise
+    # Out of the library first: a half-deleted original must not be found as the game.
+    old = _aside(src, "moved")
+    try:
+        os.replace(src, old)
+    except OSError:
+        old = src
+    return "" if remove_tree(old) else old
 
 
 def mount_filesystems() -> Dict[str, str]:

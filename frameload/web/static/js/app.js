@@ -1954,6 +1954,7 @@ async function uninstallGame(pkg, keepSaves = true) {
     }
     if (data.success) {
       showToast("Game uninstalled and removed from Steam library.", "success");
+      if (data.warning) showToast(data.warning, "warning");
       closeModal();
       loadInstalled();
     } else {
@@ -2220,6 +2221,7 @@ function openGameModal(id, mode = "catalog") {
     const drives = (state.storage.data && state.storage.data.devices) || [];
     const elsewhere = drives.some(d => d.id !== here && d.supports_lepton !== false);
     moveBtn.style.display = mode === "installed" && elsewhere ? "inline-flex" : "none";
+    updateMoveButton(game.package || game.package_name);
   }
 
   // Runtime platform & OpenXR details. The kinds come from each installer's deployment.json;
@@ -2350,6 +2352,16 @@ function renderAlsoIn(game) {
   if (window.gamepadNav) window.gamepadNav.updateFocusables();
 }
 
+// Games this page is moving. A move takes minutes: until the server has answered, no second one is sent.
+const movingGames = new Set();
+
+function updateMoveButton(pkg) {
+  const button = document.getElementById("modal-game-move-btn");
+  if (!button) return;
+  button.disabled = movingGames.has(pkg);
+  button.textContent = button.disabled ? "Moving..." : "Move Drive";
+}
+
 // Game page > Move Drive: the drive dialog lists every other drive with its free space against the
 // game's size (StorageManager.move_targets); choosing one and pressing Move is the only question.
 async function moveCurrentModalGame() {
@@ -2382,7 +2394,12 @@ async function moveCurrentModalGame() {
   });
   if (!targetId) return;
   const target = drives.find(d => d.id === targetId);
+  if (movingGames.has(pkg)) {
+    showToast(`${name} is already being moved.`, "info");
+    return;
+  }
 
+  movingGames.add(pkg);
   showToast(`Moving ${name} to ${target.name}...`, "info");
   closeModal();
 
@@ -2395,6 +2412,7 @@ async function moveCurrentModalGame() {
     const data = await res.json();
     if (data.success) {
       showToast(`${name} is now on ${target.name}.`, "success");
+      if (data.warning) showToast(data.warning, "warning");
       loadInstalled();
       loadStorageOverview();
     } else {
@@ -2402,6 +2420,10 @@ async function moveCurrentModalGame() {
     }
   } catch (err) {
     showToast(`Error: ${err.message}`, "error");
+  } finally {
+    movingGames.delete(pkg);
+    const shown = state.selectedGame;
+    if (shown && (shown.package || shown.package_name) === pkg) updateMoveButton(pkg);
   }
 }
 window.moveCurrentModalGame = moveCurrentModalGame;
@@ -2415,7 +2437,9 @@ async function backupSaves(pkg) {
       body: JSON.stringify({ package: pkg })
     });
     const data = await res.json();
-    if (data.success) {
+    if (data.success && data.complete === false) {
+      showToast(data.warning, "warning");  // kept, but files are missing from it
+    } else if (data.success) {
       showToast(`Backup saved: ${data.filename}`, "success");
     } else {
       showToast(data.error || "Backup failed", "error");
@@ -3082,7 +3106,14 @@ async function executeBatchMove() {
   const targetDeviceId = targetSelect ? targetSelect.value : "";
   if (!targetDeviceId) return;
 
-  const packages = Array.from(state.storage.selectedPackages);
+  const packages = Array.from(state.storage.selectedPackages).filter(pkg => !movingGames.has(pkg));
+  if (!packages.length) {
+    showToast("These games are already being moved.", "info");
+    return;
+  }
+  const button = document.getElementById("batch-move-btn");
+  if (button) button.disabled = true;
+  packages.forEach(pkg => movingGames.add(pkg));
   showToast(`Moving ${packages.length} game(s) to destination drive...`, "info");
 
   try {
@@ -3098,11 +3129,18 @@ async function executeBatchMove() {
       loadStorageOverview(targetDeviceId);
       loadInstalled();
     } else {
-      showToast(`Batch move completed with errors: ${data.errors ? data.errors.map(e => e.error).join(', ') : 'Unknown error'}`, "error");
+      const title = pkg => ((state.installed || []).find(g => g.package === pkg) || {}).title || pkg;
+      showToast(data.errors ? `Not moved: ${data.errors.map(e => `${title(e.package)}: ${e.error}`).join(" ")}`
+        : data.error || "The games could not be moved.", "error");
       loadStorageOverview();
+      loadInstalled();
     }
+    (data.results || []).filter(r => r.warning).forEach(r => showToast(`${r.title}: ${r.warning}`, "warning"));
   } catch (err) {
     showToast(`Error moving games: ${err.message}`, "error");
+  } finally {
+    packages.forEach(pkg => movingGames.delete(pkg));
+    if (button) button.disabled = false;
   }
 }
 window.executeBatchMove = executeBatchMove;
@@ -3181,6 +3219,7 @@ async function executeBatchUninstall() {
         showToast((failed.length === 1 ? failed[0].error
           : `${failed.length} games were not uninstalled (${failed.map(r => r.title || r.package).join(", ")}). ${failed[0].error}`) + hint, "error");
       }
+      (data.results || []).filter(r => r.warning).forEach(r => showToast(r.warning, "warning"));
       closeBatchModal();
       // Games kept because their backup failed stay selected, to try again without the backup.
       deselectAllStorageGames();

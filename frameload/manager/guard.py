@@ -25,7 +25,6 @@ Every game session that ends is handed to sessions.finalize(), whatever the swit
 from __future__ import annotations
 
 import glob
-import json
 import math
 import os
 import re
@@ -101,23 +100,18 @@ def held_flock_inodes(proc: str = "/proc") -> set:
 def installed_games() -> List[Dict[str, Any]]:
     """package, title, appid, folder, VR or not and FrameBridge or not of every installed game, without
     asking podman."""
-    from .installed import InstalledManager
+    from .installed import InstalledManager, read_record
     games = []
     try:
         anchors = InstalledManager.get_all_anchor_dirs()
     except Exception:
         anchors = []
     for anchor in anchors:
-        for dep_path in glob.glob(os.path.join(anchor.get("path") or "", "*", "deployment.json")):
-            try:
-                with open(dep_path, "r", encoding="utf-8") as f:
-                    dep = json.load(f)
-            except (OSError, ValueError):
-                continue
-            if isinstance(dep, dict):
-                base = str(dep.get("base") or os.path.dirname(dep_path))
-                games.append({"package": dep.get("package") or os.path.basename(os.path.dirname(dep_path)),
-                              "title": dep.get("title") or "", "appid": dep.get("appid"), "base": base,
+        for dep_path in glob.glob(os.path.join(glob.escape(anchor.get("path") or ""), "*", "deployment.json")):
+            dep = read_record(dep_path, anchor)
+            if dep:
+                games.append({"package": dep["package"],
+                              "title": dep.get("title") or "", "appid": dep.get("appid"), "base": dep["base"],
                               "vr": bool(dep.get("is_vr", dep.get("kind", "quest") == "quest")),
                               "framebridge": bool(dep.get("framebridge"))})
     return games
