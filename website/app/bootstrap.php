@@ -59,6 +59,7 @@ function db(): PDO
         $pdo->prepare("INSERT INTO meta (key, value) VALUES ('curated_hash', ?)
                        ON CONFLICT(key) DO UPDATE SET value = excluded.value")->execute([$hash]);
     }
+    upkeep($pdo);
     return $pdo;
 }
 
@@ -134,9 +135,9 @@ function add_column(PDO $pdo, string $table, string $column, string $definition)
     }
 }
 
-// games.state, where a game stands: 'new' (not yet reported by LISTING_MIN_HEADSETS headsets over 24 hours), 'listed'
-// (by enough of them, or by the team), and by the owner's word (app/admin.php) 'approved', 'hidden' (reports are still
-// kept) or 'blocked' (no reports are taken). Only listed and approved games are shown and served.
+// games.state, where a game stands: 'new' (too few reports that count), 'listed' (by itself, see upkeep(), or by the
+// team), and by the owner's word (app/admin.php) 'approved', 'hidden' (reports are still kept) or 'blocked' (no reports
+// are taken). Only listed and approved games are shown and served.
 const IS_LISTED = "state IN ('listed', 'approved')";
 
 function game_state(PDO $pdo, string $package): ?string
@@ -195,36 +196,22 @@ function clean_title(string $title, string $fallback): string
     return preg_match('/[\p{L}\p{N}\p{P}\p{S}]/u', $title) ? $title : $fallback;
 }
 
-/** The titles headsets sent for a game, most headsets first: title, headsets, and when the first and last came. */
-function sent_titles(PDO $pdo, string $package): array
+/** The titles headsets sent for a game, most headsets first: title, headsets. $waiting as in counting(). */
+function sent_titles(PDO $pdo, string $package, bool $waiting): array
 {
-    $stmt = $pdo->prepare("SELECT title, COUNT(DISTINCT install_hash) AS headsets, MIN(created_at) AS first_at,
-        MAX(created_at) AS last_at FROM reports WHERE package = ? AND title != '' GROUP BY title ORDER BY headsets DESC, MIN(id)");
+    $stmt = $pdo->prepare("SELECT title, COUNT(DISTINCT install_hash) AS headsets FROM reports
+        WHERE package = ? AND title != '' AND " . counting($waiting) . ' GROUP BY title ORDER BY headsets DESC, MIN(id)');
     $stmt->execute([$package]);
     return $stmt->fetchAll();
 }
 
 /**
- * games.title_open: the game has its package name as its title, because so far only single headsets named it. This
- * gives it the title that LISTING_MIN_HEADSETS headsets sent over 24 hours, or, by the owner's word ($approved), the
- * one most headsets sent.
+ * Gives a game its title for good. Until then (games.title_open) it goes by its package name, because so far only
+ * single headsets named it.
  */
-function settle_title(PDO $pdo, string $package, bool $approved = false): void
+function set_title(PDO $pdo, string $package, string $title): void
 {
-    $open = $pdo->prepare('SELECT title_open FROM games WHERE package = ?');
-    $open->execute([$package]);
-    $isOpen = (bool)$open->fetchColumn();
-    $open->closeCursor();
-    if (!$isOpen) {
-        return;
-    }
-    foreach (sent_titles($pdo, $package) as $sent) {
-        if ($approved || ($sent['headsets'] >= LISTING_MIN_HEADSETS && a_day_apart((int)$sent['first_at'], (int)$sent['last_at']))) {
-            $pdo->prepare('UPDATE games SET title = ?, title_open = 0 WHERE package = ?')
-                ->execute([$sent['title'], $package]);
-            return;
-        }
-    }
+    $pdo->prepare('UPDATE games SET title = ?, title_open = 0 WHERE package = ? AND title_open = 1')->execute([$title, $package]);
 }
 
 function json_out(array $data, int $status = 200): never
@@ -257,15 +244,31 @@ function relative_time(?int $time): string
 
 // Data minimisation (Art. 5 (1) c and e GDPR), as the privacy page states: the address hash is needed only for the
 // hourly rate limit and is blanked after a day; reports stop counting after REPORT_WINDOW (120 days) and are deleted
-// after REPORT_KEEP_DAYS. Runs at most once an hour, from the API's endpoints.
+// after REPORT_KEEP_DAYS.
 const IP_HASH_KEEP = 86400;
 const REPORT_KEEP_DAYS = 180;
 
-function purge_old_data(PDO $pdo): void
+/** Once an hour, by whichever request comes first: lists and names the games that are due, and deletes old data. */
+function upkeep(PDO $pdo): void
 {
-    $last = (int)$pdo->query("SELECT value FROM meta WHERE key = 'last_purge'")->fetchColumn();
-    if (time() - $last < 3600) {
+    $last = (string)$pdo->query("SELECT value FROM meta WHERE key = 'last_purge'")->fetchColumn();
+    if (time() - (int)$last < 3600) {
         return;
+    }
+    // Only one request gets the hour; the others go on at once.
+    $claim = $pdo->prepare("INSERT INTO meta (key, value) VALUES ('last_purge', ?)
+                            ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE value = ?");
+    $claim->execute([(string)time(), $last]);
+    if ($claim->rowCount() === 0) {
+        return;
+    }
+    $pdo->exec("UPDATE games SET state = 'listed' WHERE " . listing_due());
+    $open = $pdo->query('SELECT package FROM games WHERE title_open = 1 AND ' . IS_LISTED)->fetchAll(PDO::FETCH_COLUMN);
+    foreach ($open as $package) {
+        $sent = sent_titles($pdo, $package, false);
+        if ($sent && $sent[0]['headsets'] >= LISTING_MIN_HEADSETS) {
+            set_title($pdo, $package, $sent[0]['title']);
+        }
     }
     $pdo->prepare("UPDATE reports SET ip_hash = '' WHERE ip_hash != '' AND created_at < ?")->execute([time() - IP_HASH_KEEP]);
     $pdo->prepare('DELETE FROM reports WHERE created_at < ?')->execute([time() - REPORT_KEEP_DAYS * 86400]);
@@ -273,8 +276,6 @@ function purge_old_data(PDO $pdo): void
     $pdo->exec("DELETE FROM games WHERE state = 'new' AND package NOT IN (SELECT package FROM reports)");
     $pdo->exec('CREATE TABLE IF NOT EXISTS icon_uploads (ip_hash TEXT NOT NULL, created_at INTEGER NOT NULL)');
     $pdo->prepare('DELETE FROM icon_uploads WHERE created_at < ?')->execute([time() - IP_HASH_KEEP]);
-    $pdo->prepare("INSERT INTO meta (key, value) VALUES ('last_purge', ?)
-                   ON CONFLICT(key) DO UPDATE SET value = excluded.value")->execute([(string)time()]);
 }
 
 /** The site operator's details for the legal notice and privacy page (config.php 'operator'). */

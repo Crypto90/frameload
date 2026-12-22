@@ -46,15 +46,17 @@ itself on the first request; games it already lists stay on the list, with their
 commands. Run it as the user PHP runs as (for example `sudo -u www-data php app/admin.php`), so the database files keep
 their owner; a user who may not write them is told so. It answers no web request.
 
-- **New games.** A game nobody listed yet is shown and served once 3 headsets have reported it, with at least 24 hours
-  between the first and the last report, or once you `approve` it. So a new game waits at least a day under "New games",
-  where you can `block` it first. Reports are anonymous, so look at what got onto the list by itself now and then: `hide`
-  takes a game off the list and still collects its reports, `block` also refuses them, `show` brings it back. `delete`
-  removes it with its reports and icon (and its block, so do not delete what should stay blocked). A new game that never
-  got onto the list goes with its last report.
-- **Titles.** A new game has its package name as its title until 3 headsets have sent the same title, with at least 24
-  hours between the first and the last of them. `approve` and `show` give it the title most headsets sent and say which;
-  `rename` gives it yours. After that reports never change it. The tool lists the titles sent for each game without one.
+- **What changes within 24 hours.** A report counts only once the site has had it for 24 hours (see below). Before that
+  the tool shows what the waiting reports will change: new games that go on the list, statuses and learnt settings. So
+  look in once a day.
+- **New games.** A game nobody listed yet is shown and served once 3 headsets have reported it, or once you `approve`
+  it. `block` what should not be there. Reports are anonymous, so look at what got onto the list by itself now and then:
+  `hide` takes a game off the list and still collects its reports, `block` also refuses them, `show` brings it back.
+  `delete` removes it with its reports and icon (and its block, so do not delete what should stay blocked). A new game
+  that never got onto the list goes with its last report.
+- **Titles.** A new game has its package name as its title until 3 headsets have sent the same title. `approve` and
+  `show` give it the title most headsets sent (its package name if none did) and say which; `rename` gives it yours.
+  After that reports never change it. The tool lists the titles sent for each game without one.
 - **Icons.** No uploaded picture is public before you approved it. Uploads wait in `data/icons/waiting/`: look at the
   file, then `icon-approve` or `icon-remove`. A removed icon stays away, whatever is sent later, until `icon-allow`.
   FrameLoad sends an icon as long as `compat.php` has `icon: null` for the game; while one waits, or after
@@ -71,14 +73,14 @@ their owner; a user who may not write them is told so. It answers no web request
 ## Legal pages and data kept
 
 The site sets no cookies, has no tracking and loads nothing from third parties. Reports keep the headset's random
-id and the sender's address only as HMACs; `purge_old_data()` (bootstrap.php, at most hourly from the API's
-endpoints) blanks the address hash after 24 hours and deletes reports after `REPORT_KEEP_DAYS` (180; they stop
-counting after 120). Only results per game and version are published, never a single session: no page or answer names
-its length, ending or time, and `updated` is only a day. Results of fewer than 3 headsets in the last 120 days are not
-published at all: `games_with_status()` leaves out such a version, and gives such a game no votes, no headset count, no
-day of a report and no status but the team's (or `untested`, also when you approved it). Change the privacy policy
-(`public/datenschutz.php`) whenever what the site processes or publishes changes, and with a new field in the reports
-also the text under **Share compatibility reports** and on the home page.
+id and the sender's address only as HMACs; `upkeep()` (bootstrap.php, once an hour, by whichever request comes first)
+blanks the address hash after 24 hours and deletes reports after `REPORT_KEEP_DAYS` (180; they stop counting after 120).
+Only results per game and version are published, never a single session: no page or answer names its length, ending or
+time, and `updated` is only a day. Results of fewer than 3 headsets are not published at all: `games_with_status()`
+leaves out such a version, and gives such a game no votes, no headset count, no day of a report and no status but the
+team's (or `untested`, also when you approved it). Change the privacy policy (`public/datenschutz.php`) whenever what
+the site processes or publishes changes, and with a new field in the reports also the text under **Share compatibility
+reports** and on the home page.
 
 On nginx, deny `app/`, `data/` and dotfiles yourself and add the headers from `public/.htaccess`.
 
@@ -90,20 +92,22 @@ A session is rated in `app/status.php` (FrameLoad shows the same rating, `compat
 **working** when it showed its picture, ran at least 2 minutes and ended normally without FrameLoad changing
 a setting; **not working** when it could not start, ended within 5 minutes without ever showing a picture, or crashed or
 hung within its first minute without FrameLoad changing a setting; **partial** otherwise.
-A game's status counts each headset's latest session of the last 120 days (60 % decides) and needs 3 headsets; once 3
-headsets played the newest version, that version's sessions alone decide.
 
-**A game the team tested keeps the team's status until at least 5 headsets have reported another result, with at least
-24 hours between the first and the last of those reports, and at least 3 headsets had already outvoted the team 24 hours
-ago.** Only the reports against the team count here, by the time the site received them. So many reports at once change
-nothing, whatever older ones the game has, and an update that breaks a game still shows within days. The same goes for
-the newest version's own verdict. `compat.php` names a tested game's version only when at least 5 headsets back that
-version's status in the same way, with the team or against it, because FrameLoad shows a version's own status from 3
-headsets. The rule is `reports_decide()` in `app/status.php`, its numbers are `TEAM_MIN_HEADSETS` and `ONE_DAY`.
+**A report counts for anything public only once the site has had it for 24 hours, and then the numbers of headsets
+apply.** So many reports at once change nothing for a day, and `php app/admin.php` shows meanwhile what they will change.
+Of each headset the latest report that counts is taken: its older one until the newer one counts. Reports older than 120
+days no longer count.
 
-**Settings**: the team's foveation and graphics driver settings always win. A game without them gets settings learnt
-from reports once at least 5 headsets (`SETTINGS_MIN_HEADSETS`) played well with them, with at least 24 hours between the
-first and the last of those good sessions.
+| What | Headsets |
+|---|---|
+| The results of a game or of one of its versions show, and decide its status (60 % working or 60 % not working, else partial) | 3 |
+| The newest version's results alone decide the game's status | 3 on that version |
+| A new game goes on the list, or gets the title they sent (`upkeep()`, once an hour, without a cron job) | 3 |
+| A game the team tested gets another status than the team's | 5 with another result |
+| Settings are recommended, for a game without foveation or graphics driver settings from the team | 5 that played well with them |
+
+The filter is `counting()` in `app/status.php`, where the numbers are too. `compat.php` names a tested game's version with
+another status than the team's only from those 5 headsets on, because FrameLoad shows a version's own status from 3.
 
 To update the team's results, edit `CURATED` in `app/seed.php` and upload it: the site applies the list again whenever
 it changes.

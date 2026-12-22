@@ -10,11 +10,10 @@ if (isset($_GET['packages'])) {
 }
 $base = (empty($_SERVER['HTTPS']) || $_SERVER['HTTPS'] === 'off' ? 'http://' : 'https://')
     . ($_SERVER['HTTP_HOST'] ?? 'frameload.crypto90.de');
-purge_old_data(db());
 $games = [];
 foreach (games_with_status($packages) as $package => $game) {
-    // Released FrameLoad versions take a version's own status from three headsets on: for a game the team tested,
-    // only versions with enough reports to decide beside the team's test are named here.
+    // Released FrameLoad versions take a version's own status from three headsets on: one unlike the team's test is
+    // named here only with enough headsets to decide beside it.
     $versions = array_filter($game['status_by_version'], fn($v) => $v['decides']);
     $icon = icon_answer($package, $game['icon_blocked']);
     $games[$package] = [

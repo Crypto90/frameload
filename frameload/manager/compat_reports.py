@@ -184,7 +184,7 @@ def send(record: Dict[str, Any], dep: Dict[str, Any]) -> Optional[Dict[str, Any]
         return None
     _state["last_report"] = {"time": int(time.time()), "package": record.get("package"),
                              "rating": answer.get("rating"), "status": answer.get("status")}
-    _state["tried"] = 0.0  # the list may have changed: fetch it again on the next look
+    _state["tried"] = 0.0  # the list may want no icon any more: fetch it again on the next look
     _state["fetched"] = 0.0
     return answer
 
