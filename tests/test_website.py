@@ -3,6 +3,7 @@ import base64
 import json
 import os
 import shutil
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -13,6 +14,7 @@ import unittest
 import urllib.error
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -55,12 +57,13 @@ def open_url(request, timeout=20):
     return urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=timeout)
 
 
-def serve(folder):
+def serve(folder, workers=1):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     process = subprocess.Popen(["php", "-S", f"127.0.0.1:{port}", "-t", folder], stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL)
+                               stderr=subprocess.DEVNULL, start_new_session=True,
+                               env={**os.environ, "PHP_CLI_SERVER_WORKERS": str(workers)} if workers > 1 else None)
     for _ in range(200):
         try:
             socket.create_connection(("127.0.0.1", port), 1).close()
@@ -71,7 +74,7 @@ def serve(folder):
 
 
 def stop(process):
-    process.terminate()
+    os.killpg(process.pid, signal.SIGTERM)  # its workers too
     process.wait(10)
 
 
@@ -96,8 +99,8 @@ class TestWebsite(unittest.TestCase):
         self.data = os.path.join(self.site, "data")
         self.clock = int(time.time())
 
-    def start(self):
-        process, self.base = serve(os.path.join(self.site, "public"))
+    def start(self, workers=1):
+        process, self.base = serve(os.path.join(self.site, "public"), workers)
         self.addCleanup(stop, process)
 
     def call(self, path, body=None):
@@ -289,6 +292,14 @@ class TestWebsite(unittest.TestCase):
         self.admin("icon-allow", TEAM)
         self.assertIsNone(self.listed(TEAM)["icon"])
         self.assertEqual(self.call("/api/v1/icon.php", {"package": TEAM, "icon": picture(200)})[0], 200)
+
+    def test_reports_that_arrive_at_the_same_moment_are_all_kept(self):
+        self.start(workers=6)
+        self.call("/api/v1/compat.php")  # makes the database
+        with ThreadPoolExecutor(8) as pool:
+            answers = list(pool.map(lambda n: self.report("org.busy.game", f"h{n}", session_end=int(time.time()) - n)[0], range(60)))
+        self.assertEqual(answers, [200] * 60)
+        self.assertEqual(self.database("SELECT COUNT(*) FROM reports WHERE package = 'org.busy.game'"), [(60,)])
 
     def test_no_single_session_is_published(self):
         self.start()

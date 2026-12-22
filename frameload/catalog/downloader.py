@@ -217,6 +217,13 @@ class Downloader:
                    if not t.game.download_url and t.status in ("queued", "downloading", "paused")]
         return sum(self.cancel_task(task_id) for task_id in ids)
 
+    def cancel_updates(self, package_name: str) -> int:
+        """The app was uninstalled: an update still on its way would install it again."""
+        with self._lock:
+            ids = [t.id for t in self.tasks.values() if t.status in ACTIVE_STATES
+                   and package_name in (t.game.package_name, t.waits_for)]  # a link names its app only in the APK
+        return sum(self.cancel_task(task_id) for task_id in ids)
+
     def pause_task(self, task_id: str) -> bool:
         with self._lock:
             task = self.tasks.get(task_id)

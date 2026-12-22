@@ -57,12 +57,16 @@ $ipHash = hmac('ip:' . client_ip());
 $hour = time() - 3600;
 $count = $pdo->prepare('SELECT COUNT(*) FROM reports WHERE ip_hash = ? AND created_at >= ?');
 $count->execute([$ipHash, $hour]);
-if ((int)$count->fetchColumn() >= config()['reports_per_hour_per_ip']) {
+$sent = (int)$count->fetchColumn();
+$count->closeCursor();  // an open read would make the write below fail at once when another report is being stored
+if ($sent >= config()['reports_per_hour_per_ip']) {
     json_out(['ok' => false, 'error' => 'too many reports, try later'], 429);
 }
 $count = $pdo->prepare('SELECT COUNT(*) FROM reports WHERE install_hash = ? AND created_at >= ?');
 $count->execute([$installHash, $hour]);
-if ((int)$count->fetchColumn() >= config()['reports_per_hour_per_install']) {
+$sent = (int)$count->fetchColumn();
+$count->closeCursor();
+if ($sent >= config()['reports_per_hour_per_install']) {
     json_out(['ok' => false, 'error' => 'too many reports, try later'], 429);
 }
 
@@ -80,7 +84,7 @@ $title = clean_title(is_string($in['title'] ?? null) ? strip_tags($in['title']) 
 $engine = field($in, 'engine', '/^[A-Za-z0-9 ]{0,20}$/');
 $rating = rate_report($outcome, $duration, $drew, $autoFix);
 
-$pdo->beginTransaction();
+$pdo->exec('BEGIN IMMEDIATE');  // waits for its turn (busy_timeout)
 // A report adds a game nobody listed yet; it never renames a listed one.
 $pdo->prepare("INSERT OR IGNORE INTO games (package, title, engine, updated_at, state) VALUES (?, ?, ?, ?, 'new')")
     ->execute([$package, $title, $engine, time()]);
@@ -101,7 +105,7 @@ $pdo->prepare('UPDATE games SET updated_at = ? WHERE package = ?')->execute([tim
 $pdo->prepare("UPDATE games SET state = 'listed' WHERE package = ? AND state = 'new' AND
     (SELECT COUNT(DISTINCT install_hash) FROM reports WHERE package = games.package) >= " . LISTING_MIN_HEADSETS)
     ->execute([$package]);
-$pdo->commit();
+$pdo->exec('COMMIT');
 // The game's launcher icon, which FrameLoad sends only while the list has none.
 $iconError = isset($in['icon']) ? accept_icon_upload($pdo, $package, $in['icon'], $ipHash) : 'no icon';
 

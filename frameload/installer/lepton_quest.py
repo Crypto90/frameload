@@ -332,44 +332,46 @@ class LeptonInstaller:
         launch_script = os.path.join(anchor, "launch.sh")
         appid = shortcut_appid(f'"{launch_script}"', title)
 
-        from ..manager.tuning import TuningManager, normalize_settings
-        previous = place.read_record()  # an update keeps the game's settings, also those saved while it was copied
-        settings = normalize_settings(previous.get("settings", {}), keep_defaults=True)
-        settings.update(normalize_settings(custom_settings or {}, keep_defaults=True))
+        from ..manager.tuning import TuningManager, normalize_settings, record_lock
+        apk_size, headset = os.path.getsize(dest_apk), headset_identity(dest_apk)
+        with record_lock(package_name):
+            previous = place.read_record()  # an update keeps the game's settings, also those saved while it was copied
+            settings = normalize_settings(previous.get("settings", {}), keep_defaults=True)
+            settings.update(normalize_settings(custom_settings or {}, keep_defaults=True))
 
-        dep = {
-            "package": package_name,
-            "title": title,
-            "appid": appid,
-            "base": base,
-            "anchor": anchor,
-            "device_id": place.device_id,
-            "kind": "quest" if is_vr else "flat",
-            "is_vr": is_vr,
-            "engine": analysis.engine,
-            "version_name": analysis.version_name,
-            "version_code": analysis.version_code,
-            "apk_size": os.path.getsize(dest_apk),
-            "xr_runtime": analysis.xr_runtime,
-            "framebridge": analysis.framebridge,
-            "hand_tracking": analysis.hand_tracking,
-            "compat": analysis.compat,
-            "settings": settings,
-            "framebridge_keys": previous.get("framebridge_keys", []),
-            "headset": headset_identity(dest_apk),
-            "installed_by": "frameload",
-            "layout_version": 15,
-            "time": time.time(),
-        }
-        # Learnt on this game, not on this APK: the rate it asks for, and which FramePort already re-ported it.
-        for key in ("game_refresh_rate", "identity_ported_with", "patch_ported_with"):
-            if previous.get(key):
-                dep[key] = previous[key]
-        if origin is None:
-            origin = previous.get("origin")  # a port or a reinstall keeps where the app came from
-        if isinstance(origin, dict) and origin.get("source"):
-            dep["origin"] = origin
-        write_json(os.path.join(anchor, "deployment.json"), dep)
+            dep = {
+                "package": package_name,
+                "title": title,
+                "appid": appid,
+                "base": base,
+                "anchor": anchor,
+                "device_id": place.device_id,
+                "kind": "quest" if is_vr else "flat",
+                "is_vr": is_vr,
+                "engine": analysis.engine,
+                "version_name": analysis.version_name,
+                "version_code": analysis.version_code,
+                "apk_size": apk_size,
+                "xr_runtime": analysis.xr_runtime,
+                "framebridge": analysis.framebridge,
+                "hand_tracking": analysis.hand_tracking,
+                "compat": analysis.compat,
+                "settings": settings,
+                "framebridge_keys": previous.get("framebridge_keys", []),
+                "headset": headset,
+                "installed_by": "frameload",
+                "layout_version": 15,
+                "time": time.time(),
+            }
+            # Learnt on this game, not on this APK: the rate it asks for, and which FramePort already re-ported it.
+            for key in ("game_refresh_rate", "identity_ported_with", "patch_ported_with"):
+                if previous.get(key):
+                    dep[key] = previous[key]
+            if origin is None:
+                origin = previous.get("origin")  # a port or a reinstall keeps where the app came from
+            if isinstance(origin, dict) and origin.get("source"):
+                dep["origin"] = origin
+            write_json(os.path.join(anchor, "deployment.json"), dep)
 
         # Launcher, 2D-window marker and FrameBridge settings
         TuningManager.apply_tuning_to_game(package_name, dep=dep)

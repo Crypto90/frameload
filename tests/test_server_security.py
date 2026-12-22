@@ -77,8 +77,6 @@ class TestRequestOrigin(unittest.TestCase):
         data = json.loads(body)
         self.assertEqual((status, data["version"]), (200, __version__))  # install.sh compares it
         self.assertNotIn("version", config.Config.get().raw)
-        self.request("POST", "/api/config", body={"version": data["version"], "keyboard": data["keyboard"]})
-        self.assertNotIn("version", config.Config.get().raw)
         with contextlib.suppress(FileNotFoundError), open(config.CONFIG_FILE, encoding="utf-8") as f:
             self.assertNotIn("version", json.load(f))
 

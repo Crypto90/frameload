@@ -33,6 +33,7 @@ from frameload.manager import guard  # noqa: E402
 from frameload.manager.installed import InstalledManager  # noqa: E402
 from frameload.manager.launcher import GameLauncher  # noqa: E402
 from frameload.manager.storage import StorageManager  # noqa: E402
+from frameload.manager.tuning import TuningManager  # noqa: E402
 from frameload.system import fsutil, power  # noqa: E402
 
 PKG = "com.studio.game"
@@ -398,6 +399,50 @@ class TestRunningGame(LibraryCase):
         self.assertEqual(launch(), 0)  # a second press while it runs is ignored, as before
         self.assertFalse(os.path.exists(error))
 
+    def test_a_port_does_not_replace_a_version_installed_meanwhile(self):
+        def convert(meanwhile):
+            def port_apk(source, package, log):
+                folder = tempfile.mkdtemp(dir=self.tmp)
+                ported = shutil.copy(source, os.path.join(folder, "ported.apk"))
+                meanwhile()
+                return ported
+            return patch.object(porting, "port_apk", port_apk)
+
+        with convert(lambda: self.install(2)), self.assertRaisesRegex(fsutil.GameBusy, "updated or moved while"):
+            porting.port_and_record(PKG, lambda line: None)
+        self.assertEqual(self.dep()["version_code"], "2")
+        self.assertFalse(self.dep().get("port_failed"))
+        with convert(lambda: shutil.rmtree(self.folder())), self.assertRaisesRegex(porting.PortingError, "uninstalled while"):
+            porting.port_and_record(PKG, lambda line: None)
+        self.assertFalse(os.path.exists(self.folder()))
+
+    def test_a_setting_saved_while_the_record_is_replaced_stays(self):
+        saver = threading.Thread(target=lambda: TuningManager.save_game_tuning(PKG, {"scale": 1.2}))
+
+        def identity(apk):  # the last step before the record is read and written
+            saver.start()
+            saver.join(5)
+            return ""
+        with patch("frameload.installer.lepton_quest.headset_identity", identity):
+            self.install(2)
+        self.assertEqual((self.dep()["version_code"], self.dep()["settings"].get("scale")), ("2", 1.2))
+
+    def test_a_setting_saved_during_a_migration_stays(self):
+        from frameload.installer import apk_analysis
+        from frameload.manager import migrate
+        inspect = apk_analysis.inspect_apk
+
+        def slow(path):
+            TuningManager.save_game_tuning(PKG, {"scale": 1.3})
+            return inspect(path)
+        record = self.dep()
+        record["layout_version"] = 1
+        write(self.folder("deployment.json"), json.dumps(record))
+        game = {"package": PKG, "base": self.folder(), "anchor": self.folder(), "kind": "quest", "title": "Game"}
+        with patch.object(apk_analysis, "inspect_apk", slow):
+            migrate.migrate_game(game, {PKG: self.folder()})
+        self.assertEqual((self.dep()["layout_version"], self.dep()["settings"].get("scale")), (migrate.LAYOUT_VERSION, 1.3))
+
     def test_a_port_of_a_running_game_is_refused_and_not_remembered_as_failed(self):
         self.start_game()
         with patch.object(porting, "port_apk") as port, self.assertRaises(placing.GameRunning):
@@ -476,6 +521,15 @@ class TestWaitingInstall(LibraryCase):
         self.assertTrue(os.path.isfile(task.target_apk))
         self.assertTrue(self.downloader.cancel_task(task.id))
         self.assertFalse(os.path.exists(release))
+        self.end(self.game)
+        self.until(lambda: self.downloader._installer is None)
+        self.assertEqual((task.status, self.dep()["version_code"]), ("canceled", "1"))
+
+    def test_uninstalling_the_app_ends_its_waiting_update(self):
+        task = self.downloader.add_to_queue(self.app()[0])
+        self.until(lambda: task.status == "waiting_for_game")
+        self.assertEqual(self.downloader.cancel_updates("com.other"), 0)
+        self.assertEqual(self.downloader.cancel_updates(PKG), 1)
         self.end(self.game)
         self.until(lambda: self.downloader._installer is None)
         self.assertEqual((task.status, self.dep()["version_code"]), ("canceled", "1"))

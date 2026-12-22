@@ -22,7 +22,7 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 from .. import __version__
-from ..config import DATA_DIR, Config
+from ..config import Config, DATA_DIR, SettingsNotSaved
 
 SERVER = "https://frameload.crypto90.de"
 CACHE_FILE = os.path.join(DATA_DIR, "compat_list.json")
@@ -163,7 +163,11 @@ def send(record: Dict[str, Any], dep: Dict[str, Any]) -> Optional[Dict[str, Any]
     """Sends one session report now; None when sharing is off or it could not be sent."""
     if not settings()["share"] or record.get("kind") not in (None, "vr", "2d"):
         return None
-    body = json.dumps(payload(record, dep)).encode("utf-8")
+    try:
+        body = json.dumps(payload(record, dep)).encode("utf-8")
+    except SettingsNotSaved as e:  # without a lasting id this headset would count as a new one each time
+        _state["last_report"] = {"time": int(time.time()), "package": record.get("package"), "error": str(e)}
+        return None
     request = urllib.request.Request(f"{SERVER}/api/v1/report.php", data=body, method="POST", headers={
         "Content-Type": "application/json", "User-Agent": f"FrameLoad/{__version__}"})
     try:

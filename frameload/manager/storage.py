@@ -390,7 +390,9 @@ class StorageManager:
         games_data.sort(key=lambda g: g["total_bytes"], reverse=True)
 
         # Cache calculation
-        cache_bytes = get_dir_size(CACHE_DIR) if (active_dev and not active_dev.get("is_external")) else 0
+        cache_bytes = 0
+        if active_dev and not active_dev.get("is_external"):
+            cache_bytes = sum(get_dir_size(folder) for folder in StorageManager._download_folders())
         cache_file_count = 0
         if os.path.isdir(CACHE_DIR):
             try:
@@ -484,6 +486,12 @@ class StorageManager:
         }
 
     @staticmethod
+    def _download_folders() -> List[str]:
+        """Where downloads and unpacked releases are kept until they are installed."""
+        from ..catalog import downloader
+        return [CACHE_DIR, os.path.join(downloader.DATA_DIR, downloader.RELEASES_DIR)]
+
+    @staticmethod
     def clean_cache(clear_downloads: bool = True, clear_shaders: bool = False) -> Dict[str, Any]:
         """Clears temporary downloaded archives and optionally resets shader caches."""
         reclaimed_bytes = 0
@@ -499,26 +507,27 @@ class StorageManager:
                 busy |= {"port-source", "ported"}
         except Exception:
             pass
-        if clear_downloads and os.path.isdir(CACHE_DIR):
+        for folder in StorageManager._download_folders() if clear_downloads else ():
             try:
-                for entry in os.scandir(CACHE_DIR):
-                    if entry.name in busy:
-                        continue
-                    try:
-                        if entry.is_file(follow_symlinks=False):
-                            sz = entry.stat().st_size
-                            os.remove(entry.path)
-                            reclaimed_bytes += sz
-                            cleaned_files += 1
-                        elif entry.is_dir(follow_symlinks=False):
-                            sz = get_dir_size(entry.path)
-                            shutil.rmtree(entry.path, ignore_errors=True)
-                            reclaimed_bytes += sz
-                            cleaned_files += 1
-                    except OSError:
-                        continue
+                entries = list(os.scandir(folder))
             except OSError:
-                pass
+                continue
+            for entry in entries:
+                if entry.name in busy:
+                    continue
+                try:
+                    if entry.is_file(follow_symlinks=False):
+                        sz = entry.stat().st_size
+                        os.remove(entry.path)
+                    elif entry.is_dir(follow_symlinks=False):
+                        sz = get_dir_size(entry.path)
+                        shutil.rmtree(entry.path, ignore_errors=True)
+                    else:
+                        continue
+                    reclaimed_bytes += sz
+                    cleaned_files += 1
+                except OSError:
+                    continue
 
         # 2. Clean the shader caches of installed games, on every drive (Lepton's containers own the files)
         if clear_shaders:
@@ -685,6 +694,12 @@ class StorageManager:
         from ..system import steam_session
         from ..system.shortcuts import move_shortcut, register_game_in_steam
 
+        try:  # settings saved while the game was being copied
+            with open(os.path.join(new_anchor, "deployment.json"), "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            dep.update({k: v for k, v in saved.items() if k in ("settings", "recommended_applied", "game_refresh_rate")})
+        except (OSError, ValueError, AttributeError):
+            pass
         title = dep.get("title", dep["package"])
         places, named = former_places(dep), [dep["anchor"], dep.get("moved_from")]
         dep.update(anchor=new_anchor, base=new_anchor, device_id=device_id, moved_from=dep["anchor"])

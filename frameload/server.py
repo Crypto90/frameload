@@ -1017,6 +1017,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             keep_saves = body.get("keep_saves", False)
             try:
                 res = Uninstaller.uninstall(pkg, keep_saves=keep_saves)
+                self.cancel_updates_of([pkg])
                 self.send_json(res)
             except Exception as e:
                 self.send_json({"error": str(e)}, status=change_error(e))
@@ -1126,6 +1127,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             keep_saves = body.get("keep_saves", False)
             try:
                 res = StorageManager.batch_uninstall(packages, keep_saves=keep_saves)
+                self.cancel_updates_of(packages)
                 self.send_json(res)
             except Exception as e:
                 self.send_json({"error": str(e)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
@@ -1343,6 +1345,11 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             })
         else:  # /api/config too: it is only read here, and each setting that can be changed has its own route
             self.send_error(HTTPStatus.NOT_FOUND)
+
+    def cancel_updates_of(self, packages: Any) -> None:
+        for pkg in packages:
+            if not InstalledManager.get_game(pkg):  # one that could not be uninstalled keeps its update
+                self.downloader.cancel_updates(pkg)
 
     def handle_app_sources(self, path: str, body: Dict[str, Any]) -> None:
         """Browse > Sources: check, add, remove, show or hide a source of 2D apps. Like pairing codes,

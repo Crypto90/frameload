@@ -176,13 +176,12 @@ class VrpMirror:
             return {"success": False, "error": "Missing baseUri in config"}
 
         with self._lock:
+            self.config["mirrors"]["custom_mirrors"] = [{"base_uri": base_uri, "password": raw_pw}]
+            self.config["mirrors"]["enabled"] = True
+            self.config.save()  # raises on a full drive: then nothing has changed
             self.base_url = base_uri
             self.password = _decode_password(raw_pw)
             self.save_mirror_config(base_uri, raw_pw)
-
-            self.config["mirrors"]["custom_mirrors"] = [{"base_uri": base_uri, "password": raw_pw}]
-            self.config["mirrors"]["enabled"] = True
-            self.config.save()
             if not self.games:  # it was off: the catalog synced earlier shows again
                 self.load_cache()
 

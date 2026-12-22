@@ -218,7 +218,7 @@ ANALYSIS_KEYS = ("framebridge", "hand_tracking", "xr_runtime", "compat")
 _record_locks: Dict[str, Any] = {}
 
 
-def _record_lock(package_name: str) -> Any:
+def record_lock(package_name: str) -> Any:
     """One thread at a time changes a game's record and the launcher written from it.
 
     Not fsutil.game_change: a move or a backup holds that for minutes and refuses everybody else meanwhile, but a
@@ -276,7 +276,7 @@ class TuningManager:
         when something changed. FileNotFoundError when the game was uninstalled meanwhile: it must not come back.
 
         The launcher is written from the record: call apply_tuning_to_game(package_name) afterwards, without a dep."""
-        with _record_lock(package_name):
+        with record_lock(package_name):
             dep = TuningManager._dep(package_name)
             before = copy.deepcopy(dep)
             change(dep)
@@ -498,7 +498,7 @@ class TuningManager:
                              dep: Optional[Dict[str, Any]] = None) -> bool:
         """Writes a Lepton app's launcher, flat-window marker and FrameBridge settings, from its record as it is now.
         dep: a caller that has just written the whole record itself (an install, a move) passes it."""
-        with _record_lock(package_name):
+        with record_lock(package_name):
             return TuningManager._apply(package_name, settings, dep or InstalledManager.get_game(package_name))
 
     @staticmethod

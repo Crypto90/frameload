@@ -374,6 +374,14 @@ def port_installed_game(package: str, log: Log) -> Dict[str, Any]:
 
     ported = port_apk(source, package, log)
 
+    # Converting takes minutes: what was built from an APK that is gone by now must not replace the present one.
+    now = InstalledManager.get_game(package)
+    if not now or now.get("time") != dep.get("time") or now.get("anchor") != dep.get("anchor"):
+        shutil.rmtree(os.path.dirname(ported), ignore_errors=True)
+        if not now:
+            raise PortingError(f"{dep.get('title', package)} was uninstalled while it was being ported.")
+        raise GameBusy(f"{dep.get('title', package)} was updated or moved while it was being ported. Port it again.")
+
     # Keep the untouched APK: a later FramePort version may port the game better.
     if not os.path.isfile(original):
         try:
@@ -400,16 +408,12 @@ def needs_port(game: Dict[str, Any]) -> bool:
 
 def _set_flags(package: str, **flags: Any) -> None:
     """Records porting state (port_pending, port_failed, port_error) in a game's deployment.json."""
-    from ..manager.installed import InstalledManager
+    from ..manager.tuning import TuningManager
 
-    dep = InstalledManager.get_game(package)
-    if not dep or all(dep.get(key) == value for key, value in flags.items()):
-        return
-    dep.update(flags)
-    path = os.path.join(dep["anchor"], "deployment.json")
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        json.dump({k: v for k, v in dep.items() if k not in ("device_name", "is_external")}, f, indent=2)
-    os.replace(path + ".tmp", path)
+    try:
+        TuningManager.update_dep(package, lambda dep: dep.update(flags))
+    except FileNotFoundError:  # uninstalled meanwhile
+        pass
 
 
 def _set_pending(package: str, pending: bool, requested: bool = False) -> None:
