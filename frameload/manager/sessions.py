@@ -868,13 +868,15 @@ def _store(pkg: str, dep: Dict[str, Any], session: Dict[str, Any], guard_state: 
         if fix in ("foveation_off", "gpu_sysmem"):
             result["auto_fix"] = fix
 
+    # Stopped to be moved or uninstalled, which goes on right now: nothing is written into its folder.
+    leaving = result["outcome"] == "stopped_frameload" and marker.get("kind") in ("move", "uninstall")
     # Lepton's copy of the log can stop early; Android's own log (its dump, or the copy Stop took) has the rest.
     android = lines + dumps.get("main_log", []) + dumps.get("system_log", [])
-    asked_rate = learn_refresh_rate(pkg, dep, android)
+    asked_rate = 0 if leaving else learn_refresh_rate(pkg, dep, android)
     from . import quality
     # Pacing lines from one source only (both copies hold the same windows): the fuller one.
     paced = max((lines, dumps.get("main_log", [])), key=lambda src: len(quality.pacing(src)))
-    quality_note = "" if quiet or interrupted else quality.adjust(
+    quality_note = "" if quiet or interrupted or leaving else quality.adjust(
         pkg, dep, paced, (guard_state or {}).get("gpu_p80"), result["outcome"], asked_rate)
 
     lepton = LEPTON_VERSION_RE.search("\n".join(lines[:400]))
@@ -954,9 +956,9 @@ def learn_refresh_rate(pkg: str, dep: Dict[str, Any], lines: List[str]) -> int:
     if not rate or rate == dep.get("game_refresh_rate") or dep.get("installed_by", "frameload") != "frameload":
         return rate
     try:
+        TuningManager.update_dep(pkg, lambda game: game.update(game_refresh_rate=rate))
+        TuningManager.apply_tuning_to_game(pkg)
         dep["game_refresh_rate"] = rate
-        TuningManager._write_dep(dep)
-        TuningManager.apply_tuning_to_game(pkg, dep=dep)
         print(f"[FrameLoad] {pkg} asked for {rate} Hz: SteamVR gets that rate before its next start")
     except Exception as e:
         print(f"[FrameLoad] Could not keep the refresh rate {pkg} asked for: {e}")
@@ -968,6 +970,7 @@ def _fix_after_gpu_hang(pkg: str, dep: Dict[str, Any]) -> str:
     ("foveation_off"), then Turnip drawing straight to memory ("gpu_sysmem", TU_DEBUG=sysmem: Epic Roller Coasters
     hung in its tile rendering with foveation off). "tried" when both are set (or the player chose another driver
     workaround), "" for a game this does not apply to (2D, or a launcher FramePort wrote)."""
+    from .installed import InstalledManager
     from .tuning import LEPTON_KINDS, TuningManager
 
     if not dep.get("is_vr", True) or dep.get("kind", "quest") not in LEPTON_KINDS \
@@ -981,6 +984,9 @@ def _fix_after_gpu_hang(pkg: str, dep: Dict[str, Any]) -> str:
             change, fix = {"gpu_driver": "sysmem"}, "gpu_sysmem"
         else:
             return "tried"
+        now = TuningManager.effective_settings(InstalledManager.get_game(pkg) or dep)
+        if any(now.get(key) != current.get(key) for key in change):
+            return ""  # the player changed it while the evidence was copied: that is what the next start tries
         TuningManager.save_game_tuning(pkg, change)
     except Exception as e:
         print(f"[FrameLoad] Could not change the graphics settings of {pkg} after a GPU hang: {e}")

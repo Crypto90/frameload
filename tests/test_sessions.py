@@ -542,6 +542,114 @@ class TestRecords(SessionCase):
         self.assertIn("App installation failed!", text)
 
 
+class TestTheGamesRecord(SessionCase):
+    """What a finished session changes on the game itself: deployment.json and the launcher of its next start."""
+
+    HANG = lc(400, 1234, "E", "MESA", "error: ZINK: vkQueueSubmit failed (VK_ERROR_DEVICE_LOST)")
+    ASKS_90 = lc(3, 1234, "I", "FrameBridge", "FrameBridge: refresh rate: app asked for 90.0 Hz, requested 90.0 Hz: "
+                                              "result -1000101000")
+
+    def setUp(self):
+        super().setUp()
+        from frameload.manager import compat_reports, quality
+        from frameload.manager.tuning import DEFAULTS, TuningManager
+        self.tuning = TuningManager
+        self.write("deployment.json", json.dumps(dict(self.dep, hand_tracking="none", settings={})))
+        for p in (patch.object(InstalledManager, "get_game", side_effect=self.stored),
+                  patch.object(TuningManager, "get_global_tuning", side_effect=lambda: DEFAULTS.copy()),
+                  patch.object(TuningManager, "recommended_settings", return_value={}),
+                  patch.object(quality, "enabled", return_value=True), patch.object(compat_reports, "report")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def stored(self, pkg=PKG):
+        try:
+            with open(os.path.join(self.base, "deployment.json"), encoding="utf-8") as f:
+                return json.load(f)
+        except OSError:
+            return None
+
+    def launcher(self):
+        with open(os.path.join(self.base, "launch.sh"), encoding="utf-8") as f:
+            return f.read()
+
+    def fixed(self, record):
+        """The dialog and the report say foveation is off: the record and the launcher must say so too."""
+        self.assertEqual((record["outcome"], record["auto_fix"]), ("gpu_hang", "foveation_off"))
+        self.assertIn("turned off Foveated rendering", record["advice"])
+        self.assertEqual(record["settings"]["foveation"], "gaze")  # what the session ran with
+        self.assertEqual(self.stored()["settings"].get("foveation"), "off")
+        self.assertIn("export VK_INSTANCE_LAYERS=''", self.launcher())
+
+    def test_the_fix_after_a_hang_survives_the_rate_the_game_asked_for(self):
+        self.session([START_PROC, self.ASKS_90, PACING, self.HANG], length=600)
+        self.fixed(sessions.finalize(PKG))
+        self.assertEqual(self.stored()["game_refresh_rate"], 90)
+        with open(os.path.join(self.base, ".refresh_rate"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "90\n")
+
+    def test_the_fix_after_a_hang_survives_automatic_quality(self):
+        self.tuning.update_dep(PKG, lambda dep: dep.update(auto_quality={"scale": 1.2}))
+        self.session([START_PROC, self.ASKS_90, PACING, self.HANG], length=600)
+        record = sessions.finalize(PKG)
+        self.fixed(record)
+        self.assertEqual(self.stored()["auto_quality"]["scale"], 1.0)
+        self.assertEqual(self.stored()["game_refresh_rate"], 90)
+        self.assertIn("back to 1.0x", record["quality"])
+
+    def test_the_second_hang_takes_the_second_step(self):
+        self.session([START_PROC, self.ASKS_90, PACING, self.HANG], length=600)
+        self.fixed(sessions.finalize(PKG))
+        self.session([START_PROC, PACING, self.HANG], length=600, ago=5)
+        self.assertEqual(sessions.finalize(PKG)["auto_fix"], "gpu_sysmem")
+        self.assertEqual(self.stored()["settings"], {"foveation": "off", "gpu_driver": "sysmem"})
+        self.assertIn("sysmem", self.launcher())
+
+    def test_a_setting_saved_while_the_evidence_is_copied_is_kept(self):
+        def slow(*args, **kwargs):  # the player saves in the dashboard meanwhile
+            self.tuning.save_game_tuning(PKG, {"haptic_scale": 0.5})
+            return []
+        self.session([START_PROC, self.ASKS_90, PACING, self.HANG], length=600)
+        with patch.object(sessions, "kernel_lines", side_effect=slow):
+            self.fixed(sessions.finalize(PKG))
+        self.assertEqual(self.stored()["settings"], {"haptic_scale": 0.5, "foveation": "off"})
+        self.assertEqual(self.stored()["game_refresh_rate"], 90)
+
+        # The setting the fix is about: the player's choice stays, and no fix is claimed.
+        def chosen(*args, **kwargs):
+            self.tuning.save_game_tuning(PKG, {"gpu_driver": "nolrz"})
+            return []
+        self.session([START_PROC, PACING, self.HANG], length=600, ago=5)
+        with patch.object(sessions, "kernel_lines", side_effect=chosen):
+            record = sessions.finalize(PKG)
+        self.assertEqual((record["outcome"], record["auto_fix"]), ("gpu_hang", ""))
+        self.assertEqual(self.stored()["settings"]["gpu_driver"], "nolrz")
+
+    def test_a_game_stopped_to_be_moved_or_uninstalled_is_left_alone(self):
+        self.tuning.update_dep(PKG, lambda dep: dep.update(auto_quality={"scale": 1.2}))
+        before = self.stored()
+        slow = [lc(10 + i, 1234, "I", "FrameBridge", "FrameBridge: pacing: 40.0 fps, x") for i in range(30)]
+        for ago, kind in ((9, "move"), (6, "uninstall")):
+            _, end = self.session([START_PROC, self.ASKS_90, PACING] + slow, length=600, ago=ago)
+            sessions.mark_stop(PKG, "frameload", kind, "It was stopped.", now=end)
+            self.assertEqual(sessions.finalize(PKG)["outcome"], "stopped_frameload")
+            self.assertEqual(self.stored(), before)
+            self.assertFalse(os.path.exists(os.path.join(self.base, "launch.sh")))
+        self.session([START_PROC, self.ASKS_90, PACING] + slow, length=600, ago=3)  # any other end changes it
+        self.assertIn("resolution down", sessions.finalize(PKG)["quality"])
+        self.assertEqual((self.stored()["game_refresh_rate"], self.stored()["auto_quality"]["scale"]), (90, 1.1))
+
+    def test_a_game_uninstalled_while_its_session_is_recorded_does_not_come_back(self):
+        def uninstalled(*args, **kwargs):
+            shutil.rmtree(self.base)
+            return []
+        self.session([START_PROC, self.ASKS_90, PACING, self.HANG], length=600)
+        with patch.object(sessions, "kernel_lines", side_effect=uninstalled):
+            record = sessions.finalize(PKG)
+        self.assertEqual((record["outcome"], record["auto_fix"]), ("gpu_hang", ""))  # no fix is claimed
+        self.assertFalse(os.path.exists(self.base))
+
+
 class TestSessionRoutes(SessionCase):
     def setUp(self):
         super().setUp()
