@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import glob
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -92,7 +93,7 @@ def find_build(version: str, now: Optional[float] = None) -> Optional[Dict[str, 
                     original = _sums(resp.read(65536).decode("utf-8"))
                 if patched and original:
                     build = {"tag": tag, "patched": patched, "original": original}
-    except (OSError, ValueError, KeyError) as e:
+    except (OSError, http.client.HTTPException, ValueError, KeyError) as e:
         print(f"[FrameLoad] Could not look up the patched FrameBridge for FramePort {version}: {e}")
         return (hit or {}).get("build") if isinstance(hit, dict) else None
     cached[version] = {"time": now, "build": build}
@@ -175,7 +176,7 @@ def _download(url: str, dest: str, sha: str) -> bool:
             return False
         os.replace(tmp, dest)
         return True
-    except OSError:
+    except (OSError, http.client.HTTPException):
         try:
             os.remove(tmp)
         except OSError:
