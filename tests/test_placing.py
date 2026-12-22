@@ -26,17 +26,18 @@ from frameload import config, server  # noqa: E402
 from frameload.catalog import downloader as downloader_module  # noqa: E402
 from frameload.catalog.downloader import Downloader, task_folder  # noqa: E402
 from frameload.catalog.models import CatalogGame, DownloadTask  # noqa: E402
-from frameload.installer import lepton_quest, placing, porting  # noqa: E402
+from frameload.installer import lepton_quest, package_loader, placing, porting  # noqa: E402
 from frameload.installer.lepton_quest import LeptonInstaller  # noqa: E402
 from frameload.installer.linux_native import LinuxNativeInstaller  # noqa: E402
 from frameload.installer.windows_proton import WindowsProtonInstaller  # noqa: E402
-from frameload.manager import guard  # noqa: E402
+from frameload.manager import guard, migrate  # noqa: E402
 from frameload.manager.installed import InstalledManager  # noqa: E402
 from frameload.manager.launcher import GameLauncher  # noqa: E402
 from frameload.manager.storage import StorageManager  # noqa: E402
 from frameload.manager.tuning import TuningManager  # noqa: E402
 from frameload.manager.uninstaller import Uninstaller  # noqa: E402
-from frameload.system import fsutil, power  # noqa: E402
+from frameload.system import fsutil, power, shortcuts  # noqa: E402
+from frameload.system.steam_vdf import vdf_decode  # noqa: E402
 
 PKG = "com.studio.game"
 VR = ("com.oculus.intent.category.VR",)
@@ -229,6 +230,33 @@ class TestFailedInstall(LibraryCase):
         self.assertEqual(read(self.folder("lepton-app", "game.apk")), read(self.apk(2)))
         self.assertEqual(read(self.folder("lepton-data", "internal", PKG, "save.dat")), b"level 9")
 
+    def test_the_obb_files_of_the_version_before_go_with_an_update(self):
+        def present():
+            return sorted(os.listdir(self.folder("lepton-app", "obb")))
+        own = ["Audio_en.obb", "main.1.com.other.obb", "songs", f"patch.1.{PKG}.obb"]  # not an old main.*: they stay
+        for name in own:
+            write(self.folder("lepton-app", "obb", name, *(["mine"] if name == "songs" else [])))
+        with fills_up_at(2), self.assertRaises(OSError):  # the APK does not fit any more
+            self.install(2, self.obb(2))
+        self.assertEqual(present(), sorted([*own, f"main.1.{PKG}.obb"]))
+        self.install(2, self.obb(2))
+        self.assertEqual(present(), sorted([*own, f"main.2.{PKG}.obb"]))
+        self.install(3)  # the APK alone, or a port
+        self.assertEqual(present(), sorted([*own, f"main.2.{PKG}.obb"]))
+        self.install(1, self.obb(1))  # an older version again: the newer one's file is not an older one's
+        self.assertEqual(present(), sorted([*own, f"main.1.{PKG}.obb", f"main.2.{PKG}.obb"]))
+        self.install(4, self.obb(4, **{f"patch.4.{PKG}.obb": "p"}))
+        self.assertEqual(present(), sorted([*own[:3], f"main.4.{PKG}.obb", f"patch.4.{PKG}.obb"]))
+
+    def test_an_app_s_name_becomes_one_plain_line(self):
+        self.assertEqual(self.install(2, title="Neon\0 Drift\n\x1b[31m\ud800")["title"], "Neon Drift [31m")
+        self.assertEqual(len(self.install(2, title="x" * 5000)["title"]), 200)
+        self.assertEqual(self.install(2, title="\0\n")["title"], PKG)
+        exe = write(os.path.join(self.tmp, "tool.exe"), "MZ")
+        self.assertEqual(WindowsProtonInstaller.install_windows_app(exe, title="A\0B")["title"], "A B")
+        script = write(os.path.join(self.tmp, "runner.sh"), "#!/bin/sh\n")
+        self.assertEqual(LinuxNativeInstaller.install_linux_app(script, title="A\0B")["title"], "A B")
+
     def test_what_a_crash_left_is_removed_and_never_counted(self):
         for name in ("game.apk", f"obb/main.2.{PKG}.obb", "obb/files/deep/a.bin"):
             write(self.folder("lepton-app", *f"{name}.incoming".split("/")), "half")
@@ -237,7 +265,7 @@ class TestFailedInstall(LibraryCase):
         found = [p for p in snapshot(self.folder("lepton-app")) if p.endswith(".incoming")]
         self.assertEqual(found, [])
         self.assertEqual(sorted(n for n in os.listdir(self.folder("lepton-app", "obb")) if n != "files"),
-                         [f"main.1.{PKG}.obb", f"main.2.{PKG}.obb"])
+                         [f"main.2.{PKG}.obb"])
 
     def test_a_game_can_be_installed_again_from_its_own_folder(self):
         LeptonInstaller.install_quest_game(PKG, "Game", self.folder("lepton-app", "game.apk"),
@@ -869,6 +897,142 @@ class TestDrive(LibraryCase):
         with self.assertRaisesRegex(FileNotFoundError, "connect it and try again"):
             self.install(3)
         self.assertEqual(self.dep()["version_code"], "2")
+
+
+class TestSteamId(LibraryCase):
+    """Steam keeps the id a shortcut was made with, whatever the game is called later."""
+
+    def setUp(self):
+        super().setUp()
+        self.config = os.path.join(self.tmp, "steam", "userdata", "42", "config")
+        os.makedirs(self.config)
+        self.patch(shortcuts, "STEAM_DIR", os.path.join(self.tmp, "steam"))
+        self.patch("frameload.system.steam_session.STATE_FILE", os.path.join(self.tmp, "steam.json"))
+        for module in ("lepton_quest", "windows_proton", "linux_native"):
+            self.patch(f"frameload.installer.{module}.register_game_in_steam", shortcuts.register_game_in_steam)
+
+    def entry(self):
+        [entry] = vdf_decode(read(os.path.join(self.config, "shortcuts.vdf")))["shortcuts"].values()
+        return entry
+
+    def test_an_update_with_another_title_keeps_the_id(self):
+        exe = write(os.path.join(self.tmp, "tool.exe"), "MZ")
+        for package, install in ((PKG, lambda title: self.install(1, title=title)),
+                                 ("win.tool", lambda title: WindowsProtonInstaller.install_windows_app(exe, title))):
+            first = install("Neon Drift")["appid"]
+            again = install("Neon Drift: Director's Cut")
+            entry = self.entry()
+            self.assertEqual((entry["appid"], entry["appname"]), (first, "Neon Drift: Director's Cut"))
+            self.assertEqual((again["appid"], self.dep(package=package)["appid"]), (first, first))
+            self.assertIn(f"SteamAppId={first}\n", read(self.folder("launch.sh", package=package)).decode())
+
+            # Steam wrote its older list back: the new shortcut gets the id the game's launcher has.
+            os.remove(os.path.join(self.config, "shortcuts.vdf"))
+            GameLauncher._restore_shortcut(self.dep(package=package), self.folder(package=package),
+                                           self.folder("launch.sh", package=package))
+            self.assertEqual(self.entry()["appid"], first)
+            os.remove(os.path.join(self.config, "shortcuts.vdf"))
+
+    def test_uninstalling_takes_the_pictures_of_the_shortcut_s_own_id(self):
+        self.install(1, title="Neon Drift")
+        own = self.entry()["appid"]
+        write(self.folder("deployment.json"), json.dumps({**self.dep(), "appid": 3000000001}))  # up to v1.6.1
+        for name in (f"{own}p.jpg", f"{own}_hero.png", "3000000001_logo.png", "3000000009p.jpg"):
+            write(os.path.join(self.config, "grid", name))
+        Uninstaller.uninstall(PKG)
+        self.assertEqual(os.listdir(os.path.join(self.config, "grid")), ["3000000009p.jpg"])
+
+
+class TestWhatStorageShows(LibraryCase):
+    """Files that no game in the library stands for: they take room, so Storage lists them too."""
+
+    def setUp(self):
+        super().setUp()
+        devices = [{"id": d, "name": NAMES[d], "path": os.path.dirname(path), "is_external": d != INTERNAL,
+                    "total_bytes": 1 << 40, "free_bytes": 1 << 39, "used_bytes": 1 << 39} for d, path in self.libraries.items()]
+        self.patch(StorageManager, "get_devices", lambda: devices)
+        self.patch(StorageManager, "library_of", lambda drive: self.libraries[drive])
+        self.cache, self.data = os.path.join(self.tmp, "cache"), os.path.join(self.tmp, "data")
+        os.makedirs(self.cache)
+        for module in ("frameload.manager.storage", "frameload.installer.package_loader"):
+            self.patch(module + ".CACHE_DIR", self.cache)
+        self.patch("frameload.manager.storage.ANCHOR_DIR", self.libraries[INTERNAL])
+        self.patch(downloader_module, "DATA_DIR", self.data)
+        self.downloader = Downloader.__new__(Downloader)
+        self.downloader.tasks = {}
+        self.patch(Downloader, "get", lambda: self.downloader)
+        self.patch("frameload.manager.uninstaller.unregister_game_from_steam", lambda *a: True)
+
+    def shown(self, drive=INTERNAL):
+        return {g["package"]: (g["title"], g["total_bytes"]) for g in StorageManager.get_storage_overview(drive)["games"]}
+
+    def test_an_install_that_was_cut_off(self):
+        for drive in NAMES:
+            write(self.folder("lepton-app", "game.apk.incoming", drive=drive, package="com.cut.off"), "x" * 1000)
+            self.assertEqual(self.shown(drive), {"com.cut.off": ("com.cut.off (unfinished install)", 1000)})
+            self.assertNotIn("com.cut.off", [g["package"] for g in InstalledManager.list_installed()])
+        with placing.target("com.cut.off", "Cut Off"):  # it is being installed right now
+            seen = []
+            thread = threading.Thread(target=lambda: seen.append(self.shown()))
+            thread.start()
+            thread.join(10)
+        self.assertEqual(seen, [{}])
+        res = StorageManager.batch_uninstall(["com.cut.off"], device_id=CARD)
+        self.assertEqual((res["uninstalled_count"], res["reclaimed_bytes"]), (1, 1000))
+        self.assertEqual((self.shown(CARD), len(self.shown())), ({}, 1))
+
+    def test_a_game_without_its_record_says_that_it_may_hold_saves(self):
+        self.install(1)
+        write(self.folder("lepton-data", "internal", PKG, "save.dat"), "level 9")
+        write(self.folder("deployment.json"), "")
+        self.assertEqual(self.shown()[PKG][0], f"{PKG} (not in the library, may hold saves)")
+
+    def test_other_folders_are_none_of_its_business(self):
+        write(self.folder("holiday.mp4", package="videos"))
+        write(self.folder("lepton-app", "x", package=".moving-com.a~12345678"))
+        self.assertEqual(self.shown(), {})
+
+    def test_clean_cache_keeps_a_bundle_that_is_being_installed(self):
+        left = write(os.path.join(self.cache, "frameload_win_old", "app.exe"), "x" * 500)
+        with package_loader.staging_folder() as folder:
+            apk = write(os.path.join(folder, "base.apk"), "x" * 100)
+            for wipe in (StorageManager.clean_cache, package_loader.clean_stale_staging):
+                write(left, "x" * 500)
+                wipe()
+                self.assertEqual((os.path.exists(apk), os.path.exists(left)), (True, False))
+            # `frameload clean` or an install in a terminal is another process.
+            held = subprocess.run([sys.executable, "-c", "import sys; from frameload.system.fsutil import is_in_use\n"
+                                   "print(is_in_use(sys.argv[1]))", folder], cwd=os.path.dirname(HERE), capture_output=True, text=True)
+            self.assertEqual(held.stdout.strip(), "True", held.stderr)
+        self.assertEqual(os.listdir(self.cache), [])
+        write(os.path.join(self.cache, "frameload_pkg_x", "base.apk"))  # nobody's any more
+        self.assertEqual(StorageManager.clean_cache()["cleaned_files"], 1)
+
+    def test_releases_an_older_version_left_in_the_data_folder(self):
+        release = os.path.dirname(write(os.path.join(self.data, "Neon Drift v7+1.0 -VRP", "main.obb"), "x" * 1000))
+        kept = write(os.path.join(self.data, "sessions", "a v1.json"))
+        self.install(1)
+        write(self.folder("deployment.json"), json.dumps({**self.dep(), "layout_version": 15}))
+
+        def cache():
+            return StorageManager.get_storage_overview()["cache"]["bytes"]
+        self.assertEqual((cache(), StorageManager.clean_cache()["reclaimed_bytes"]), (0, 0))  # a game may still need it
+        write(self.folder("deployment.json"), json.dumps({**self.dep(), "layout_version": migrate.LAYOUT_VERSION}))
+        with patch.dict(config.Config.get()["download"], auto_install_on_download=False):  # what the player asked for
+            self.assertEqual((cache(), StorageManager.clean_cache()["reclaimed_bytes"]), (0, 0))
+        self.assertEqual((cache(), StorageManager.clean_cache()["reclaimed_bytes"]), (1000, 1000))
+        self.assertEqual((os.path.exists(release), os.path.exists(kept)), (False, True))
+
+    def test_a_release_that_was_only_to_be_unpacked_is_kept(self):
+        app = CatalogGame(name="G", release_name="G", package_name=PKG, version_code="1", last_updated="", size_bytes=1)
+        task = DownloadTask(id=app.id, game=app, status="ready_to_install")
+        self.downloader.tasks = {task.id: task}
+        apk = write(os.path.join(task_folder(os.path.join(self.data, "releases"), task.folder), "a.apk"))
+        StorageManager.clean_cache()
+        self.assertTrue(os.path.exists(apk))
+        task.status = "completed"
+        StorageManager.clean_cache()
+        self.assertFalse(os.path.exists(apk))
 
 
 class TestInstallRoutes(LibraryCase):

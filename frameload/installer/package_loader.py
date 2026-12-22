@@ -1,15 +1,18 @@
 """Universal package and archive loader supporting APK, XAPK, APKS, ZIP bundles, and loose directories."""
 from __future__ import annotations
 
+import contextlib
+import glob
 import json
 import os
 import re
 import shutil
 import tempfile
 import zipfile
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from ..config import CACHE_DIR
+from ..system import fsutil
 from .apk_analysis import ApkAnalysis, inspect_apk
 from .lepton_quest import LeptonInstaller
 from .linux_native import LinuxNativeInstaller
@@ -20,6 +23,27 @@ FILE_ORIGIN = {"source": "file"}
 LEFT_OUT_LISTED = 40  # files of a folder an install would not copy, largest first
 INSTRUCTION_FILES = ("install.txt", "release.manifest", "readme.txt", "notes.txt")
 INSTRUCTIONS_MAX = 16 * 1024
+
+
+@contextlib.contextmanager
+def staging_folder() -> Iterator[str]:
+    """Where a bundle is unpacked to while it is installed. Clean Cache leaves it alone until then."""
+    folder = tempfile.mkdtemp(prefix="frameload_pkg_", dir=CACHE_DIR if os.path.isdir(CACHE_DIR) else None)
+    try:
+        with fsutil.folder_in_use(folder):
+            yield folder
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def clean_stale_staging() -> int:
+    """Removes what an install that was cut off (a restart, an empty battery) had unpacked."""
+    removed = 0
+    for folder in glob.glob(os.path.join(glob.escape(CACHE_DIR), "frameload_*")):
+        if re.match(r"frameload_(pkg|win|lin)_", os.path.basename(folder)) and not fsutil.is_in_use(folder):
+            shutil.rmtree(folder, ignore_errors=True)
+            removed += 1
+    return removed
 
 
 class PackageLoader:
@@ -365,8 +389,7 @@ class PackageLoader:
 
         # 3. Route Windows ZIP Archives
         if source_info.get("source_type") == "archive_windows":
-            staging_dir = tempfile.mkdtemp(prefix="frameload_win_", dir=CACHE_DIR if os.path.isdir(CACHE_DIR) else None)
-            try:
+            with staging_folder() as staging_dir:
                 with zipfile.ZipFile(source_path, "r") as zf:
                     zf.extractall(staging_dir)
                 res = WindowsProtonInstaller.install_windows_app(
@@ -378,13 +401,10 @@ class PackageLoader:
                 )
                 res["extracted_from"] = source_path
                 return res
-            finally:
-                shutil.rmtree(staging_dir, ignore_errors=True)
 
         # 4. Route Linux ZIP Archives
         if source_info.get("source_type") == "archive_linux":
-            staging_dir = tempfile.mkdtemp(prefix="frameload_lin_", dir=CACHE_DIR if os.path.isdir(CACHE_DIR) else None)
-            try:
+            with staging_folder() as staging_dir:
                 with zipfile.ZipFile(source_path, "r") as zf:
                     zf.extractall(staging_dir)
                 res = LinuxNativeInstaller.install_linux_app(
@@ -396,8 +416,6 @@ class PackageLoader:
                 )
                 res["extracted_from"] = source_path
                 return res
-            finally:
-                shutil.rmtree(staging_dir, ignore_errors=True)
 
         # 5. Handle loose Android Directory
         if source_info["source_type"] == "directory":
@@ -417,8 +435,7 @@ class PackageLoader:
 
         # 6. Handle Android Archive (.xapk, .apks, .zip)
         elif source_info["source_type"] == "archive":
-            staging_dir = tempfile.mkdtemp(prefix="frameload_pkg_", dir=CACHE_DIR if os.path.isdir(CACHE_DIR) else None)
-            try:
+            with staging_folder() as staging_dir:
                 with zipfile.ZipFile(source_path, "r") as zf:
                     zf.extractall(staging_dir)
 
@@ -441,8 +458,6 @@ class PackageLoader:
                 )
                 res["extracted_from"] = source_path
                 return res
-            finally:
-                shutil.rmtree(staging_dir, ignore_errors=True)
 
         # 7. Handle single Android APK
         else:

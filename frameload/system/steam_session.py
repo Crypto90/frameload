@@ -136,7 +136,8 @@ def resync_shortcuts() -> int:
         art_dir = os.path.join(anchor, "artwork")
         result = register_game_in_steam(
             title=game.get("title", game["package"]), launch_script_path=launch_script, anchor_dir=anchor,
-            icon_path=steam_icon(art_dir), artwork_dir=art_dir, is_vr=bool(game.get("is_vr", True)))
+            icon_path=steam_icon(art_dir), artwork_dir=art_dir, is_vr=bool(game.get("is_vr", True)),
+            appid=game.get("appid"))
         count += 1 if result.get("success") else 0
     return count
 

@@ -115,7 +115,9 @@ def run_checks() -> Dict[str, Any]:
     no_apk = [g["package"] for g in lepton_games if not g.get("apk_present")]
     unported = [g["title"] for g in lepton_games if (g.get("compat") or {}).get("level") == "needs_port"]
     blocked = [g["title"] for g in lepton_games if (g.get("compat") or {}).get("level") == "blocked"]
-    state = FAIL if no_apk else (WARN if unported or blocked else OK)
+    from ..manager import migrate
+    waiting = [g for g in lepton_games if migrate.needs_migration(g["package"])]
+    state = FAIL if no_apk else (WARN if unported or blocked or waiting else OK)
     detail = f"{len(games)} installed in {ANCHOR_DIR}."
     if no_apk:
         detail += " Missing game.apk: " + ", ".join(no_apk) + "."
@@ -123,6 +125,10 @@ def run_checks() -> Dict[str, Any]:
         detail += " Need porting: " + ", ".join(unported) + "."
     if blocked:
         detail += " Cannot run: " + ", ".join(blocked) + "."
+    if waiting:
+        why = next((f" ({migrate.failed[g['package']]})" for g in waiting if g["package"] in migrate.failed), "")
+        detail += (" Not brought up to date for this FrameLoad yet: " + ", ".join(g["title"] for g in waiting) + f"{why}. "
+                   "Close them, check the free space, then restart FrameLoad.")
     checks.append(_check("Installed games", state, detail))
 
     try:

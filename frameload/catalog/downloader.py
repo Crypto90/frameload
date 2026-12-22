@@ -464,6 +464,8 @@ class Downloader:
                     self._installer = threading.Thread(target=self._install_waiting, daemon=True)
                     self._installer.start()
             return
+        if task.status == "error":  # the drive may be full because of it, and a retry unpacks it anew
+            self._drop_release(task)
         # The install copied the files: what was downloaded and unpacked is a second copy of them.
         if task.status == "completed" and self.config["download"].get("delete_cache_after_install", True):
             for root in (CACHE_DIR, os.path.join(DATA_DIR, RELEASES_DIR)):
@@ -663,6 +665,7 @@ class Downloader:
         )
 
         if not success:
+            self._drop_release(task)  # the next attempt unpacks it anew
             if self._stopped(task):
                 return
             raise RuntimeError("Decompression failed. The download may be corrupted.")

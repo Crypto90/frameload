@@ -145,6 +145,34 @@ def remove_tree(path: str) -> bool:
     return not os.path.lexists(path)
 
 
+@contextlib.contextmanager
+def folder_in_use(folder: str) -> Iterator[None]:
+    """Marks a temporary folder as in use, for other processes too, until the block or the process ends."""
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        with contextlib.suppress(OSError):  # a filesystem without locks
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def is_in_use(folder: str) -> bool:
+    try:
+        fd = os.open(folder, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
 def tree_stats(path: str) -> Tuple[int, int]:
     """(number of files, total bytes) of what this user can see under path."""
     count = total = 0

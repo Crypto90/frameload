@@ -8,7 +8,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from ..system.fsutil import write_json
-from ..system.shortcuts import register_game_in_steam, shortcut_appid
+from ..system.shortcuts import game_appid, register_game_in_steam
 from . import placing
 from .artwork import ArtworkManager, steam_icon
 
@@ -152,7 +152,7 @@ class WindowsProtonInstaller:
         """Installs a Windows PCVR or Flat application on the Steam Frame via Proton."""
         info = WindowsProtonInstaller.inspect_windows_source(source_path)
         pkg = info["package_name"]
-        final_title = title or info["title"]
+        final_title = placing.clean_title(title or info["title"], pkg)
         is_vr = force_vr if force_vr is not None else info["is_vr"]
 
         with placing.target(pkg, final_title, target_anchor, device_id) as place:
@@ -184,10 +184,10 @@ class WindowsProtonInstaller:
 
         # Generate launch script
         launch_script = os.path.join(anchor, "launch.sh")
-        appid = shortcut_appid(f'"{launch_script}"', final_title)
+        appid = game_appid(launch_script, final_title)
 
         script_content = WINDOWS_LAUNCH_TEMPLATE.format(
-            title=final_title.replace("\n", " "),
+            title=final_title,
             anchor_q=shlex.quote(anchor),
             rel_exe=rel_exe,
             appid=appid,
@@ -223,7 +223,8 @@ class WindowsProtonInstaller:
             anchor_dir=anchor,
             icon_path=icon_path,
             artwork_dir=art_dir,
-            is_vr=is_vr
+            is_vr=is_vr,
+            appid=appid
         )
 
         return {

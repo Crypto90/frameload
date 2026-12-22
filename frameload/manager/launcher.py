@@ -144,7 +144,8 @@ class GameLauncher:
         try:
             return bool(register_game_in_steam(
                 title=dep.get("title", dep.get("package", "")), launch_script_path=launch_script, anchor_dir=anchor,
-                icon_path=steam_icon(art_dir), artwork_dir=art_dir, is_vr=bool(dep.get("is_vr", True))
+                icon_path=steam_icon(art_dir), artwork_dir=art_dir, is_vr=bool(dep.get("is_vr", True)),
+                appid=dep.get("appid")
             ).get("success"))
         except Exception as e:
             print(f"[FrameLoad] Could not write the Steam shortcut of {dep.get('package')} again: {e}")

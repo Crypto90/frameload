@@ -51,7 +51,7 @@ from .installer.artwork import image_extension
 from .installer import hand_tracking, placing, porting, release_script
 from .system import perf, power
 from .installer.lepton_quest import LeptonInstaller, find_release_obb
-from .installer.package_loader import PackageLoader
+from .installer.package_loader import PackageLoader, clean_stale_staging
 from .manager import files as file_manager
 from .manager import compat_reports, github_reports, launchlog
 from .manager import sessions
@@ -1700,6 +1700,7 @@ def run_server(host: str = "0.0.0.0", port: int = 5050) -> None:
         print(f"{YELLOW}[FrameLoad] config.json: porting.frameport_cli ({ignored_frameport_command()}) is not used any more. "
               f"If you set it yourself, rename it to porting.frameport_command.{RESET}")
     file_manager.clean_stale_uploads()
+    clean_stale_staging()
 
     def record_missed_sessions() -> None:
         """Sessions that ended while FrameLoad was not running, and ones the headset's restart cut off."""
