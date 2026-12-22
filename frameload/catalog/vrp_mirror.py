@@ -13,7 +13,7 @@ import time
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional
 
-from ..config import Config, DATA_DIR, MIRROR_OFF, has_own_mirror, mirror_enabled
+from ..config import Config, DATA_DIR, MIRROR_OFF, SettingsNotSaved, has_own_mirror, mirror_enabled
 from ..system.fsutil import is_valid_package
 from .extractor import extract_archive, is_inside
 from .models import CatalogGame
@@ -22,6 +22,8 @@ from . import vrsrc as _vrsrc
 CATALOG_CACHE_FILE = os.path.join(DATA_DIR, "catalog_cache.json")
 GAMELIST_FILE = os.path.join(DATA_DIR, "VRP-GameList.txt")
 COVER_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp")
+OFF_NOT_SAVED = ("This could not be saved: after a restart of FrameLoad the mirror is on again. If the drive is full, "
+                 "free some space under Storage, and FrameLoad saves it by itself.")
 
 
 def _is_plain_file(path: str) -> bool:
@@ -57,7 +59,7 @@ def _decode_password(raw: str) -> str:
 class VrpMirror:
     def __init__(self) -> None:
         self.config = Config.get()
-        self._lock = threading.RLock()  # the switch, the config and the list change together
+        self._lock = threading.RLock()  # the switch, the config and the list change together; before Config.lock
         # Empty while the mirror is off: no address to contact and no games to list.
         self.base_url: str = ""
         self.password: str = ""
@@ -68,18 +70,35 @@ class VrpMirror:
             self.update_mirror_config()
             self.load_cache()
 
-    def set_enabled(self, on: bool) -> None:
-        """The player's switch (System > Mirror Manager). A mirror config they applied is kept while it is off."""
+    def set_enabled(self, on: bool) -> str:
+        """The player's switch (System > Mirror Manager). A mirror config they applied is kept while it is off.
+        On raises SettingsNotSaved when it cannot be saved. Off always works; the answer is '', or what to tell the
+        player when it holds only until FrameLoad restarts."""
         with self._lock:
-            if on and not has_own_mirror():
-                self._adopt_saved_config()
-            self.config["mirrors"]["enabled"] = on
-            self.config.save()
-            if on:
-                self.update_mirror_config()
-                self.load_cache()
-            else:
-                self._forget()
+            if not on:
+                return self._turn_off()
+            with Config.lock:
+                if not has_own_mirror():
+                    self._adopt_saved_config()
+                self.config["mirrors"]["enabled"] = True
+                self.config.save()
+            self.update_mirror_config()
+            self.load_cache()
+            return ""
+
+    def _turn_off(self, **settings: Any) -> str:
+        """The mirror off, with these settings, and nothing of it left in memory. See set_enabled."""
+        settings["enabled"] = False
+        warning = ""
+        with Config.lock:
+            self.config["mirrors"].update(settings)
+            try:
+                self.config.save()
+            except SettingsNotSaved:
+                self.config.hold("mirrors", **settings)
+                warning = OFF_NOT_SAVED
+        self._forget()
+        return warning
 
     def _forget(self) -> None:
         self.base_url = ""
@@ -176,9 +195,10 @@ class VrpMirror:
             return {"success": False, "error": "Missing baseUri in config"}
 
         with self._lock:
-            self.config["mirrors"]["custom_mirrors"] = [{"base_uri": base_uri, "password": raw_pw}]
-            self.config["mirrors"]["enabled"] = True
-            self.config.save()  # raises on a full drive: then nothing has changed
+            with Config.lock:
+                self.config["mirrors"]["custom_mirrors"] = [{"base_uri": base_uri, "password": raw_pw}]
+                self.config["mirrors"]["enabled"] = True
+                self.config.save()  # raises on a full drive: then nothing has changed
             self.base_url = base_uri
             self.password = _decode_password(raw_pw)
             self.save_mirror_config(base_uri, raw_pw)
@@ -197,17 +217,15 @@ class VrpMirror:
         except OSError as e:
             print(f"[FrameLoad] Could not save mirror config: {e}")
 
-    def clear_mirror_config(self) -> None:
+    def clear_mirror_config(self) -> str:
         """Remove the player's mirror config and turn the mirror off. FrameLoad's default mirror does not
-        take over: that needs the switch."""
+        take over: that needs the switch. Always works, and answers like set_enabled(False)."""
         with self._lock:
-            self.config["mirrors"]["custom_mirrors"] = []
-            self.config["mirrors"]["enabled"] = False
-            self.config.save()
             # The config, the mirror's game list in every form a sync leaves it, and rclone's copy of the address.
+            # Before the save: on a full drive this makes the room for it.
             self._remove_files(os.path.join(DATA_DIR, "vrp-public.json"), CATALOG_CACHE_FILE,
                                os.path.join(DATA_DIR, ".rclone", "vrsrc.conf"), *self._synced_files())
-            self._forget()
+            return self._turn_off(custom_mirrors=[])
 
     @staticmethod
     def _synced_files() -> List[str]:

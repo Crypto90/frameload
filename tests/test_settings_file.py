@@ -227,7 +227,7 @@ class TestSettingsRoutes(SettingsCase):
         "/api/storage/default": {"device_id": "ext_SD"},
         "/api/system/keyboard": {"auto_trigger": False, "action": "none"},
         "/api/app-sources/enable": {"id": "izzyondroid", "enabled": False},
-        "/api/mirrors/enabled": {"enabled": False},
+        "/api/mirrors/enabled": {"enabled": True},  # off works on a full drive too: test_mirror_opt_in.py
         "/api/tuning/global": {"settings": {"scale": 0.9}},
     }
 

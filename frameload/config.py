@@ -147,6 +147,7 @@ class Config:
     def __init__(self) -> None:
         self._config: Dict[str, Any] = copy.deepcopy(DEFAULT_CONFIG)
         self._saved: Dict[str, Any] = copy.deepcopy(self._config)  # what save() goes back to when it fails
+        self._held: Dict[str, Dict[str, Any]] = {}  # see hold()
         self.ensure_dirs()
         self.load()
 
@@ -175,22 +176,46 @@ class Config:
             if saved is not None:
                 self._deep_update(self._config, saved, DEFAULT_CONFIG)
             self._saved = copy.deepcopy(self._config)
+            self._apply_held()
 
     def save(self) -> None:
         """Writes config.json in one step. When that fails, the settings go back to what the file holds and
         SettingsNotSaved says why: whoever changed a setting has to tell the player."""
         with Config.lock:
             try:
-                write_json(CONFIG_FILE, self._config)
+                self._write()
             except OSError as e:
                 self._config = copy.deepcopy(self._saved)
+                self._apply_held()
                 print(f"[FrameLoad] Error saving config: {e}")
                 if e.errno in (errno.ENOSPC, errno.EDQUOT):
                     raise SettingsNotSaved("The drive is full, so this was not saved. Free some space under Storage, "
                                            "then try again.") from e
                 raise SettingsNotSaved(f"This was not saved: config.json could not be written ({e.strerror or e}).") from e
-            self._saved = copy.deepcopy(self._config)
-            self._keep_copy(self._config)
+
+    def _write(self) -> None:
+        write_json(CONFIG_FILE, self._config)
+        self._saved = copy.deepcopy(self._config)
+        self._held.clear()
+        self._keep_copy(self._config)
+
+    def hold(self, section: str, **values: Any) -> None:
+        """For what has to go off even when it cannot be saved: these values stay for the running program, whatever
+        is read or fails to be saved, until a save works."""
+        with Config.lock:
+            self._held.setdefault(section, {}).update(values)
+            self._apply_held()
+
+    def _apply_held(self) -> None:
+        for section, values in self._held.items():
+            self._config[section].update(copy.deepcopy(values))
+
+    def save_held(self) -> None:
+        """Saves what hold() kept once there is room again. The server asks every few seconds."""
+        with Config.lock:
+            if self._held:
+                with contextlib.suppress(OSError):
+                    self._write()
 
     @staticmethod
     def _keep_copy(settings: Dict[str, Any]) -> None:
