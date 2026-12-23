@@ -5,11 +5,11 @@ import os
 import re
 import shlex
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from ..system.fsutil import write_json
 from ..system.shortcuts import register_game_in_steam, shortcut_appid
-from . import placing
+from . import placing, programs
 from .artwork import ArtworkManager, steam_icon
 
 LINUX_LAUNCH_TEMPLATE = r"""#!/usr/bin/env bash
@@ -17,9 +17,8 @@ LINUX_LAUNCH_TEMPLATE = r"""#!/usr/bin/env bash
 set -euo pipefail
 
 app_dir={anchor_q}
-bin_path="$app_dir/bin/{rel_bin}"
-[[ -f "$bin_path" ]] || {{ echo "Executable missing: $bin_path" >&2; exit 1; }}
-
+program="$app_dir/bin/"{rel_q}
+""" + programs.LAUNCH_SETUP + r"""
 export SteamAppId={appid}
 export XDG_DATA_HOME="$app_dir/data"
 export XDG_CONFIG_HOME="$app_dir/config"
@@ -35,57 +34,103 @@ if [[ "{is_vr}" == "True" ]]; then
     fi
 fi
 
-cd "$(dirname "$bin_path")"
-chmod +x "$bin_path"
-exec "$bin_path" "$@"
+cd "$(dirname "$program")"
+chmod +x "$program"
+""" + programs.LAUNCH_RUN + r"""run "$program" "$@"
 """
+
+ARM64 = 0xB7
+PROCESSORS = {0x03: "32-bit PC processors (x86)", 0x3E: "PC processors (x86-64)", 0x28: "32-bit ARM processors"}
+NEVER_STARTED = re.compile(r"\.(so(\.[\d.]+)?|a|o|txt|json)$", re.I)
+PROGRAM_NAMES = (".sh", ".appimage", ".arm64", ".aarch64", ".x86_64", ".x86", ".bin", ".run")
+TOOLS = re.compile(r"unins|crash|update|setup|install|configure", re.I)  # come with a program
 
 
 class LinuxNativeInstaller:
     @staticmethod
-    def inspect_linux_source(source_path: str) -> Dict[str, Any]:
-        """Inspects an AppImage, Linux executable, or shell script."""
+    def machine(start: bytes) -> int:
+        """The processor a program is built for, from its first bytes. 0 for a script or when it does not say."""
+        return int.from_bytes(start[18:20], "big" if start[5] == 2 else "little") \
+            if start[:4] == b"\x7fELF" and len(start) >= 20 else 0
+
+    @staticmethod
+    def programs_of(items: List[programs.Item], name: str) -> List[Tuple[programs.Item, int]]:
+        """What can be started in a folder or ZIP (name) with the processor it is for, the best guess first: scripts and
+        ELF programs. Not every file that may be started is one: on many drives all files may."""
+        found = []
+        for item in items:
+            file = os.path.basename(item.path).lower()
+            if item.is_hidden or NEVER_STARTED.search(file) \
+                    or not (item.mode & 0o111 or "." not in file or file.endswith(PROGRAM_NAMES)):
+                continue
+            start = item.start()
+            is_elf = start[:4] == b"\x7fELF" and start[16:17] in (b"\x02", b"\x03")  # a program, no object file
+            if is_elf or start[:2] == b"#!" or file.endswith((".sh", ".appimage")):
+                found.append((item, LinuxNativeInstaller.machine(start)))
+
+        def plain(text: str) -> str:
+            return re.sub(r"[^a-z0-9]", "", text.lower())
+
+        def order(program: Tuple[programs.Item, int]) -> Tuple[Any, ...]:
+            item, machine = program
+            file = os.path.basename(item.path)
+            stem = plain(os.path.splitext(file)[0])
+            item.is_tool = bool(TOOLS.search(file))
+            named = len(stem) > 2 and plain(name).startswith(stem)  # MyGame in MyGame-linux-arm64
+            return (item.is_tool, machine not in (0, ARM64), not named, item.path.count("/"), machine != ARM64,
+                    -item.size, item.path)
+
+        return sorted(found, key=order)
+
+    @staticmethod
+    def compat(program: str, machines: Dict[str, int]) -> Dict[str, Any]:
+        """A warning when a program is built for another processor than the headset's, else {}. machines: every program
+        of the folder with the processor it is for; a script is judged by the programs beside it."""
+        built_for = {machines[program]} - {0} or set(machines.values()) - {0}
+        if not built_for or ARM64 in built_for:
+            return {}
+        name = PROCESSORS.get(min(built_for), "another kind of processor")
+        return {"level": "likely", "label": "Built for another processor", "issues": [{
+            "severity": "error", "code": "processor", "message":
+            f"This program is built for {name}. The Steam Frame has a 64-bit ARM processor, so it probably does not start. "
+            "Look for an ARM64 (aarch64) version of it."}]}
+
+    @staticmethod
+    def inspect_linux_source(source_path: str, program: str = "", replaces: Optional[str] = None,
+                             unpacked_from: str = "") -> Dict[str, Any]:
+        """Inspects an AppImage, Linux executable or shell script, or a folder or ZIP with one: which file is started and
+        which app it is. program: the file the player chose. replaces: see programs.settle. unpacked_from: the ZIP
+        that source_path is the content of."""
         if not os.path.exists(source_path):
             raise FileNotFoundError(f"Source not found: {source_path}")
 
-        is_dir = os.path.isdir(source_path)
+        source = unpacked_from or source_path
+        name = os.path.basename(source.rstrip("/"))
+        is_zip = os.path.isfile(source_path) and name.lower().endswith(".zip")
+        alone = os.path.isfile(source_path) and not is_zip
         is_vr = False
-        total_size = 0
-        primary_bin = source_path
         kind = "elf"
-
-        if is_dir:
-            bins = []
-            for root, _, files in os.walk(source_path):
-                for f in files:
-                    full = os.path.join(root, f)
-                    total_size += os.path.getsize(full)
-                    if os.access(full, os.X_OK) and not f.endswith((".so", ".a", ".txt", ".json")):
-                        bins.append(full)
-            if not bins:
-                # Find any non-extension file
-                for root, _, files in os.walk(source_path):
-                    for f in files:
-                        if "." not in f:
-                            bins.append(os.path.join(root, f))
-            if not bins:
-                raise FileNotFoundError(f"No Linux executables found in {source_path}")
-            primary_bin = bins[0]
-            folder_name = os.path.basename(source_path.rstrip("/"))
-            title = folder_name.replace("_", " ").replace("-", " ")
+        if not alone:
+            title = name if os.path.isdir(source) else os.path.splitext(name)[0]
+            with programs.contents(source_path) as items:
+                found = LinuxNativeInstaller.programs_of(items, title)
+                total_size = sum(item.size for item in items)
+            if not found:
+                raise FileNotFoundError(f"No Linux executables found in {source}")
         else:
             total_size = os.path.getsize(source_path)
             lower = source_path.lower()
             if lower.endswith(".appimage"):
                 kind = "appimage"
-                title = os.path.basename(source_path).replace(".AppImage", "").replace(".appimage", "")
+                title = name.replace(".AppImage", "").replace(".appimage", "")
             elif lower.endswith(".sh"):
                 kind = "script"
-                title = os.path.basename(source_path).replace(".sh", "")
+                title = name.replace(".sh", "")
             else:
-                title = os.path.basename(source_path)
+                title = name
 
             # Inspect binary for OpenXR
+            chunk = b""
             try:
                 with open(source_path, "rb") as f:
                     chunk = f.read(1024 * 1024 * 2)
@@ -93,21 +138,26 @@ class LinuxNativeInstaller:
                         is_vr = True
             except OSError:
                 pass
+            found = [(programs.Item(name, total_size, 0, bytes), LinuxNativeInstaller.machine(chunk))]
 
         title = title.replace("_", " ").replace("-", " ")
-        clean_name = re.sub(r"[^a-zA-Z0-9_]", "", title.lower().replace(" ", "_"))
-        pkg = f"linux.{clean_name}"
-
+        files = [item for item, _ in found]
+        choice = programs.settle("linux", title, source, files, program, replaces, alone=alone)
         return {
-            "source_type": "linux_native",
-            "format": kind,
+            "source_type": "archive_linux" if is_zip else "linux_native",
+            "format": "zip" if is_zip else kind,
             "path": source_path,
-            "package_name": pkg,
-            "title": title,
+            "package_name": choice.package,
+            "name": title,
+            "title": choice.title or title,
             "is_vr": is_vr,
-            "primary_bin": primary_bin,
+            "program": choice.main,
+            "programs": programs.listed(files),
+            "same_name": choice.others,
+            "primary_bin": choice.main if is_zip else source_path if alone else os.path.join(source_path, choice.main),
             "size_bytes": total_size,
-            "runtime": "linux_native"
+            "runtime": "linux_native",
+            "compat": LinuxNativeInstaller.compat(choice.main, {item.path: machine for item, machine in found}),
         }
 
     @staticmethod
@@ -117,12 +167,20 @@ class LinuxNativeInstaller:
         force_vr: Optional[bool] = None,
         device_id: Optional[str] = None,
         target_anchor: Optional[str] = None,
+        program: str = "",
+        replaces: Optional[str] = None,
+        unpacked_from: str = "",
     ) -> Dict[str, Any]:
-        """Installs a Native Linux application or AppImage on the Steam Frame."""
-        info = LinuxNativeInstaller.inspect_linux_source(source_path)
+        """Installs a Native Linux application or AppImage on the Steam Frame. For the last three see
+        inspect_linux_source. Raises programs.SameName when the player has to say whether this replaces an installed
+        app of the same name."""
+        info = LinuxNativeInstaller.inspect_linux_source(source_path, program, replaces, unpacked_from)
+        if info["same_name"]:
+            raise programs.SameName(info["same_name"])
         pkg = info["package_name"]
-        final_title = title or info["title"]
+        final_title = info["title"] if title.strip() in ("", info["name"]) else title.strip()
         is_vr = force_vr if force_vr is not None else info["is_vr"]
+        info["source"] = os.path.realpath(unpacked_from or source_path)
 
         with placing.target(pkg, final_title, target_anchor, device_id) as place:
             return LinuxNativeInstaller._install_into(place, pkg, final_title, source_path, info, is_vr)
@@ -136,54 +194,53 @@ class LinuxNativeInstaller:
         config_dir = os.path.join(anchor, "config")
         art_dir = os.path.join(anchor, "artwork")
 
-        primary_bin = info["primary_bin"]
+        rel_bin = info["program"]
         if os.path.isdir(source_path):
-            rel_bin = os.path.relpath(primary_bin, source_path)
             files = placing.below(source_path, bin_dir)
         else:
-            rel_bin = os.path.basename(primary_bin)
-            files = [(primary_bin, os.path.join(bin_dir, rel_bin))]
+            files = [(source_path, os.path.join(bin_dir, rel_bin))]
         place.check_room(files)
         for d in (bin_dir, data_dir, config_dir, art_dir):
             os.makedirs(d, exist_ok=True)
         place.put(files)
-        if not os.path.isdir(source_path):
-            os.chmod(os.path.join(bin_dir, rel_bin), 0o755)
+        for path in {rel_bin, *(other["path"] for other in info["programs"])}:  # not every drive or ZIP keeps the marks
+            os.chmod(os.path.join(bin_dir, path), 0o755)
 
         # Setup Artwork
         ArtworkManager.ensure_artwork(pkg, final_title, art_dir)
 
-        # Generate launch script
         launch_script = os.path.join(anchor, "launch.sh")
-        appid = shortcut_appid(f'"{launch_script}"', final_title)
+        kept_id = place.record.get("appid")  # the shortcut of an installed app keeps its id, whatever its title is now
+        appid = kept_id if isinstance(kept_id, int) and kept_id else shortcut_appid(f'"{launch_script}"', final_title)
+        now = time.time()
 
-        script_content = LINUX_LAUNCH_TEMPLATE.format(
-            title=final_title.replace("\n", " "),
-            anchor_q=shlex.quote(anchor),
-            rel_bin=rel_bin,
-            appid=appid,
-            is_vr=str(is_vr)
-        )
+        def write(appid: int) -> None:
+            """The launcher and the record."""
+            programs.write_launcher(anchor, LINUX_LAUNCH_TEMPLATE.format(
+                title=re.sub(r"\s+", " ", final_title),
+                anchor_q=shlex.quote(anchor),
+                rel_q=shlex.quote(rel_bin),
+                appid=appid,
+                is_vr=str(is_vr)
+            ))
+            write_json(os.path.join(anchor, "deployment.json"), {
+                "package": pkg,
+                "title": final_title,
+                "version": "1.0",
+                "time": now,
+                "installed_at": int(now),
+                "is_vr": is_vr,
+                "runtime": "linux_native",
+                "kind": "linux_native",
+                "anchor": anchor,
+                "appid": appid,
+                "device_id": place.device_id,
+                "primary_bin": rel_bin,
+                "source": info["source"],
+                "compat": info["compat"],
+            })
 
-        with open(launch_script, "w", encoding="utf-8") as f:
-            f.write(script_content)
-        os.chmod(launch_script, 0o755)
-
-        # Save deployment metadata
-        meta = {
-            "package": pkg,
-            "title": final_title,
-            "version": "1.0",
-            "installed_at": int(time.time()),
-            "is_vr": is_vr,
-            "runtime": "linux_native",
-            "kind": "linux_native",
-            "anchor": anchor,
-            "appid": appid,
-            "device_id": place.device_id,
-            "primary_bin": rel_bin
-        }
-        write_json(os.path.join(anchor, "deployment.json"), meta)
+        write(appid)
 
         # Register in Steam library
         icon_path = steam_icon(art_dir)
@@ -195,6 +252,9 @@ class LinuxNativeInstaller:
             artwork_dir=art_dir,
             is_vr=is_vr
         )
+        if programs.steam_id(steam_res, appid) != appid:
+            appid = programs.steam_id(steam_res, appid)
+            write(appid)
 
         return {
             "success": True,
@@ -203,6 +263,8 @@ class LinuxNativeInstaller:
             "install_type": "linux_native",
             "runtime": "linux_native",
             "is_vr": is_vr,
+            "program": rel_bin,
+            "compat": info["compat"],
             "anchor": anchor,
             "device_id": place.device_id,
             "appid": appid,

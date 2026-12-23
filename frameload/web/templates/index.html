@@ -331,7 +331,7 @@
             </div>
             <div id="upload-progress" class="progress-track" style="display:none; margin-top:8px;"><div id="upload-progress-fill" class="progress-fill"></div></div>
             <p style="font-size:0.75rem; color:var(--text-muted); margin-top:6px;">
-              Android <code>.apk</code> (or a folder / <code>.zip</code> / <code>.xapk</code> holding one APK and its OBB), Windows <code>.exe</code> via Proton, and Linux <code>.AppImage</code> / ELF binaries. Press Inspect to see whether a Quest game will run before installing it.
+              Android <code>.apk</code> (or a folder / <code>.zip</code> / <code>.xapk</code> holding one APK and its OBB), Windows programs via Proton (their folder, <code>.zip</code> or <code>.exe</code>), and Linux <code>.AppImage</code>, folders and <code>.zip</code>. Most Windows games need all the files of their folder. Press Inspect to see whether a Quest game will run, or which program will start, before installing it.
             </p>
           </div>
           <div id="sideload-inspect-preview" style="display:none; margin-bottom:18px; padding:12px 16px; background:rgb(var(--ok-rgb) / 0.06); border:1px solid rgb(var(--ok-rgb) / 0.25); border-radius:var(--radius-sm);">
@@ -344,6 +344,7 @@
             <p id="inspect-installed" style="display:none; font-size:0.85rem; color:var(--text-strong); margin-top:8px;"></p>
             <div id="inspect-compat" style="display:none; margin-top:10px;"></div>
           </div>
+          <div id="sideload-choices" style="display:none; margin-bottom:18px;"></div>
           <div style="margin-bottom:18px;">
             <label style="display:block; margin-bottom:8px; font-weight:600;">Custom Title (Optional):</label>
             <input type="text" id="sideload-title" class="search-input" placeholder="e.g. Gorilla Tag" style="border-radius:var(--radius-sm); padding-left:14px;">

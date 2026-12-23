@@ -670,6 +670,8 @@ class StorageManager:
                 raise
 
         # 1. Kill running container if any (noted first, so its session is not taken for a crash)
+        from ..installer import placing
+        placing.require_closed(dep)
         appid = dep.get("appid")
         if appid:
             from . import sessions

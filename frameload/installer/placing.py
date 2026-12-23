@@ -105,6 +105,14 @@ def is_running(package: str) -> bool:
     return bool(running_games([{"package": package, "base": base}])) or _runs(base, dep.get("appid"))
 
 
+def require_closed(dep: Dict[str, Any]) -> None:
+    """Raises GameRunning while an installed Windows or Linux app runs. FrameLoad cannot end one as it ends a container
+    (the program would lose what it has not saved), and its files must not go or move away under it."""
+    base = dep.get("base") or dep.get("anchor") or ""
+    if dep.get("kind", "quest") not in ("quest", "flat") and _runs(base, dep.get("appid")):
+        raise GameRunning(dep.get("title") or dep["package"], dep["package"])
+
+
 def _runs(base: str, appid: Any) -> bool:
     """Whether an app runs that holds no launch lock: its launcher is FramePort's or an old one (then its container
     tells), or it is a Windows or Linux app (then its processes have the folder that launch.sh gave them)."""

@@ -4,6 +4,7 @@
  */
 
 const state = {
+  sideload: null,  // Install File: { path, insp } of the last Inspect
   catalog: {
     items: [],
     page: 1,
@@ -2335,7 +2336,7 @@ function openGameModal(id, mode = "catalog") {
       ${update}
       ${lepton ? `<button class="btn-secondary" onclick="openTuningModal(${arg})">Settings</button>` : ""}
       ${needsPort && game.port_failed && game.port_error ? `<span class="tuning-micro-note" style="flex-basis:100%; color:var(--accent-amber);">Last port failed: ${escapeHtml(game.port_error)}</span>` : ""}
-      ${lepton ? `<button class="btn-secondary" onclick="openLogModal(${arg})">Launch Log</button>` : ""}
+      <button class="btn-secondary" onclick="openLogModal(${arg})">Launch Log</button>
       ${lepton && game.last_session && game.last_session.abnormal ? `<button class="btn-secondary" onclick="openSessionDialog(${arg})">What Happened</button>` : ""}
       <button class="btn-secondary" onclick="backupSaves(${arg})">Backup Saves</button>
       <button class="btn-secondary" style="color:var(--accent-danger);" onclick="uninstallGame(${arg})">Uninstall</button>
@@ -2502,6 +2503,54 @@ function renderCompatNotice(el, compat) {
 }
 
 // --- Sideload Form ---
+// What only the player can tell about a Windows or Linux program: whether it replaces an installed app of the same
+// name, whether the folder an .exe needs comes along, and which file is started. insp: null for anything else.
+function renderSideloadChoices(insp) {
+  const box = document.getElementById("sideload-choices");
+  if (!box) return;
+  const select = (id, label, options) => `
+    <label for="${id}" style="display:block; margin-bottom:8px; font-weight:600;">${escapeHtml(label)}</label>
+    <select id="${id}" class="select-styled" style="width:100%; margin-bottom:14px; border-radius:var(--radius-sm); padding:10px 14px; background:rgb(var(--shade-rgb) / 0.4); color:var(--text-strong); border:1px solid var(--border-subtle);">
+      ${options.map(([value, text]) => `<option value="${escapeHtml(value)}">${escapeHtml(text)}</option>`).join("")}
+    </select>`;
+  const sameName = (insp && insp.same_name) || [];
+  const programs = (insp && insp.programs) || [];
+  let html = "";
+  if (sameName.length) {
+    const label = app => sameName.filter(a => a.title === app.title).length > 1 ? `${app.title} [${app.package}]` : app.title;
+    html += select("sideload-replaces", "An app of this name is installed already. This one is:", [
+      ["", "Choose..."],
+      ...sameName.map(app => [`=${app.package}`, `A new version of ${label(app)} (replaces it and keeps its saves)`]),
+      ["=", "Another program (installed beside it)"]]);
+  }
+  if (insp && insp.program_folder) {
+    html += `<div style="display:flex; align-items:center; gap:12px; min-height:40px; margin-bottom:14px;">
+      <input type="checkbox" id="sideload-whole-folder" style="width:18px; height:18px;" ${insp.whole_folder ? "checked" : ""}>
+      <label for="sideload-whole-folder" style="font-size:0.9rem; padding:10px 0; min-width:0; overflow-wrap:anywhere;">This program needs the files around it: install the whole folder ${escapeHtml(insp.program_folder)} (${formatBytes(insp.program_folder_bytes || 0)})</label>
+    </div>`;
+  }
+  if (programs.length > 1) {
+    html += select("sideload-program", "Program to start:", [insp.program, ...programs.map(p => p.path).filter(p => p !== insp.program)]
+      .map(path => [path, `${path} (${formatBytes((programs.find(p => p.path === path) || {}).size || 0)})`]));
+  }
+  box.innerHTML = html;
+  box.style.display = html ? "block" : "none";
+  if (window.gamepadNav) window.gamepadNav.updateFocusables();
+}
+
+// The answers to renderSideloadChoices, for /api/local/install. They count only for the file they were asked about.
+function sideloadChoices(sourcePath) {
+  if (!state.sideload || state.sideload.path !== sourcePath) return {};
+  const value = id => { const el = document.getElementById(id); return el ? el.value : ""; };
+  const whole = document.getElementById("sideload-whole-folder");
+  const replaces = value("sideload-replaces");
+  return {
+    program: value("sideload-program"),
+    ...(whole ? { whole_folder: whole.checked } : {}),
+    ...(replaces ? { replaces: replaces.slice(1) } : {})
+  };
+}
+
 async function inspectSideloadPath() {
   const input = document.getElementById("sideload-apk-path");
   const preview = document.getElementById("sideload-inspect-preview");
@@ -2527,16 +2576,20 @@ async function inspectSideloadPath() {
     const data = await res.json();
     if (data.success && data.inspection) {
       const insp = data.inspection;
+      const isProgram = insp.runtime === "proton" || insp.runtime === "linux_native";
+      const suggested = state.sideload && state.sideload.insp.title;  // what the last Inspect filled in
+      state.sideload = { path: p, insp };
+      renderSideloadChoices(insp);
       if (preview) preview.style.display = "block";
       if (titleEl) titleEl.textContent = insp.title || insp.package_name;
       if (pkgEl) pkgEl.textContent = `${insp.package_name} • Type: ${insp.source_type} ${insp.format ? '(' + insp.format + ')' : ''}`;
-      if (metaEl) metaEl.textContent = `Size: ${formatBytes(insp.size_bytes || 0)} • OBB: ${insp.has_obb ? 'Included' : 'None'}` +
+      if (metaEl) metaEl.textContent = `Size: ${formatBytes(insp.size_bytes || 0)} • ` + (isProgram ? `Starts: ${insp.program}` : `OBB: ${insp.has_obb ? 'Included' : 'None'}`) +
         (insp.left_out_count ? ` • Not installed: ${insp.left_out_count} other file(s), ${formatBytes(insp.left_out_bytes || 0)}` : '');
       if (badgeEl) {
-        if (insp.source_type === "windows_proton") {
+        if (insp.runtime === "proton") {
           badgeEl.textContent = insp.is_vr ? "Proton VR" : "Proton Windows";
           badgeEl.style.background = insp.is_vr ? "var(--accent-cyan)" : "#a370f7";
-        } else if (insp.source_type === "linux_native") {
+        } else if (insp.runtime === "linux_native") {
           badgeEl.textContent = insp.is_vr ? "Linux VR" : "Linux Native";
           badgeEl.style.background = insp.is_vr ? "var(--accent-cyan)" : "#2ec4b6";
         } else {
@@ -2545,7 +2598,7 @@ async function inspectSideloadPath() {
         }
         badgeEl.style.color = "#000";
       }
-      if (titleInput && !titleInput.value) {
+      if (titleInput && (!titleInput.value || titleInput.value === suggested)) {
         titleInput.value = insp.title || "";
       }
       renderCompatNotice(document.getElementById("inspect-compat"), insp.compat);
@@ -2589,7 +2642,8 @@ function setupSideloadForm() {
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const sourcePath = document.getElementById("sideload-apk-path").value.trim();
-    const title = document.getElementById("sideload-title").value.trim();
+    let title = document.getElementById("sideload-title").value.trim();
+    if (state.sideload && state.sideload.path !== sourcePath && title === state.sideload.insp.title) title = "";  // another file's
     const forceFlat = document.getElementById("sideload-flat").checked;
     const targetDriveSelect = document.getElementById("sideload-target-drive");
     const deviceId = targetDriveSelect ? targetDriveSelect.value : "internal";
@@ -2609,7 +2663,8 @@ function setupSideloadForm() {
           source_path: sourcePath,
           title: title,
           force_flat: forceFlat,
-          device_id: deviceId
+          device_id: deviceId,
+          ...sideloadChoices(sourcePath)
         })
       });
       const data = await res.json();
@@ -2622,15 +2677,18 @@ function setupSideloadForm() {
           openPortingModal();
           showToast(port.reason === "setting_up"
             ? "Installed. Getting the porting tools first (one time), then porting it..."
+            : port.reason === "merging" ? "Making one app of its parts. It is installed when that is done."
             : "Installed. Porting it for the Steam Frame now...", "info");
         } else if (port.needed && port.reason === "not_set_up") {
           showToast("Installed. It needs porting before it starts: switch on the automatic tool download under System > Quest Game Porting, or press Set Up Now there.", "warning");
         } else if (level === "needs_port" || level === "blocked") {
           showToast(`Installed, but: ${data.compat.label}. Open it in the library for details.`, "warning");
         } else {
-          showToast("Installed and added to your Steam library. Restart Steam to see the new shortcut.", "success");
+          showToast(`Installed and added to your Steam library.${data.program ? ` It starts ${data.program}.` : ""} Restart Steam to see the new shortcut.`, "success");
         }
         form.reset();
+        state.sideload = null;
+        renderSideloadChoices(null);
         selectSideloadDrive("");
         loadSteamStatus();
         const preview = document.getElementById("sideload-inspect-preview");
@@ -2640,6 +2698,13 @@ function setupSideloadForm() {
       } else if (data.code === "installed_elsewhere") {
         selectSideloadDrive(data.device_id);  // the next press on Install updates it there
         showToast(data.error, "warning");
+      } else if (data.code === "same_name") {
+        const known = state.sideload && state.sideload.path === sourcePath ? state.sideload.insp : {};
+        state.sideload = { path: sourcePath, insp: { ...known, same_name: data.same_name } };
+        renderSideloadChoices(state.sideload.insp);
+        showToast("An app of this name is installed already. Choose what this one is, then press Install again.", "warning");
+        const question = document.getElementById("sideload-replaces");
+        if (question) question.focus();
       } else {
         // A game that is running, or being moved, is not a fault.
         showToast(data.error || "Installation failed", data.code === "game_busy" ? "warning" : "error");
@@ -5311,6 +5376,7 @@ async function answerLink(install) {
         openPortingModal();
         showToast(port.reason === "setting_up"
           ? "Installed. Getting the porting tools first (one time), then porting it..."
+          : port.reason === "merging" ? "Making one app of its parts. It is installed when that is done."
           : "Installed. Porting it for the Steam Frame now...", "info");
       } else if (port.needed) {
         showToast("Installed. It needs porting before it starts: open it in the library and press Port & Play.", "warning");

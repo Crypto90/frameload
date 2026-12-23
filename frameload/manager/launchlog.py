@@ -56,6 +56,10 @@ RULES = [
      "The lines around the crash are in the log below. Game-specific fixes come from FramePort's patches."),
     (r"Signal SIG(?:TERM|INT) received", "info", "Closed by its launcher",
      "Steam's Exit game, or the system, told the game to end."),
+    # What the launcher of a Windows or Linux app writes (installer/programs.py).
+    (r"(?m)^\[FrameLoad\] .* ended with exit status (?!0$|129$|130$|143$)\d+$", "warn", "The program stopped with an error",
+     "The lines above its last one in the log below usually say why. Windows and Linux apps are experimental: not every "
+     "one of them runs on the headset."),
     (r"FrameBridge: pacing: (?P<fps>[0-9.]+) fps", "ok", "The game was running",
      "FrameBridge reported frames being shown."),
     (r"Early-exit", "warn", "The container stopped early",
@@ -163,8 +167,9 @@ def session_findings(base: str, dep: Dict[str, Any]) -> List[Dict[str, str]]:
         findings.append({
             "severity": "info", "title": "Started directly (Steam had not loaded it)",
             "advice": "It was installed or moved while Steam was running, so Steam has no entry for it yet: Steam shows "
-                      "no Resume or Exit for it. End it with Stop in FrameLoad. After Steam restarts, Play starts it "
-                      "through Steam."})
+                      "no Resume or Exit for it. "
+                      + ("End it with Stop in FrameLoad. " if dep.get("kind", "quest") in ("quest", "flat") else "")
+                      + "After Steam restarts, Play starts it through Steam."})
 
     path = os.path.join(base, "dashboard.log")
     try:

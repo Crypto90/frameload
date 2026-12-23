@@ -749,6 +749,14 @@ def _tombstone_file(dep: Dict[str, Any], pkg: str, since: float) -> bool:
         return False
 
 
+def _is_recorded(dep: Dict[str, Any]) -> bool:
+    """Only sessions of Lepton apps are judged and, when the player wants that, reported. Windows and Linux programs keep
+    their play time, but how one of them ended says nothing here."""
+    from .tuning import LEPTON_KINDS
+
+    return dep.get("kind", "quest") in LEPTON_KINDS
+
+
 def finalize(pkg: str, guard_state: Optional[Dict[str, Any]] = None, now: Optional[float] = None,
              quiet: bool = False) -> Optional[Dict[str, Any]]:
     """Records the game's newest finished session if it is not recorded yet. Returns the new record.
@@ -758,7 +766,7 @@ def finalize(pkg: str, guard_state: Optional[Dict[str, Any]] = None, now: Option
     now = time.time() if now is None else now
     with _lock:
         dep = InstalledManager.get_game(pkg)
-        if not dep:
+        if not dep or not _is_recorded(dep):
             return None
         base = dep.get("base") or dep.get("anchor") or ""
         previous = _read_json(_record_path(pkg)) or {}
@@ -1012,7 +1020,7 @@ def record_interrupted(pkg: str, boot: int, now: Optional[float] = None, quiet: 
     now = time.time() if now is None else now
     with _lock:
         dep = InstalledManager.get_game(pkg)
-        if not dep:
+        if not dep or not _is_recorded(dep):
             return None
         started = current_start(dep)
         ended = read_end(dep)

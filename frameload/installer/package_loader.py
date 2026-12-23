@@ -1,17 +1,21 @@
 """Universal package and archive loader supporting APK, XAPK, APKS, ZIP bundles, and loose directories."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import shutil
 import tempfile
 import zipfile
-from typing import Any, Dict, List, Optional
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 from ..config import CACHE_DIR
-from .apk_analysis import ApkAnalysis, inspect_apk
-from .lepton_quest import LeptonInstaller
+from . import placing, porting, programs
+from .apk_analysis import ARM64, MANIFEST, MAX_MANIFEST_BYTES, ApkAnalysis, inspect_apk, read_member
+from .axml import read_manifest
+from .lepton_quest import LeptonInstaller, find_release_obb, is_own_obb
 from .linux_native import LinuxNativeInstaller
 from .windows_proton import WindowsProtonInstaller
 
@@ -20,34 +24,97 @@ FILE_ORIGIN = {"source": "file"}
 LEFT_OUT_LISTED = 40  # files of a folder an install would not copy, largest first
 INSTRUCTION_FILES = ("install.txt", "release.manifest", "readme.txt", "notes.txt")
 INSTRUCTIONS_MAX = 16 * 1024
+ANY_OBB = re.compile(r"(?:main|patch)\.\d+\.(.+)\.obb", re.I)
+SPLIT_NAME = re.compile(r"(^|/)(config\.|split_)[^/]*\.apk$|(^|/)splits/(?!base-master)[^/]*\.apk$", re.I)
+WHOLE_NAMES = ("universal.apk", "base.apk", "game.apk", "base-master.apk")  # the APK to install, the surest first
+
+
+@dataclass
+class ApkPart:
+    """One APK of a folder or bundle: a whole app, or a part of one (a split APK)."""
+    path: str
+    size: int
+    package: str = ""
+    split: str = ""           # the part's name, "" for a whole app or the base of one that has parts
+    needs_parts: bool = False  # Android refuses this base without its parts
+    abis: Set[str] = field(default_factory=set)
+    has_content: bool = False  # code, libraries or files: more than translations or pictures of another size
+
+    @staticmethod
+    def read(path: str, size: int, apk_file: Any) -> "ApkPart":
+        part = ApkPart(path, size)
+        try:
+            with zipfile.ZipFile(apk_file) as apk:
+                names = apk.namelist()
+                info = read_manifest(read_member(apk, MANIFEST, MAX_MANIFEST_BYTES))
+            part.package, part.split, part.needs_parts = info.package, info.split, info.split_required
+            part.abis = {name.split("/")[1] for name in names if name.startswith("lib/") and name.count("/") == 2}
+            part.has_content = bool(part.abis) or any(re.match(r"assets/|classes\d*\.dex$", name) for name in names)
+        except (OSError, KeyError, ValueError, zipfile.BadZipFile):  # not readable: its name is what there is
+            part.has_content = True
+        if not part.split and not part.package and SPLIT_NAME.search(path):
+            part.split = os.path.splitext(os.path.basename(path))[0]
+        return part
+
+
+def choose_apk(parts: List[ApkPart], package: str = "") -> Tuple[ApkPart, List[ApkPart]]:
+    """(the APK to install, the parts it does not run without) of a folder or bundle. package: the app a bundle says it
+    holds. Used for the preview and for the install, so both name the same one."""
+    whole = [part for part in parts if not part.split]
+    if not whole:
+        raise ValueError("These are only parts of an app (split APKs), without its main part, base.apk. Choose the file or "
+                         "folder that has all of them.")
+
+    def order(part: ApkPart) -> Tuple[bool, int, int, str]:
+        name = os.path.basename(part.path).lower()
+        rank = WHOLE_NAMES.index(name) if name in WHOLE_NAMES else len(WHOLE_NAMES)
+        if "standalones/" in part.path.lower():  # one whole APK for each kind of headset
+            rank = 0 if "arm64" in name else len(WHOLE_NAMES) + 1
+        elif package and package in name:
+            rank = min(rank, 1)
+        return bool(package and part.package and part.package != package), rank, -part.size, part.path
+
+    base = min(whole, key=order)
+    if os.path.basename(base.path).lower() == "universal.apk" or "standalones/" in base.path.lower():
+        return base, []
+    parts = [part for part in parts if part.split and part.package in ("", base.package)]
+    abis = set().union(base.abis, *(part.abis for part in parts))
+    # Not missed: translations and pictures of another size, and libraries for other processors than the headset's.
+    # (With none for the headset's at all, install_source refuses the app and says so.)
+    if base.needs_parts and parts or any(part.has_content and (not part.abis or ARM64 in part.abis or ARM64 not in abis)
+                                         for part in parts):
+        return base, parts
+    return base, []
 
 
 class PackageLoader:
     @staticmethod
-    def inspect_source(source_path: str) -> Dict[str, Any]:
-        """Inspects any input source: Android APK/XAPK/APKS, Windows EXE/Directory, Linux AppImage/ELF, or ZIP."""
+    def inspect_source(source_path: str, program: str = "", whole_folder: Optional[bool] = None,
+                       replaces: Optional[str] = None) -> Dict[str, Any]:
+        """Inspects any input source: Android APK/XAPK/APKS, Windows EXE/Directory, Linux AppImage/ELF, or ZIP. The rest
+        is what the player chose for a Windows or Linux program: see inspect_windows_source."""
         if not os.path.exists(source_path):
             raise FileNotFoundError(f"Source not found: {source_path}")
 
         if os.path.isdir(source_path):
-            return PackageLoader._inspect_directory(source_path)
+            return PackageLoader._inspect_directory(source_path, program=program, replaces=replaces)
 
         ext = os.path.splitext(source_path)[1].lower()
         if ext in (".xapk", ".apks", ".zip"):
-            return PackageLoader._inspect_archive(source_path, ext)
+            return PackageLoader._inspect_archive(source_path, ext, program, replaces)
         elif ext == ".apk":
             return PackageLoader._inspect_single_apk(source_path)
         elif ext == ".exe":
-            return WindowsProtonInstaller.inspect_windows_source(source_path)
+            return WindowsProtonInstaller.inspect_windows_source(source_path, whole_folder=whole_folder, replaces=replaces)
         elif ext in (".appimage", ".sh"):
-            return LinuxNativeInstaller.inspect_linux_source(source_path)
+            return LinuxNativeInstaller.inspect_linux_source(source_path, replaces=replaces)
         else:
             # Check for ELF binary
             try:
                 with open(source_path, "rb") as f:
                     magic = f.read(4)
                     if magic == b"\x7fELF":
-                        return LinuxNativeInstaller.inspect_linux_source(source_path)
+                        return LinuxNativeInstaller.inspect_linux_source(source_path, replaces=replaces)
             except OSError:
                 pass
             raise ValueError(f"Unsupported file format: {ext} (supported: .apk, .xapk, .apks, .zip, .exe, .AppImage, .sh, or folder)")
@@ -66,13 +133,56 @@ class PackageLoader:
         }
 
     @staticmethod
-    def _inspect_directory(dir_path: str) -> Dict[str, Any]:
-        """Scans a loose directory (e.g. from USB drive or MicroSD card) for Android, Windows, or Linux apps."""
+    def _parts_compat(base: ApkPart, parts: List[ApkPart]) -> Dict[str, Any]:
+        """What the preview says about an app that comes in parts, in the form of ApkAnalysis.compat. Only "needs_port"
+        can be installed, and never as it is."""
+        abis = set().union(base.abis, *(part.abis for part in parts))
+        text = (f"This app comes in {len(parts) + 1} parts (split APKs), and the Steam Frame runs an app only as one APK. ")
+        if abis and ARM64 not in abis:
+            level, label = "blocked", "Cannot run on Steam Frame"
+            text = f"Only built for {', '.join(sorted(abis))}. Lepton runs 64-bit ARM (arm64-v8a) apps only."
+        elif (tools := porting.status())["installed"] and tools["tools_ready"]:
+            level, label = "needs_port", "Is put together when you install it"
+            text += "FrameLoad makes one of them with its porting tools when you install it. That takes a few minutes."
+        else:
+            level, label = "blocked", "Needs the porting tools first"
+            text += ("FrameLoad can make one of them with its porting tools, which are not set up yet: press Set Up Now under "
+                     "System > Quest Game Porting, then install this again. Or get the app as one APK.")
+        return {"level": level, "label": label, "issues": [{"severity": "error", "code": "parts", "message": text}]}
+
+    @staticmethod
+    def _find_obb(dir_path: str, apk_path: str, pkg: str, obbs: List[str]) -> Optional[str]:
+        """The OBB data of an app in a folder (what LeptonInstaller takes as obb_path). Never another app's."""
+        def is_foreign(name: str) -> bool:
+            named = ANY_OBB.fullmatch(name)
+            return bool(named) and named.group(1).lower() != pkg.lower()
+
+        found = find_release_obb(dir_path, apk_path, pkg)
+        if found and os.path.isdir(found) and os.path.basename(found) != pkg:  # obb/, which can hold several apps' files
+            names = sorted(os.listdir(found))
+            if any(is_foreign(name) for name in names):
+                found = next((os.path.join(found, name) for name in names if is_own_obb(name, pkg)), None)
+        if found:
+            return found
+        # One with a name of its own (org.loose.game.obb): named after the app, or the only one there is.
+        own = [path for path in obbs if not is_foreign(os.path.basename(path))]
+        return next((path for path in own if pkg in os.path.basename(path)), own[0] if len(obbs) == 1 and own else None)
+
+    @staticmethod
+    def _inspect_program(path: str, program: str, replaces: Optional[str]) -> Dict[str, Any]:
+        """A folder or ZIP without an Android app: a Windows program, else a Linux one."""
+        with contextlib.suppress(FileNotFoundError):
+            return WindowsProtonInstaller.inspect_windows_source(path, program, replaces=replaces)
+        with contextlib.suppress(FileNotFoundError):
+            return LinuxNativeInstaller.inspect_linux_source(path, program, replaces)
+        raise FileNotFoundError(f"No installable APK, EXE, or Linux executables found in {path}")
+
+    @staticmethod
+    def _inspect_directory(dir_path: str, package: str = "", program: str = "", replaces: Optional[str] = None) -> Dict[str, Any]:
+        """Scans a loose directory (e.g. from USB drive or MicroSD card) for Android, Windows, or Linux apps. package: the
+        app that a bundle, whose unpacked files these are, says it holds."""
         apks = []
         obbs = []
-        obb_dirs = []
-        exes = []
-        linux_bins = []
 
         for root, dirs, files in os.walk(dir_path):
             for f in files:
@@ -82,69 +192,27 @@ class PackageLoader:
                     apks.append(full)
                 elif lower.endswith(".obb"):
                     obbs.append(full)
-                elif lower.endswith(".exe"):
-                    exes.append(full)
-                elif lower.endswith(".appimage") or (os.access(full, os.X_OK) and "." not in f):
-                    linux_bins.append(full)
-            for d in dirs:
-                if d.startswith("com.") and ("." in d):
-                    obb_dirs.append(os.path.join(root, d))
 
         if not apks:
-            if exes:
-                return WindowsProtonInstaller.inspect_windows_source(dir_path)
-            elif linux_bins:
-                return LinuxNativeInstaller.inspect_linux_source(dir_path)
-            raise FileNotFoundError(f"No installable APK, EXE, or Linux executables found inside directory {dir_path}")
+            return PackageLoader._inspect_program(dir_path, program, replaces)
 
-        # Find primary APK: preference for base.apk or largest apk
-        primary_apk = None
-        for a in apks:
-            bname = os.path.basename(a).lower()
-            if bname in ("base.apk", "game.apk"):
-                primary_apk = a
-                break
-        if not primary_apk:
-            # Pick largest APK
-            primary_apk = max(apks, key=os.path.getsize)
+        primary_apk, parts = apks[0], []
+        if len(apks) > 1:
+            found = [ApkPart.read(os.path.relpath(apk, dir_path), os.path.getsize(apk), apk) for apk in apks]
+            base, parts = choose_apk(found, package)
+            primary_apk = os.path.join(dir_path, base.path)
 
         analysis = inspect_apk(primary_apk)
+        if parts:
+            analysis.compat = PackageLoader._parts_compat(base, parts)
         pkg = analysis.package_name
-
-        # Detect matching OBB directory or file
-        matched_obb: Optional[str] = None
-        # 1. Check if a directory named after the package exists
-        for od in obb_dirs:
-            if os.path.basename(od) == pkg:
-                matched_obb = od
-                break
-        # 2. Check if an Android/obb/<pkg> exists
-        if not matched_obb:
-            std_obb = os.path.join(dir_path, "Android", "obb", pkg)
-            if os.path.isdir(std_obb):
-                matched_obb = std_obb
-            elif os.path.isdir(os.path.join(dir_path, "obb", pkg)):
-                matched_obb = os.path.join(dir_path, "obb", pkg)
-
-        # 3. Check loose obb files: main./patch.<version>.<pkg>.obb first (the installer takes both)
-        if not matched_obb and obbs:
-            from .lepton_quest import is_own_obb
-            exact = sorted(o for o in obbs if is_own_obb(os.path.basename(o), pkg))
-            if exact:
-                matched_obb = exact[0]
-            else:
-                for o in obbs:
-                    if pkg in os.path.basename(o):
-                        matched_obb = o
-                        break
-            if not matched_obb:
-                matched_obb = obbs[0]
+        used = [os.path.join(dir_path, part.path) for part in parts]
+        matched_obb = PackageLoader._find_obb(dir_path, primary_apk, pkg, obbs)
 
         folder_name = os.path.basename(dir_path.rstrip("/"))
         title = folder_name.replace("_", " ").replace("-", " ")
         if "." in title and title.startswith("com."):
-            parts = title.split(".")
-            title = parts[-1].capitalize()
+            title = title.split(".")[-1].capitalize()
 
         return {
             "source_type": "directory",
@@ -154,19 +222,19 @@ class PackageLoader:
             **PackageLoader._analysis_fields(analysis),
             "primary_apk": primary_apk,
             "all_apks": apks,
+            "parts": [primary_apk, *used] if parts else [],
+            "version_code": analysis.version_code,
             "matched_obb": matched_obb,
             "has_obb": matched_obb is not None,
             "obb_count": len(obbs),
             "size_bytes": sum(os.path.getsize(a) for a in apks) + (sum(os.path.getsize(o) for o in obbs) if obbs else 0),
-            **PackageLoader._left_out(dir_path, primary_apk, matched_obb, pkg),
+            **PackageLoader._left_out(dir_path, [primary_apk, *used], matched_obb, pkg),
         }
 
     @staticmethod
-    def _left_out(dir_path: str, primary_apk: str, matched_obb: Optional[str], pkg: str) -> Dict[str, Any]:
+    def _left_out(dir_path: str, apks: List[str], matched_obb: Optional[str], pkg: str) -> Dict[str, Any]:
         """The files of a folder an install would not copy (neither the APK nor the OBB data): a release
         whose data lies somewhere the installer does not look shows up here instead of going missing."""
-        from .lepton_quest import is_own_obb
-
         installed_dir = matched_obb if matched_obb and os.path.isdir(matched_obb) else None
         loose_obb_dir = os.path.dirname(matched_obb) if matched_obb and os.path.isfile(matched_obb) else None
         left: List[Dict[str, Any]] = []
@@ -176,7 +244,7 @@ class PackageLoader:
                 continue
             for name in files:
                 full = os.path.join(root, name)
-                if full == primary_apk or (loose_obb_dir and root == loose_obb_dir and is_own_obb(name, pkg)):
+                if full in apks or full == matched_obb or (loose_obb_dir and root == loose_obb_dir and is_own_obb(name, pkg)):
                     continue
                 try:
                     left.append({"path": os.path.relpath(full, dir_path), "bytes": os.path.getsize(full)})
@@ -196,68 +264,41 @@ class PackageLoader:
                 "left_out_bytes": sum(f["bytes"] for f in left), "instructions": instructions}
 
     @staticmethod
-    def _inspect_archive(archive_path: str, ext: str) -> Dict[str, Any]:
+    def _inspect_archive(archive_path: str, ext: str, program: str = "", replaces: Optional[str] = None) -> Dict[str, Any]:
         """Inspects an XAPK, APKS, or ZIP archive without full extraction."""
-        with zipfile.ZipFile(archive_path, "r") as zf:
+        with programs.open_zip(archive_path) as zf:
             namelist = zf.namelist()
             manifest_info = {}
             if "manifest.json" in namelist:
                 try:
                     raw = zf.read("manifest.json")
-                    manifest_info = json.loads(raw.decode("utf-8", errors="replace"))
+                    manifest_info = dict(json.loads(raw.decode("utf-8", errors="replace")))
                 except Exception:
                     pass
 
             pkg_name = manifest_info.get("package_name") or manifest_info.get("package")
             title = manifest_info.get("name") or manifest_info.get("title")
 
-            apk_entries = [n for n in namelist if n.lower().endswith(".apk")]
+            apks = [info for info in zf.infolist() if info.filename.lower().endswith(".apk")]
             obb_entries = [n for n in namelist if n.lower().endswith(".obb")]
 
-            if not apk_entries:
-                exe_entries = [n for n in namelist if n.lower().endswith(".exe")]
-                linux_entries = [n for n in namelist if n.lower().endswith(".appimage")]
-                if exe_entries:
-                    bname = os.path.basename(archive_path).replace(ext, "").replace("_", " ")
-                    clean_id = re.sub(r"[^a-zA-Z0-9_]", "", bname.lower().replace(" ", "_"))
-                    return {
-                        "source_type": "archive_windows",
-                        "path": archive_path,
-                        "package_name": f"win.{clean_id}",
-                        "title": bname,
-                        "is_vr": any("openxr" in n.lower() or "openvr" in n.lower() for n in namelist),
-                        "runtime": "proton",
-                        "primary_exe": exe_entries[0],
-                        "size_bytes": os.path.getsize(archive_path)
-                    }
-                elif linux_entries:
-                    bname = os.path.basename(archive_path).replace(ext, "").replace("_", " ")
-                    clean_id = re.sub(r"[^a-zA-Z0-9_]", "", bname.lower().replace(" ", "_"))
-                    return {
-                        "source_type": "archive_linux",
-                        "path": archive_path,
-                        "package_name": f"linux.{clean_id}",
-                        "title": bname,
-                        "is_vr": any("openxr" in n.lower() for n in namelist),
-                        "runtime": "linux_native",
-                        "primary_bin": linux_entries[0],
-                        "size_bytes": os.path.getsize(archive_path)
-                    }
-                raise ValueError(f"Archive {archive_path} contains no installable .apk, .exe, or Linux executables")
+            if not apks:
+                if ext == ".zip":
+                    return PackageLoader._inspect_program(archive_path, program, replaces)
+                raise ValueError(f"{os.path.basename(archive_path)} holds no Android app (APK).")
 
-            # Determine primary apk entry inside archive
-            primary_entry = None
-            for e in apk_entries:
-                base = os.path.basename(e).lower()
-                if base in ("base.apk", "game.apk") or (pkg_name and f"{pkg_name}.apk" in base):
-                    primary_entry = e
-                    break
-            if not primary_entry:
-                # Largest apk in zip
-                primary_entry = max(apk_entries, key=lambda n: zf.getinfo(n).file_size)
+            primary_entry, parts, compat = apks[0].filename, [], {}
+            bundle_package = str(pkg_name or "")
+            if len(apks) > 1:
+                found = []
+                for info in apks:
+                    with zf.open(info) as apk:
+                        found.append(ApkPart.read(info.filename, info.file_size, apk))
+                base, parts = choose_apk(found, bundle_package)
+                primary_entry, pkg_name = base.path, base.package or pkg_name
+                if parts:
+                    compat = PackageLoader._parts_compat(base, parts)
 
-            # Read sample bytes from primary apk to determine package & VR
-            is_vr = False
             engine = "Unknown"
             if not pkg_name:
                 base_name = os.path.basename(archive_path)
@@ -275,14 +316,17 @@ class PackageLoader:
                 "format": ext.lstrip("."),
                 "path": archive_path,
                 "package_name": pkg_name,
+                "bundle_package": bundle_package,
                 "title": title,
                 "is_vr": None,  # known once the base APK has been extracted and read
                 "engine": engine,
                 "primary_entry": primary_entry,
-                "apk_entries": apk_entries,
+                "apk_entries": [info.filename for info in apks],
+                "parts": [primary_entry, *(part.path for part in parts)] if parts else [],
                 "obb_entries": obb_entries,
                 "has_obb": len(obb_entries) > 0,
                 "size_bytes": os.path.getsize(archive_path),
+                "compat": compat,
             }
 
     @staticmethod
@@ -308,7 +352,6 @@ class PackageLoader:
             matched_obb = f"{base_no_ext}.obb"
         # Loose main./patch.<version>.<pkg>.obb beside the APK (the installer takes all of them)
         else:
-            from .lepton_quest import is_own_obb
             loose = sorted(n for n in os.listdir(dir_name) if is_own_obb(n, pkg))
             if loose:
                 matched_obb = os.path.join(dir_name, loose[0])
@@ -328,6 +371,21 @@ class PackageLoader:
         }
 
     @staticmethod
+    @contextlib.contextmanager
+    def _unpacked(info: Dict[str, Any]) -> Iterator[str]:
+        """The content of an inspected archive in a folder of its own, gone when the block ends. "" for anything else."""
+        if not info["source_type"].startswith("archive"):
+            yield ""
+            return
+        kind = {"proton": "win", "linux_native": "lin"}.get(info.get("runtime", ""), "pkg")
+        folder = tempfile.mkdtemp(prefix=f"frameload_{kind}_", dir=CACHE_DIR if os.path.isdir(CACHE_DIR) else None)
+        try:
+            programs.unpack(info["path"], folder)
+            yield folder
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    @staticmethod
     def install_source(
         source_path: str,
         title: str = "",
@@ -336,126 +394,92 @@ class PackageLoader:
         force_flat: Optional[bool] = None,
         custom_settings: Optional[Dict[str, Any]] = None,
         target_anchor: Optional[str] = None,
+        program: str = "",
+        whole_folder: Optional[bool] = None,
+        replaces: Optional[str] = None,
+        log: Callable[[str], None] = print,
     ) -> Dict[str, Any]:
-        """Installs any supported source (APK, XAPK, APKS, ZIP, Windows EXE, or Linux AppImage) to SSD or MicroSD."""
-        source_info = PackageLoader.inspect_source(source_path)
-        pkg = source_info["package_name"]
-        final_title = title or source_info.get("title", pkg)
-        runtime = source_info.get("runtime", "lepton")
+        """Installs any supported source (APK, XAPK, APKS, ZIP, Windows EXE, or Linux AppImage) to SSD or MicroSD.
 
-        # 1. Route Windows applications & PCVR to Proton runner
-        if runtime == "proton" or source_info.get("source_type") in ("windows_exe", "windows_dir"):
-            return WindowsProtonInstaller.install_windows_app(
-                source_path=source_path,
-                title=final_title,
-                force_vr=not force_flat if force_flat is not None else None,
-                device_id=device_id,
-                target_anchor=target_anchor,
-            )
+        program, whole_folder, replaces: what the player chose for a Windows or Linux program (inspect_windows_source);
+        programs.SameName is raised while the last is needed and missing. An app in parts (split APKs) is put together
+        first, which takes minutes and is reported to log: see install_parts_in_background."""
+        info = PackageLoader.inspect_source(source_path, program, whole_folder, replaces)
+        if info.get("same_name"):
+            raise programs.SameName(info["same_name"])
 
-        # 2. Route Native Linux applications & AppImages
-        if runtime == "linux_native" or source_info.get("source_type") in ("linux_appimage", "linux_elf", "linux_script"):
-            return LinuxNativeInstaller.install_linux_app(
-                source_path=source_path,
-                title=final_title,
-                force_vr=not force_flat if force_flat is not None else None,
-                device_id=device_id,
-                target_anchor=target_anchor,
-            )
+        with PackageLoader._unpacked(info) as folder:
+            # 1. Windows and Linux programs
+            if info.get("runtime") in ("proton", "linux_native"):
+                options: Dict[str, Any] = {
+                    "source_path": folder or source_path, "title": title,
+                    "force_vr": not force_flat if force_flat is not None else None,
+                    "device_id": device_id, "target_anchor": target_anchor,
+                    "replaces": replaces, "unpacked_from": source_path if folder else "",
+                }
+                if folder or os.path.isdir(source_path):
+                    options["program"] = program
+                if info["runtime"] == "proton":
+                    res = WindowsProtonInstaller.install_windows_app(whole_folder=whole_folder, **options)
+                else:
+                    res = LinuxNativeInstaller.install_linux_app(**options)
 
-        # 3. Route Windows ZIP Archives
-        if source_info.get("source_type") == "archive_windows":
-            staging_dir = tempfile.mkdtemp(prefix="frameload_win_", dir=CACHE_DIR if os.path.isdir(CACHE_DIR) else None)
-            try:
-                with zipfile.ZipFile(source_path, "r") as zf:
-                    zf.extractall(staging_dir)
-                res = WindowsProtonInstaller.install_windows_app(
-                    source_path=staging_dir,
-                    title=final_title,
-                    force_vr=not force_flat if force_flat is not None else None,
-                    device_id=device_id,
-                    target_anchor=target_anchor,
-                )
+            # 2. Android apps: an APK, a folder, or an archive (.xapk, .apks, .zip)
+            else:
+                final_title = title or info["title"]
+                if folder:
+                    info = PackageLoader._inspect_directory(folder, info["bundle_package"])
+                app: Dict[str, Any] = {
+                    "package_name": info["package_name"], "title": final_title,
+                    "obb_path": obb_path or info.get("matched_obb"), "custom_settings": custom_settings,
+                    "force_flat": force_flat, "device_id": device_id, "target_anchor": target_anchor,
+                    "origin": FILE_ORIGIN,
+                }
+                if info.get("parts"):
+                    PackageLoader._refuse_parts(info)
+                    with porting.merged(info["parts"], info["package_name"], info["version_code"], log) as (apk, unported):
+                        log("Installing the ported build...")
+                        res = LeptonInstaller.install_quest_game(apk_path=apk, **app)
+                        if unported and res["framebridge"]:
+                            porting.keep_original(unported, res["base"])
+                        log(f"Done: {res['compat'].get('label', '')}")
+                else:
+                    res = LeptonInstaller.install_quest_game(apk_path=info["primary_apk"], **app)
+            if folder:
                 res["extracted_from"] = source_path
-                return res
-            finally:
-                shutil.rmtree(staging_dir, ignore_errors=True)
+            return res
 
-        # 4. Route Linux ZIP Archives
-        if source_info.get("source_type") == "archive_linux":
-            staging_dir = tempfile.mkdtemp(prefix="frameload_lin_", dir=CACHE_DIR if os.path.isdir(CACHE_DIR) else None)
-            try:
-                with zipfile.ZipFile(source_path, "r") as zf:
-                    zf.extractall(staging_dir)
-                res = LinuxNativeInstaller.install_linux_app(
-                    source_path=staging_dir,
-                    title=final_title,
-                    force_vr=not force_flat if force_flat is not None else None,
-                    device_id=device_id,
-                    target_anchor=target_anchor,
-                )
-                res["extracted_from"] = source_path
-                return res
-            finally:
-                shutil.rmtree(staging_dir, ignore_errors=True)
+    @staticmethod
+    def _refuse_parts(info: Dict[str, Any]) -> None:
+        """Raises ValueError when an app in parts cannot be put together here: half an app would never start."""
+        if info["compat"]["level"] == "blocked":
+            raise ValueError(f"{info['compat']['issues'][0]['message']} Nothing was installed.")
 
-        # 5. Handle loose Android Directory
-        if source_info["source_type"] == "directory":
-            primary_apk = source_info["primary_apk"]
-            chosen_obb = obb_path or source_info.get("matched_obb")
-            return LeptonInstaller.install_quest_game(
-                package_name=pkg,
-                title=final_title,
-                apk_path=primary_apk,
-                obb_path=chosen_obb,
-                custom_settings=custom_settings,
-                force_flat=force_flat,
-                device_id=device_id,
-                target_anchor=target_anchor,
-                origin=FILE_ORIGIN,
-            )
+    @staticmethod
+    def install_parts_in_background(source_path: str, done: Callable[[], None], **options: Any) -> Optional[Dict[str, Any]]:
+        """For an app that comes in parts (split APKs): starts install_source (options) as a porting job, because it takes
+        minutes, and answers with that job in "porting". done is called when the app is installed. None for everything
+        else, which install_source does at once."""
+        if not os.path.isdir(source_path) and not source_path.lower().endswith((".xapk", ".apks", ".zip")):
+            return None
+        try:
+            info = PackageLoader.inspect_source(source_path, replaces=options.get("replaces"))
+        except (OSError, ValueError):
+            return None  # install_source says what is wrong with it
+        if not info.get("parts"):
+            return None
+        PackageLoader._refuse_parts(info)
+        package, title = info["package_name"], options.get("title") or info["title"]
+        if not options.get("target_anchor"):  # known now, not after minutes of work
+            placing.choose_library(package, title, options.get("device_id"))
+        if placing.is_running(package):
+            raise placing.GameRunning(title, package)
 
-        # 6. Handle Android Archive (.xapk, .apks, .zip)
-        elif source_info["source_type"] == "archive":
-            staging_dir = tempfile.mkdtemp(prefix="frameload_pkg_", dir=CACHE_DIR if os.path.isdir(CACHE_DIR) else None)
-            try:
-                with zipfile.ZipFile(source_path, "r") as zf:
-                    zf.extractall(staging_dir)
+        def work(log: Callable[[str], None]) -> Dict[str, Any]:
+            res = PackageLoader.install_source(source_path, log=log, **options)
+            done()
+            return res
 
-                # Re-inspect extracted folder
-                extracted_info = PackageLoader._inspect_directory(staging_dir)
-                primary_apk = extracted_info["primary_apk"]
-                chosen_obb = obb_path or extracted_info.get("matched_obb")
-                actual_pkg = extracted_info.get("package_name") or pkg
-
-                res = LeptonInstaller.install_quest_game(
-                    package_name=actual_pkg,
-                    title=final_title,
-                    apk_path=primary_apk,
-                    obb_path=chosen_obb,
-                    custom_settings=custom_settings,
-                    force_flat=force_flat,
-                    device_id=device_id,
-                    target_anchor=target_anchor,
-                    origin=FILE_ORIGIN,
-                )
-                res["extracted_from"] = source_path
-                return res
-            finally:
-                shutil.rmtree(staging_dir, ignore_errors=True)
-
-        # 7. Handle single Android APK
-        else:
-            primary_apk = source_info["primary_apk"]
-            chosen_obb = obb_path or source_info.get("matched_obb")
-            return LeptonInstaller.install_quest_game(
-                package_name=pkg,
-                title=final_title,
-                apk_path=primary_apk,
-                obb_path=chosen_obb,
-                custom_settings=custom_settings,
-                force_flat=force_flat,
-                device_id=device_id,
-                target_anchor=target_anchor,
-                origin=FILE_ORIGIN,
-            )
+        job = porting.PortingJobs.start("port", work, package=package, queue=True)
+        return {"success": True, "package": package, "title": title, "compat": info["compat"],
+                "porting": {"needed": True, "started": True, "reason": "merging", "job": job}}

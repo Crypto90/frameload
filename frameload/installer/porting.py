@@ -13,6 +13,8 @@ FRAMEPORT_HOME keeps FramePort's data inside FrameLoad's folder and out of the u
 """
 from __future__ import annotations
 
+import contextlib
+import glob
 import http.client
 import json
 import os
@@ -24,7 +26,8 @@ import threading
 import time
 import urllib.request
 import uuid
-from typing import Any, Callable, Dict, List, Optional, Tuple
+import zipfile
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from ..config import CACHE_DIR, FRAMELOAD_DIR, Config
 from ..system.fsutil import GameBusy
@@ -296,12 +299,15 @@ def _stage(apk_path: str, package: str) -> str:
     folder = os.path.join(STAGING_DIR, package)
     shutil.rmtree(folder, ignore_errors=True)
     os.makedirs(folder)
-    target = os.path.join(folder, f"{package}.apk")
-    try:
-        os.link(apk_path, target)
-    except OSError:
-        shutil.copy2(apk_path, target)
+    _link_or_copy(apk_path, os.path.join(folder, f"{package}.apk"))
     return folder
+
+
+def _link_or_copy(source: str, target: str) -> None:
+    try:
+        os.link(source, target)
+    except OSError:
+        shutil.copy2(source, target)
 
 
 def _cli_version(cli: List[str]) -> str:
@@ -315,11 +321,52 @@ def _cli_version(cli: List[str]) -> str:
 
 def port_apk(apk_path: str, package: str, log: Log) -> str:
     """Converts one Quest APK for the Steam Frame and returns the path of the signed result."""
+    if find_cli() and not os.path.isfile(apk_path):
+        raise PortingError(f"APK not found: {apk_path}")
+    result = _build(lambda: _stage(apk_path, package), package, log)
+    if not inspect_apk(result).framebridge:
+        raise PortingError("The built APK does not contain the FrameBridge adapter.")
+    return result
+
+
+@contextlib.contextmanager
+def merged(parts: List[str], package: str, version_code: str, log: Log) -> Iterator[Tuple[str, str]]:
+    """One APK of an app that comes in parts (split APKs; the first is the base), made and signed by FramePort, which
+    also ports it when it is a Quest game: (that APK, the same one before porting). Both are gone when the block ends."""
+    unpacked = os.path.join(FRAMEPORT_HOME, "bundles", package)  # FramePort's merged copies of this app
+    # A folder of its own each time, and no copy of an earlier version: FramePort would go on using that one.
+    staging = os.path.join(STAGING_DIR, f"{package}-{uuid.uuid4().hex[:8]}")
+    for left in (unpacked, *glob.glob(os.path.join(glob.escape(STAGING_DIR), f"{package}-*"))):  # by one that was cut off
+        shutil.rmtree(left, ignore_errors=True)
+
+    def stage() -> str:
+        folder = os.path.join(staging, package)
+        os.makedirs(folder)
+        for number, part in enumerate(parts):
+            _link_or_copy(part, os.path.join(folder, f"{number:02d}-{os.path.basename(part)}"))
+        return folder
+
+    result = ""
+    try:
+        result = _build(stage, package, log)
+        made = inspect_apk(result)
+        if (made.package_name, made.version_code) != (package, version_code) \
+                or any(issue["code"] == "splits" for issue in made.compat["issues"]):
+            raise PortingError("FramePort could not make one APK of this app's parts.")
+        yield result, next(iter(glob.glob(os.path.join(glob.escape(unpacked), "*", f"{package}.apk"))), "")
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+        shutil.rmtree(unpacked, ignore_errors=True)
+        folder = os.path.realpath(os.path.dirname(result)) if result else ""
+        if any(folder.startswith(os.path.realpath(own) + os.sep) for own in (OUTPUT_DIR, FRAMEPORT_HOME)):
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def _build(stage: Callable[[], str], package: str, log: Log) -> str:
+    """Lets FramePort analyse and build what stage() puts into a folder. Returns the path of the signed APK."""
     cli = find_cli()
     if not cli:
         raise PortingError("FramePort is not set up yet.")
-    if not os.path.isfile(apk_path):
-        raise PortingError(f"APK not found: {apk_path}")
 
     if cli[0] == _venv_cli():  # FrameLoad's own FramePort: its adapter may get FrameLoad's patches
         from . import framebridge_patch
@@ -330,7 +377,7 @@ def port_apk(apk_path: str, package: str, log: Log) -> str:
         except OSError as e:
             log(f"FrameBridge patch skipped: {e}")
 
-    folder = _stage(apk_path, package)
+    folder = stage()
     outdir = os.path.join(OUTPUT_DIR, package)
     shutil.rmtree(outdir, ignore_errors=True)
     os.makedirs(outdir)
@@ -350,11 +397,27 @@ def port_apk(apk_path: str, package: str, log: Log) -> str:
             raise PortingError(f"FramePort reported {result}, but that file does not exist.")
         if built.group(1) != "OK":
             log("FramePort's own checks reported problems with this build; it may not start.")
-        if not inspect_apk(result).framebridge:
-            raise PortingError("The built APK does not contain the FrameBridge adapter.")
         return result
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+
+
+def _is_original_of(original: str, dep: Dict[str, Any]) -> bool:
+    """Whether the kept unported APK is the one that the installed, ported build was made from."""
+    if not dep.get("framebridge") or not os.path.isfile(original):
+        return False
+    try:
+        return inspect_apk(original).version_code == str(dep.get("version_code"))
+    except (OSError, ValueError, zipfile.BadZipFile):
+        return False
+
+
+def keep_original(apk_path: str, base: str) -> None:
+    """Keeps the untouched APK of a ported game: a later FramePort may port it better."""
+    original = os.path.join(base, UNPORTED_APK)
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(original)
+    _link_or_copy(apk_path, original)
 
 
 def port_installed_game(package: str, log: Log) -> Dict[str, Any]:
@@ -370,7 +433,8 @@ def port_installed_game(package: str, log: Log) -> Dict[str, Any]:
     anchor = dep.get("anchor") or base
     current = os.path.join(base, "lepton-app", "game.apk")
     original = os.path.join(base, UNPORTED_APK)
-    source = original if os.path.isfile(original) else current
+    # An update replaced the APK the original was kept of: then the new one is ported, and kept instead.
+    source = original if _is_original_of(original, dep) else current
     if placing.is_running(package):  # known now, not after minutes of converting
         raise placing.GameRunning(dep.get("title", package), package)
 
@@ -384,12 +448,8 @@ def port_installed_game(package: str, log: Log) -> Dict[str, Any]:
             raise PortingError(f"{dep.get('title', package)} was uninstalled while it was being ported.")
         raise GameBusy(f"{dep.get('title', package)} was updated or moved while it was being ported. Port it again.")
 
-    # Keep the untouched APK: a later FramePort version may port the game better.
-    if not os.path.isfile(original):
-        try:
-            os.link(current, original)
-        except OSError:
-            shutil.copy2(current, original)
+    if not dep.get("framebridge") or not os.path.isfile(original):
+        keep_original(current, base)
     log("Installing the ported build...")
     result = LeptonInstaller.install_quest_game(
         package_name=package, title=dep.get("title", package), apk_path=ported,
