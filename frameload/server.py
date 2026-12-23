@@ -121,8 +121,10 @@ def is_trusted_host(host_header: str) -> bool:
     if not host:
         return False
     try:
-        ipaddress.ip_address(host)
-        return True
+        address = ipaddress.ip_address(host)
+        # 0.0.0.0 leads here too, but it is nobody's address: browsers do not say about it where a request comes from.
+        if not (getattr(address, "ipv4_mapped", None) or address).is_unspecified:
+            return True
     except ValueError:
         pass
     if _local_names is None:
@@ -228,6 +230,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         # The dashboard is never shown inside another page.
         self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")  # nor are its pictures
         self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
         self.send_header("Connection", "close")
         self.answered = True
@@ -1860,7 +1863,7 @@ def run_server(host: str = "0.0.0.0", port: int = 5050) -> None:
         FreezeGuard.start()
 
     print(f"{CYAN}============================================================{RESET}")
-    print(f"🚀 {GREEN}FrameLoad Server running at http://{host}:{port}{RESET}")
+    print(f"🚀 {GREEN}FrameLoad Server running at http://{'127.0.0.1' if host == '0.0.0.0' else host}:{port}{RESET}")
     print(f"📱 Access directly on Steam Frame or over Wi-Fi from any browser")
     print(f"{CYAN}============================================================{RESET}")
     try:

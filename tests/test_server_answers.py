@@ -256,8 +256,9 @@ class TestRequests(ServerCase):
         for method, path in (("GET", "/"), ("GET", "/live"), ("GET", "/static/css/style.css"), ("GET", "/api/config"),
                              ("GET", "/api/none"), ("GET", "/api/thumbnail/x"), ("POST", "/api/none"), ("HEAD", "/")):
             headers = self.request(method, path)[1]
-            self.assertEqual((headers["X-Frame-Options"], headers["Content-Security-Policy"], headers["X-Content-Type-Options"]),
-                             ("DENY", "frame-ancestors 'none'", "nosniff"), path)
+            self.assertEqual((headers["X-Frame-Options"], headers["Content-Security-Policy"], headers["X-Content-Type-Options"],
+                              headers["Cross-Origin-Resource-Policy"]),
+                             ("DENY", "frame-ancestors 'none'", "nosniff", "same-origin"), path)
 
     def test_a_client_that_asks_first_may_send(self):
         conn = self.connect()
