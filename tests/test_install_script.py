@@ -74,10 +74,8 @@ if __name__ == "__main__" and sys.argv[1] == "serve":
     "frameload/manager/__init__.py": "",
     "frameload/manager/guard.py": '''
 import os
-def installed_games():
-    return [{{"title": "Neon Drift", "package": "com.neon.drift"}}]
-def running_games(games):
-    return games if os.path.exists(os.path.expanduser("~/playing")) else []
+def open_apps():
+    return [{{"title": "Neon Drift", "package": "com.neon.drift"}}] if os.path.exists(os.path.expanduser("~/playing")) else []
 ''',
     "frameload/system/__init__.py": "",
     "frameload/system/shortcuts.py": "def register_frameload(app_dir):\n    return {{'success': True, 'users': {{}}}}\n",

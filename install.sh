@@ -211,11 +211,11 @@ wait_for_server() {  # the same, once a server answers (10 seconds at most)
     return 1
 }
 
-# The titles of the games being played. Fails when that cannot be told.
+# The titles of the games and apps that are open. Fails when that cannot be told.
 games_being_played() {
     PYTHONPATH="$SCRIPT_DIR" python3 -c '
-from frameload.manager.guard import installed_games, running_games
-print(", ".join(g["title"] or g["package"] for g in running_games(installed_games())))
+from frameload.manager.guard import open_apps
+print(", ".join(g["title"] or g["package"] for g in open_apps()))
 ' 2>/dev/null | tail -n1
 }
 

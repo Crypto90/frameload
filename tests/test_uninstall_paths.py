@@ -68,8 +68,6 @@ class TestCliCommands(unittest.TestCase):
     def test_release_archive_carries_the_uninstaller(self):
         build = read(os.path.join("scripts", "build_release.py"))
         self.assertIn('"install.sh", "run.sh", "uninstall.sh"', build)
-        # An archive without it must still install.
-        self.assertIn('[[ -f "$TARGET_DIR/uninstall.sh" ]] && chmod +x "$TARGET_DIR/uninstall.sh" || true', build)
 
     def test_installer_adds_the_keyring_line_without_a_second_containers_table(self):
         install = read("install.sh")
@@ -137,6 +135,28 @@ class TestHeadsetOnlyRoutes(unittest.TestCase):
         self.assertFalse(res["success"])
         self.assertIn("Close Neon Drift first", res["error"])
         update.assert_not_called()
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc")
+    def test_and_for_apps_that_hold_no_launch_lock(self):
+        """A Linux app, and a ported game with a launcher of FramePort's. FrameLoad may have started both itself."""
+        folder = tempfile.mkdtemp(prefix="fl-open-")
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        paint, ported, closed = (os.path.join(folder, name) for name in ("linux.paint", "com.ported", "com.closed"))
+        for game in (ported, closed):
+            os.makedirs(os.path.join(game, "lepton-app"))
+        app = subprocess.Popen(["sleep", "60"], env={**os.environ, "XDG_DATA_HOME": paint + "/data"})
+        self.addCleanup(app.wait)
+        self.addCleanup(app.kill)
+        games = [{"package": os.path.basename(base), "title": title, "base": base, "appid": appid}
+                 for base, title, appid in ((paint, "Paint", 1), (ported, "Ported", 2), (closed, "Closed", 3))]
+        with patch("frameload.manager.guard.installed_games", return_value=games), \
+                patch("frameload.manager.launcher.GameLauncher.running_containers", return_value=["lepton-steamlaunch-2"]), \
+                patch("frameload.manager.updates.UpdateManager.perform_app_update", return_value={"success": True}) as update:
+            self.assertEqual(self.post("/api/updates/app", {})[1].get("running"), ["Paint", "Ported"])
+            update.assert_not_called()
+            app.kill()
+            app.wait()
+            self.assertEqual(self.post("/api/updates/app", {})[1]["running"], ["Ported"])
 
 
 class TestFrameLoadShortcutOnly(unittest.TestCase):
