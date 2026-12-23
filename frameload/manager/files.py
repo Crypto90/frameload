@@ -7,7 +7,7 @@ import shutil
 import threading
 import time
 import unicodedata
-from typing import Any, BinaryIO, Dict, List, Optional
+from typing import Any, BinaryIO, Callable, Dict, List, Optional
 
 from ..config import FRAMELOAD_DIR, HOME
 
@@ -18,6 +18,7 @@ MAX_ENTRIES = 500
 FREE_SPACE_MARGIN = 512 * 1024 * 1024
 STALE_UPLOAD_SECONDS = 24 * 3600
 MAX_NAME_BYTES = 200
+RECHECK = 5  # seconds after which an upload that still runs is asked again whether its device may send it
 
 _lock = threading.Lock()
 _sent_as: Dict[str, str] = {}  # where an upload is stored -> the name the other device gave it
@@ -105,8 +106,10 @@ def _place_for(folder: str, name: str) -> str:
             number += 1
 
 
-def receive_upload(session: str, name: str, length: int, stream: BinaryIO) -> Dict[str, Any]:
-    """Stores one uploaded file in the session's folder, reading the body straight to disk."""
+def receive_upload(session: str, name: str, length: int, stream: BinaryIO,
+                   allowed: Callable[[], bool] = lambda: True) -> Dict[str, Any]:
+    """Stores one uploaded file in the session's folder, reading the body straight to disk. allowed: asked every few
+    seconds whether the device may still send; PermissionError when it may not."""
     if not SESSION_RE.fullmatch(session or ""):
         raise ValueError("Invalid upload session")
     if not safe_upload_name(name):
@@ -121,7 +124,7 @@ def receive_upload(session: str, name: str, length: int, stream: BinaryIO) -> Di
     os.makedirs(folder, exist_ok=True)
     target = _place_for(folder, name)
     partial = target + ".part"
-    remaining = length
+    remaining, checked = length, time.monotonic()
     try:
         with open(partial, "wb") as out:
             while remaining > 0:
@@ -130,6 +133,10 @@ def receive_upload(session: str, name: str, length: int, stream: BinaryIO) -> Di
                     break
                 out.write(chunk)
                 remaining -= len(chunk)
+                if time.monotonic() - checked > RECHECK:
+                    if not allowed():
+                        raise PermissionError("This device was removed on the headset.")
+                    checked = time.monotonic()
         if remaining:
             raise ConnectionError("The upload was interrupted")
         os.replace(partial, target)

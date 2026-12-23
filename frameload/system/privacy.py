@@ -21,30 +21,39 @@ GENERIC_HOSTS = ("localhost", "steamdeck", "steamos", "steamframe", "steam-frame
 GENERIC_USERS = ("deck", "root", "user", "steam", "gamer", "player", "system", "data", "app", "shell", "android")
 UNIT_SUFFIXES = ("service", "socket", "scope", "slice", "timer", "target", "mount", "device", "so")
 
-# What may stand between a name and its value: = : and the quotes of JSON, also of JSON inside a string.
-_IS = r"\\?[\"']?[ \t]{0,8}[=:][ \t]{0,8}\\?[\"']?"
+# What may stand between a name and its value: = : and the quotes of JSON, also of JSON inside a string, or only the
+# quotes ("AccountName"  "x" in Steam's files).
+_IS = r"(?:\\?[\"']?[ \t]{0,8}[=:][ \t]{0,8}\\?[\"']?|[\"'][ \t]{1,8}[\"'])"
+# A value in quotes to its end, spaces and all.
+_QUOTED = r"(?<=[\"'])[^\"'\\\n]"
+_NOTHING = r"(?!(?:null|none|true|false)\b|<)"
 
 # (pattern, replacement), in this order. Every quantifier in front of a fixed character has a limit: a log can hold
 # lines of many KB without a space.
 _RULES: Tuple[Tuple["re.Pattern[str]", str], ...] = tuple((re.compile(p, re.I), r) for p, r in (
     # Passwords, keys and tokens
     (r"(?<=://)[^\s:/@\"']{1,128}:[^\s/@\"']{1,256}(?=@)", "<secret>"),
-    (r"\beyJ[\w-]{8,}\.[\w-]{8,}(?:\.[\w-]*)?", "<secret>"),
+    (r"(?:(?<![0-9A-Za-z])|(?<=%7C))ey[AJ][\w-]{8,}\.[\w-]{8,}(?:\.[\w-]*)?", "<secret>"),
     (r"\b(?:github_pat_|gh[pousr]_)\w{16,}", "<secret>"),
-    (rf"(\bauthorization{_IS}(?:(?:basic|bearer|token)[ \t]+)?)(?!(?:basic|bearer|token)\b)[\w.~+/-]{{6,}}={{0,2}}", r"\1<secret>"),
+    (rf"(\bauthorization{_IS}(?:(?:basic|bearer|token|oauth)[ \t]+)?)(?!(?:basic|bearer|token|oauth)\b)[\w.~+/|-]{{6,}}={{0,2}}",
+     r"\1<secret>"),
+    (r"(\b(?:set-)?cookie:[ \t]{0,4})[\w.-]{1,64}=[^\n]+", r"\1<secret>"),
     (r"(\bbearer[ \t]+)(?=[\w.~+/-]*\d)[\w.~+/-]{8,}={0,2}", r"\1<secret>"),
     (rf"((?:pass(?:word|wd|phrase)|psk|\bpwd(?!{_IS}[/~])|(?:api|secret|private|access)[_-]?key|secret){_IS})"
-     r"(?!null\b|none\b|true\b|false\b|<)[^\s\"'\\&,;(){}\[\]]{3,}", r"\1<secret>"),
+     rf"{_NOTHING}(?:{_QUOTED}{{3,256}}|[^\s\"'\\&,;(){{}}\[\]]{{3,}})", r"\1<secret>"),
     # "token" is an ordinary word of Android's (token=android.os.BinderProxy@1f): only a value with a digit and no @.
-    (rf"((?:token|ticket|session_?id){_IS})(?=[^\s\"'&,;]*\d)[\w.~+/%-]{{12,}}=*(?!@)(?![\w.~+/%-])", r"\1<secret>"),
-    (rf"(\bssid{_IS})(?:(?<=[\"'])[^\"'\n]{{1,64}}|(?<![\"'])[^\s\"',;<][^,;\n]{{0,31}})", r"\1<wifi>"),
+    (rf"((?:token|ticket|session_?id){_IS})(?=[^\s\"'&,;]{{0,256}}\d)[\w.~+/%|-]{{12,}}=*(?!@)(?![\w.~+/%|-])", r"\1<secret>"),
+    (r"([?&](?:[\w-]{0,32}(?:signature|credential)|sig|auth|key|code)=)[^\s&\"'<]{8,}", r"\1<secret>"),
+    (rf"(\be?ssid{_IS})(?:(?<=[\"'])[^\"'\n]{{1,64}}|(?<![\"'])[^\s\"',;<][^,;\n]{{0,31}})", r"\1<wifi>"),
     (r"(\bssid\s+[\"'])[^\"'\n]{1,64}", r"\1<wifi>"),
     # Accounts
+    (rf"(\b(?:steam_?(?:app_?)?user|(?:user|player|persona|account|nick|login|steam)[_ ]?name){_IS}){_NOTHING}"
+     rf"(?:{_QUOTED}{{1,64}}|[^\s\"'\\&,;<(){{}}\[\]]{{1,64}})", r"\1<name>"),
     (r"(?<!\d)7656119\d{10}(?!\d)", "<steamid>"),
     (r"\[?\b[UG]:[0-5]:\d{3,}(?::\d+)?\b\]?", "<steamid>"),
     (r"\bSTEAM_[0-5]:[01]:\d+", "<steamid>"),
     (r"(userdata[/\\]+)\d+", r"\1<id>"),
-    (rf"((?:account|steam|friend|player|user|profile|oculus|meta|org_?scoped)_?id(?:32|64)?{_IS})\d{{6,}}\b", r"\1<id>"),
+    (rf"((?:account|steam|friend|player|user|profile|oculus|meta|org[_ -]?scoped)[_ ]?id(?:32|64)?(?:{_IS}|[ \t]{{1,4}}))\d{{6,}}\b", r"\1<id>"),
     # Devices
     (rf"((?:(?:android|device|machine|hardware|advertising|install|installation|unique)[_-]?id|uniqueIdentifier){_IS})"
      r"(?!0x)(?=[\w-]*\d)[\w-]{8,}", r"\1<id>"),
@@ -53,7 +62,7 @@ _RULES: Tuple[Tuple["re.Pattern[str]", str], ...] = tuple((re.compile(p, re.I), 
      r"\1<serial>"),
 ))
 
-EMAIL_RE = re.compile(r"(?<![\w.+-])[\w.+-]{1,64}@(?!\d+\.\d)(?:[\w-]{1,63}\.){1,8}([A-Za-z]{2,24})(?![\w-])")
+EMAIL_RE = re.compile(r"(?<![\w.+-])[\w.+-]{1,64}(?:@|%40)(?!\d+\.\d)(?:[\w-]{1,63}\.){1,8}([A-Za-z]{2,24})(?![\w-])")
 # aa:bb:cc:dd:ee:ff, with - or _ too, and the eight parts of an EUI-64
 MAC_RE = re.compile(r"(?<![0-9A-Za-z])[0-9A-Fa-f]{2}([:_-])[0-9A-Fa-f]{2}(?:\1[0-9A-Fa-f]{2}){4}"
                     r"(?:\1[0-9A-Fa-f]{2}\1[0-9A-Fa-f]{2})?(?!\1[0-9A-Fa-f]{2}(?![0-9A-Za-z]))(?![0-9A-Za-z])")
@@ -87,7 +96,8 @@ def _own_rules(home: str, host: str, user: str) -> List[Tuple["re.Pattern[str]",
                                  rf"|(?<=user=){name}\b|(?<=USER=){name}\b|(?<=user ){name}\b|(?<=\(){name}(?=\))"), "<user>"))
     for name in dict.fromkeys((host, host.split(".", 1)[0])):
         if len(name) > 2 and name.lower() not in GENERIC_HOSTS:
-            rules.append((re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])", re.I), "<host>"))
+            # name-2.local: how the network calls the second device of that name
+            rules.append((re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-](?!\d{{1,3}}\.local))", re.I), "<host>"))
     return rules
 
 

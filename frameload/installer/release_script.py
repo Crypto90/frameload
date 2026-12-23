@@ -17,6 +17,8 @@ import shlex
 import shutil
 from typing import Any, Dict, List, Optional
 
+from ..system.fsutil import copy_leads_out, leads_out
+
 SCRIPT_NAME = "install.txt"
 RECORD_NAME = "install_txt.json"  # <base>/install_txt.json: what was done, for the game's report
 SETUP_NAME = "container_setup.txt"  # <base>/container_setup.txt: commands launch.sh runs in the container
@@ -77,7 +79,7 @@ def device_path(path: str, base: str, package: str) -> Optional[str]:
     target = os.path.normpath(target)
     if target != os.path.normpath(root_dir) and not target.startswith(os.path.normpath(root_dir) + os.sep):
         return None
-    return target
+    return None if leads_out(target, base) else target
 
 
 def _open_up(path: str) -> None:
@@ -88,19 +90,21 @@ def _open_up(path: str) -> None:
             return
         os.chmod(path, 0o777)
         for root, dirs, files in os.walk(path):
-            for d in dirs:
-                os.chmod(os.path.join(root, d), 0o777)
-            for f in files:
-                os.chmod(os.path.join(root, f), 0o666)
+            for name in dirs + files:
+                full = os.path.join(root, name)
+                if not os.path.islink(full):
+                    os.chmod(full, 0o777 if name in dirs else 0o666)
     except OSError:
         pass
 
 
-def _place(src: str, dst: str) -> None:
+def _place(src: str, dst: str, base: str) -> bool:
     """adb push src dst: into dst when it is a folder (or ends with /), else as dst. Moves: the
-    release copy is deleted after the install anyway."""
+    release copy is deleted after the install anyway. False when a link the game made leads elsewhere."""
     if os.path.isdir(dst):
         dst = os.path.join(dst, os.path.basename(src.rstrip(os.sep)))
+    if copy_leads_out(src, dst, base):
+        return False
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     if os.path.isdir(src) and os.path.isdir(dst):
         shutil.copytree(src, dst, dirs_exist_ok=True)
@@ -110,6 +114,7 @@ def _place(src: str, dst: str) -> None:
             os.remove(dst)
         shutil.move(src, dst)
     _open_up(dst)
+    return True
 
 
 def unpack_bundle(folder: str, password: Optional[str] = None) -> Optional[str]:
@@ -166,7 +171,7 @@ def run(release_dir: str, package: str, base: str, password: Optional[str] = Non
                               "script": os.path.relpath(script, release_dir), "done": [], "skipped": [],
                               "permissions": [], "failed": []}
     obb = os.path.normpath(os.path.join(base, "lepton-app", "obb"))
-    obb_parent = device_path("/sdcard/Android/obb", base, package)
+    obb_parent = device_path("/sdcard/Android/obb", base, package) or obb
     obb_there = False  # whether the script has made Android/obb/<package> so far (the installer made it here before)
     if needs_files(cmds):
         bundle = unpack_bundle(folder, password)
@@ -189,12 +194,14 @@ def run(release_dir: str, package: str, base: str, password: Optional[str] = Non
                 # "adb push <package> /sdcard/Android/obb/" or ".../obb/<package>": the folder Lepton links there is
                 # lepton-app/obb. adb makes a folder that is not there yet out of the pushed one, whatever its name.
                 os.makedirs(obb, exist_ok=True)
-                for name in os.listdir(src):
-                    _place(os.path.join(src, name), obb)
+                placed = [_place(os.path.join(src, name), obb, base) for name in os.listdir(src)]
             else:
                 if verb[-1].endswith("/"):
                     os.makedirs(dst, exist_ok=True)
-                _place(src, dst)
+                placed = [_place(src, dst, base)]
+            if not all(placed):
+                record["failed"].append(line)
+                continue
             obb_there = obb_there or (dst + os.sep).startswith((obb + os.sep, obb_parent + os.sep))
             record["done"].append(line)
         elif verb[:2] == ["shell", "mkdir"]:

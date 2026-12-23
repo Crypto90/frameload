@@ -242,6 +242,27 @@ def is_in_use(folder: str) -> bool:
         os.close(fd)
 
 
+def leads_out(path: str, game_folder: str) -> bool:
+    """Whether something in a game's data really lies outside of it. A game can make links in its data: they lead
+    somewhere in its container, and somewhere else on the headset, where FrameLoad may write and the game may not.
+    game_folder: the one with lepton-data and lepton-app, which are out of the game's reach themselves."""
+    real = os.path.realpath(path) + os.sep
+    return not any(real.startswith(os.path.realpath(os.path.join(game_folder, part)) + os.sep)
+                   for part in ("lepton-data", "lepton-app"))
+
+
+def copy_leads_out(source: str, dest: str, game_folder: str) -> str:
+    """The first place outside a game's data that copying source (a file or a folder) to dest would write to, else ""."""
+    if leads_out(dest, game_folder):
+        return dest
+    for root, dirs, files in os.walk(source):
+        for name in dirs + files:
+            target = os.path.normpath(os.path.join(dest, os.path.relpath(root, source), name))
+            if os.path.islink(target) and leads_out(target, game_folder):
+                return target
+    return ""
+
+
 def tree_stats(path: str) -> Tuple[int, int]:
     """(number of files, total bytes) of what this user can see under path."""
     count = total = 0

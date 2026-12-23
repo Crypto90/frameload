@@ -14,6 +14,9 @@ from ..system import fsutil
 from .installed import InstalledManager, require_drive
 
 
+LINK_OUT = "That folder is a link that leads out of the game's data folder"
+
+
 def _format_size(size_bytes: int) -> str:
     for unit in ("B", "KB", "MB", "GB"):
         if size_bytes < 1024.0:
@@ -36,10 +39,13 @@ def _inside(base: str, relative: str) -> str:
     target = os.path.abspath(os.path.join(base, relative))
     if target != base and not target.startswith(base + os.sep):
         raise ValueError("Target folder is outside the game's data folder")
-    # Nor through a link a game made: it leads somewhere in its container, and somewhere else here.
-    if not (os.path.realpath(target) + os.sep).startswith(os.path.realpath(base) + os.sep):
-        raise ValueError("That folder is a link that leads out of the game's data folder")
+    if fsutil.leads_out(target, _game_folder(base)):  # base itself can be a link the game made
+        raise ValueError(LINK_OUT)
     return target
+
+
+def _game_folder(files_dir: str) -> str:
+    return files_dir[:files_dir.rindex("/lepton-data/")]
 
 
 def _content_of(folder: str) -> str:
@@ -144,7 +150,7 @@ class ModManager:
             folder = os.path.dirname(folder)
 
         # Put together beside the game's data first, so that a broken zip leaves nothing in it.
-        game_folder = base_files_dir[:base_files_dir.rindex("/lepton-data/")]
+        game_folder = _game_folder(base_files_dir)
         for cut_off in glob.glob(os.path.join(glob.escape(game_folder), ".mod-*")):
             shutil.rmtree(cut_off, ignore_errors=True)
         with tempfile.TemporaryDirectory(prefix=".mod-", dir=game_folder, ignore_cleanup_errors=True) as staging:
@@ -159,6 +165,8 @@ class ModManager:
                 source = source_path
             else:
                 shutil.copy2(source_path, source)
+            if fsutil.copy_leads_out(source, dest_dir, game_folder):
+                raise ValueError(LINK_OUT)
             files_copied = sum(len(files) for _, _, files in os.walk(source))
             _put(source, dest_dir)
         _open_up(dest_dir, made)

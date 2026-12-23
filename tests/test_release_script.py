@@ -131,6 +131,25 @@ class TestReleaseScript(unittest.TestCase):
         self.assertIsNone(release_script.device_path("/data/local/tmp/x", self.base, PKG))
         self.assertIsNone(release_script.device_path("/sdcard/../x", self.base, PKG))
 
+    def test_a_link_the_game_made_is_not_followed(self):
+        outside = os.path.join(self.tmp, "home")
+        kept = self.write("kept/a", "mine", outside)
+        os.chmod(kept, 0o600)
+        os.symlink(outside, self.external("out"))
+        self.write("deep/kept", "", self.external())
+        os.remove(self.external("deep", "kept"))
+        os.symlink(os.path.join(outside, "kept"), self.external("deep", "kept"))
+        os.symlink(kept, self.external("deep", "file"))
+        self.write("install.txt", "adb push kept /sdcard/out/\nadb shell mkdir /sdcard/out/new\nadb push kept /sdcard/deep\n"
+                                  "adb push deep /sdcard\nadb push fine /sdcard/deep/")
+        for name in ("kept/a", "deep/kept/a", "fine/b"):
+            self.write(name, "new")
+        done = release_script.run(self.release, PKG, self.base)
+        self.assertEqual((done["done"], len(done["failed"])), (["adb push fine /sdcard/deep/"], 4))
+        release_script._open_up(self.external("deep"))
+        with open(kept, encoding="utf-8") as f:
+            self.assertEqual((f.read(), os.stat(kept).st_mode & 0o777, sorted(os.listdir(outside))), ("mine", 0o600, ["kept"]))
+
     def test_release_without_script(self):
         self.assertIsNone(release_script.run(self.release, PKG, self.base))
 

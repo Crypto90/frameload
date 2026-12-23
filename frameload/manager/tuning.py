@@ -574,7 +574,10 @@ class TuningManager:
         files_dir = os.path.join(base, "lepton-data/external/Android/data", package_name, "files")
         try:
             _update_conf(os.path.join(base, "settings.conf"), conf, stale)
-            _update_conf(os.path.join(files_dir, "framebridge.conf"), conf, stale)
+            conf_path = os.path.join(files_dir, "framebridge.conf")
+            if fsutil.leads_out(conf_path, base):
+                raise OSError("its framebridge.conf is a link that leads out of the game's data folder")
+            _update_conf(conf_path, conf, stale)
         except OSError as e:
             print(f"[FrameLoad] Could not write FrameBridge settings for {package_name}: {e}")
 

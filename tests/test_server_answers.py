@@ -149,6 +149,18 @@ class TestConnections(ServerCase):
         self.assertIn(b" 400 ", conn.recv(100).split(b"\r\n")[0])
         self.assertEqual(os.listdir(os.path.join(self.tmp, "uploads", "abcdef12")), ["a.apk"])
 
+    def test_a_removed_devices_upload_ends(self):
+        self.patch(file_manager, "UPLOAD_DIR", os.path.join(self.tmp, "uploads"))
+        self.patch(file_manager, "RECHECK", 0)
+        conn, half = self.connect("127.0.0.2"), 1024 * 1024
+        conn.sendall(f"POST /api/upload?session=abcdef12&name=a.apk HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: {self.pair()['Cookie']}\r\n"
+                     f"Content-Length: {2 * half}\r\n\r\n".encode() + b"x" * half)
+        self.assertFalse(ended(conn, 0.3))
+        access.revoke()
+        conn.sendall(b"x" * half)
+        self.assertIn(b" 403 ", conn.recv(100).split(b"\r\n")[0])
+        self.assertEqual(os.listdir(os.path.join(self.tmp, "uploads", "abcdef12")), [])
+
     def test_an_unpaired_device_sends_nothing_large(self):
         with patch.object(access, "redeem", return_value=None) as redeem, patch("frameload.server.time.sleep"):
             self.assertEqual(self.request("POST", "/api/pair", body={"code": "1", "label": "x" * 2000}, address="127.0.0.2")[0], 413)
@@ -182,6 +194,19 @@ class TestErrors(ServerCase):
         with redirect_stderr(StringIO()), patch.object(FrameLoadApiHandler, "serve_index", begin):
             status, headers, body = self.request("GET", "/")
         self.assertEqual((status, headers["Content-Length"]), (500, str(len(body))))
+
+    def test_a_number_is_no_file(self):
+        """Python takes a number in place of a path for one of the program's open files, and closes it after use."""
+        with open(os.path.join(self.tmp, "server.log"), "w", encoding="utf-8") as log, \
+                patch("frameload.manager.mods.InstalledManager.get_game", return_value={"package": "com.a.b", "base": self.tmp}):
+            for path in ("/api/installed/mods/inject", "/api/local/inspect", "/api/local/install", "/api/system/protocol"):
+                for value in (log.fileno(), True, 1.5, [], {"a": 1}):
+                    for key in ("source_path", "apk_path", "obb_path", "url"):
+                        status, _, body = self.request("POST", path, body={"package": "com.a.b", key: value})
+                        self.assertEqual((status, json.loads(body)["error"]), (400, f"{key} has to be text"))
+            os.fstat(log.fileno())  # still open
+            for path in ("/api/local/inspect", "/api/local/install"):  # nothing chosen
+                self.assertEqual(self.request("POST", path, body={"source_path": None, "apk_path": None})[0], 400)
 
     def test_any_pairing_code_gets_an_answer(self):
         access.new_code()
@@ -231,8 +256,9 @@ class TestRequests(ServerCase):
         for method, path in (("GET", "/"), ("GET", "/live"), ("GET", "/static/css/style.css"), ("GET", "/api/config"),
                              ("GET", "/api/none"), ("GET", "/api/thumbnail/x"), ("POST", "/api/none"), ("HEAD", "/")):
             headers = self.request(method, path)[1]
-            self.assertEqual((headers["X-Frame-Options"], headers["Content-Security-Policy"], headers["X-Content-Type-Options"]),
-                             ("DENY", "frame-ancestors 'none'", "nosniff"), path)
+            self.assertEqual((headers["X-Frame-Options"], headers["Content-Security-Policy"], headers["X-Content-Type-Options"],
+                              headers["Cross-Origin-Resource-Policy"]),
+                             ("DENY", "frame-ancestors 'none'", "nosniff", "same-origin"), path)
 
     def test_a_client_that_asks_first_may_send(self):
         conn = self.connect()

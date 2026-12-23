@@ -93,6 +93,11 @@ ONE_GAME_ROUTES = frozenset({
     "/api/reports/github/send",
 })
 
+# What a POST may only give as text. A number would be taken for one of this program's open files and closed after use:
+# the next connection then gets its place, and with it what the program writes there.
+TEXT_FIELDS = ("source_path", "apk_path", "obb_path", "device_id", "target_device_id", "task_id", "url", "title", "preset",
+               "mod_name", "mod_id", "target_subpath")
+
 _mirror_lock = threading.Lock()
 _mirror_instance: Optional[VrpMirror] = None
 _local_names: Optional[frozenset] = None
@@ -116,8 +121,10 @@ def is_trusted_host(host_header: str) -> bool:
     if not host:
         return False
     try:
-        ipaddress.ip_address(host)
-        return True
+        address = ipaddress.ip_address(host)
+        # 0.0.0.0 leads here too, but it is nobody's address: browsers do not say about it where a request comes from.
+        if not (getattr(address, "ipv4_mapped", None) or address).is_unspecified:
+            return True
     except ValueError:
         pass
     if _local_names is None:
@@ -223,6 +230,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         # The dashboard is never shown inside another page.
         self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")  # nor are its pictures
         self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
         self.send_header("Connection", "close")
         self.answered = True
@@ -769,6 +777,10 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             return
         if not self.require_package(path, body):
             return
+        wrong = [key for key in TEXT_FIELDS if not isinstance(body.get(key), (str, type(None)))]
+        if wrong:
+            self.send_json({"error": f"{wrong[0]} has to be text"}, status=HTTPStatus.BAD_REQUEST)
+            return
 
         if path in ("/api/access/code", "/api/access/revoke", "/api/access/hosts"):
             # Only someone at the headset can let another device in or remove one, or trust another host name.
@@ -1193,7 +1205,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
         elif path == "/api/storage/moves/cancel":
             self.send_json({"success": MoveJobs.cancel(str(body.get("id", "")))})
         elif path == "/api/local/inspect":
-            source_path = body.get("source_path") or body.get("apk_path", "")
+            source_path = body.get("source_path") or body.get("apk_path") or ""
             try:
                 res = PackageLoader.inspect_source(source_path, **program_choices(body))
                 # Where the app is installed already: the form chooses that drive.
@@ -1203,7 +1215,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             except Exception as e:
                 self.send_json({"error": str(e)}, status=HTTPStatus.BAD_REQUEST)
         elif path == "/api/local/install":
-            source_path = body.get("source_path") or body.get("apk_path", "")
+            source_path = body.get("source_path") or body.get("apk_path") or ""
             title = body.get("title", "")
             obb_path = body.get("obb_path")
             # Unticked means "decide from the APK", not "force VR".
@@ -1315,7 +1327,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             except porting.PortingError as e:
                 self.send_json({"error": str(e)}, status=HTTPStatus.CONFLICT)
         elif path == "/api/system/protocol":
-            url = body.get("url", "")
+            url = body.get("url") or ""
             res = ProtocolHandler.handle_url(url)
             self.send_json(res)
         elif path == "/api/system/install_lepton":
@@ -1451,8 +1463,10 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length", 0))
             result = file_manager.receive_upload(
-                params.get("session", [""])[0], params.get("name", [""])[0], length, self.rfile)
+                params.get("session", [""])[0], params.get("name", [""])[0], length, self.rfile, self.authorized)
             self.send_json(result)
+        except PermissionError as e:  # the device was removed meanwhile, or the drive cannot be written
+            self.send_json({"error": str(e)}, status=HTTPStatus.FORBIDDEN)
         except ValueError as e:
             self.discard_body()  # refused before any of it was read
             self.send_json({"error": str(e)}, status=HTTPStatus.BAD_REQUEST)
@@ -1851,7 +1865,7 @@ def run_server(host: str = "0.0.0.0", port: int = 5050) -> None:
         FreezeGuard.start()
 
     print(f"{CYAN}============================================================{RESET}")
-    print(f"🚀 {GREEN}FrameLoad Server running at http://{host}:{port}{RESET}")
+    print(f"🚀 {GREEN}FrameLoad Server running at http://{'127.0.0.1' if host == '0.0.0.0' else host}:{port}{RESET}")
     print(f"📱 Access directly on Steam Frame or over Wi-Fi from any browser")
     print(f"{CYAN}============================================================{RESET}")
     try:

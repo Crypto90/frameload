@@ -27,6 +27,7 @@ GOES = [  # (in a log, what must not be left of it, what must be)
     # the host name, however it is written
     ("http://wohnzimmer.local:5050", "wohnzimmer", ".local:5050"),
     ("10:01 WOHNZIMMER kernel: x", "WOHNZIMMER", "kernel: x"),
+    ("http://wohnzimmer-2.local:5050", "wohnzimmer", ".local:5050"),
     # IPv4: at home and on the internet, also the European providers' 2... and 5...
     ("connected to 192.168.1.23:5050", "192.168", ":5050"),
     ("peer 93.184.216.34", "93.184", "peer"),
@@ -59,22 +60,41 @@ GOES = [  # (in a log, what must not be left of it, what must be)
     ("/userdata/52079950/config", "52079950", "/config"),
     ("AccountID: 52079950", "52079950", "AccountID"),
     ('{"user_id":"3712345678901234","a":1}', "37123456", '"a":1'),
+    ("App-scoped user id: 3712345678901234 ok", "37123456", "ok"),
+    ("Got account id 52079950 back", "52079950", "back"),
+    ('"SteamID"\t\t"52079950"', "52079950", "SteamID"),
+    # the name of an account
+    ("SteamAppUser=mk_1990 SteamUser=mk_1990 LANG=de", "mk_1990", "LANG=de"),
+    ('"AccountName"\t\t"mk_1990"', "mk_1990", "AccountName"),
+    ('{"username":"mk_1990","level":3}', "mk_1990", '"level":3'),
+    ('{\\"userName\\":\\"mk_1990\\",\\"level\\":3}', "mk_1990", "level"),
+    ('personaName: "Marlene K. 1990", state 1', "K. 1990", "state 1"),
+    ("nick name = mk_1990, team 2", "mk_1990", "team 2"),
     # mail
     ("signed in as marlene.b+vr@mail.example.co.uk.", "example", "signed in as"),
     ("to: x@163.com", "163", "to:"),
+    ("GET /login?mail=marlene%40mail.example.org&x=1", "mail.example", "&x=1"),
     # tokens and passwords
     ("Authorization: Bearer abc.DEF-123_xyz", "DEF", "Authorization"),
     ("authorization: Basic bWFybGVuZTpwYXNz", "bWFy", ""),
     ("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl", "eyJ", ""),
+    ("steamLoginSecure=1%7C%7CeyAidHlwIjogIkpXVCIgfQ.eyAiaXNzIjogInI6MDAifQ.c2ln", "eyA", "steamLoginSecure"),
+    ("access_token=OC|1234567890|9f8e7d6c5b4a3f2e", "9f8e", "access_token"),
+    ("Authorization: OAuth OC|1234567890|9f8e7d6c5b4a3f2e", "9f8e", "Authorization"),
+    ("Cookie: browserid=2938471; sid=Zk3-abcDEF", "Zk3", "Cookie"),
+    ("Set-Cookie: sid=Zk3-abcDEF; Path=/", "Zk3", "Cookie"),
+    ("https://cdn.example.org/a.bundle?X-Amz-Signature=9f8e7d6c5b4a&v=1", "9f8e", "a.bundle"),
     ("GET /v1?access_token=OC1a2b3c4d5e6f7a&x=1", "OC1a", "&x=1"),
     ('{"refreshToken":"9f8e7d6c5b4a3f2e","ok":true}', "9f8e", '"ok":true'),
     ('payload {\\"token\\":\\"9f8e7d6c5b4a3f2e\\"}', "9f8e", "payload"),
     ("password=hunter2 next", "hunter2", "next"),
+    ('"password": "correct horse, battery", next', "horse", "next"),
     ("wifi psk: 'correcthorse'", "correcthorse", "wifi"),
     ("api_key=AIzaSyD-abc", "AIza", ""),
     ("https://marlene:geheim@example.org/x", "geheim", "example.org/x"),
     ("push to github_pat_11ABCDEFG0abcdefghij_xyz", "11ABC", "push to"),
     ('SSID: "Marlenes WLAN", freq 5180', "Marlenes", "freq 5180"),
+    ('wlan0 ESSID:"Marlenes WLAN"', "Marlenes", "wlan0"),
     ("ssid=Fritz Box 7590, level=-50", "Fritz", "level=-50"),
     # serial numbers and device ids
     ("[ro.serialno]: [FV1234ABCD]", "FV1234", "ro.serialno"),
@@ -101,6 +121,8 @@ STAYS = [
     "oom-kill:constraint=CONSTRAINT_MEMCG,task=MainThread-UE4,pid=1205,uid=110095",
     "Basic information about the bearer certificate; the serial port; password check done",
     "msm_dpu ae01000.display-controller: [drm:recover_worker [msm]] *ERROR* 67.5.10.1: hangcheck recover!".replace("67.5.10.1", "a740"),
+    "username=null, playerName: None, user id 10, the player name is missing, displayName=Built-in Screen",
+    "InputDispatcher: keycode=KEYCODE_HOME cookie=0x7f12 signature matches, GET /x?code=404&key=a", '"name"  "Beat Saber"',
     "PWD=/tmp", "0000:01:00.0 1920x1080@72.0", "Steam Frame: yes",
 ]
 
@@ -137,7 +159,7 @@ class TestRedact(unittest.TestCase):
 
     def test_a_long_log_takes_no_time(self):
         lines = ["10-15 12:34:56.123  1234  1250 I Unity: loading asset_%d from /home/marlene/x token" % i for i in range(20000)]
-        blobs = ["A1b2" * 100000, "a." * 100000, "12:" * 100000, "password" * 20000, "1-" * 100000, "/" * 100000]
+        blobs = ["A1b2" * 100000, "a." * 100000, "12:" * 100000, "password" * 20000, "1-" * 100000, "/" * 100000, "token=" * 20000]
         begun = time.perf_counter()
         privacy.redact("\n".join(lines + blobs))
         self.assertLess(time.perf_counter() - begun, 6)
