@@ -103,7 +103,8 @@ stop() {{
     [[ -n "$started" ]] && printf '%s %s %s\n' "$started" "$ended" "$rc" > "$app_dir/.session_end" 2>/dev/null || true
     kill $permfix 2>/dev/null || true
     [[ -n "$child" ]] && kill -TERM -- "-$child" 2>/dev/null || true
-    podman kill "lepton-steamlaunch-$SteamAppId" >/dev/null 2>&1 || true
+    # A podman that hangs must not hold the game's lock: it would count as running until it answers.
+    timeout 15s podman kill "lepton-steamlaunch-$SteamAppId" >/dev/null 2>&1 || true
 }}
 trap stop EXIT
 trap 'exit 130' INT

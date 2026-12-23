@@ -307,6 +307,7 @@ class TestFreezeGuard(Case):
         FreezeGuard.sessions, FreezeGuard._games, FreezeGuard._games_at = {}, [], 0.0
         FreezeGuard._psi, FreezeGuard._last_stop = deque(maxlen=10), 0.0
         FreezeGuard._last_tick = FreezeGuard._swept_at = 0.0
+        FreezeGuard._asleep = False
         FreezeGuard.events.clear()
         self.proc = os.path.join(self.tmp, "proc")
         self.write("proc/meminfo", MEMINFO)
@@ -538,6 +539,34 @@ class TestFreezeGuard(Case):
         events = self.ticks(1302, 1340)
         self.assertEqual(self.stopped, ["com.game.a"])
         self.assertTrue(1302 < min(events) <= 1332, min(events))
+
+    def test_a_headset_put_on_again_before_the_limit_gives_the_game_time_to_draw(self):
+        self.hmd, self.dash = "Active", False
+        self.ticks(1000, 1000)
+        self.log("FrameBridge: pacing: 72.0 fps\n")
+        off, on = (lambda: setattr(self, "hmd", "Standby")), (lambda: setattr(self, "hmd", "Active"))
+        self.ticks(1002, 1040, at={1006: off, 1030: on})  # off for 24 s; it needs 10 s to draw again
+        self.assertEqual(self.stopped, [])
+        self.log("FrameBridge: pacing: 72.0 fps\n")
+        self.ticks(1042, 1066)
+        self.assertEqual(self.stopped, [])
+        self.ticks(1068, 1080)
+        self.assertEqual(self.stopped, ["com.game.a"])  # a frozen one is still stopped
+
+    def test_a_game_that_made_its_render_device_new_still_draws(self):
+        self.games[0]["framebridge"] = False
+        self.hmd, self.dash, self.gpu = "Active", False, 1
+        os.makedirs(os.path.join(self.proc, "4321"))
+        busy, fds = {"7": 0.0, "9": 0.0}, ["7", "9"]
+        with patch.object(guard.perf, "render_fds", side_effect=lambda pid, proc: list(fds)), \
+                patch.object(guard.perf, "gpu_time_ns", side_effect=lambda seen, proc: int(sum(
+                    busy[fd] for numbers in seen.values() for fd in numbers if fd in fds))):
+            for now in range(1000, 1300, 2):
+                if now == 1066:  # device 9 is closed and 12 opened; 7 (its buffers) stays and does nothing
+                    fds[1], busy["12"] = "12", 0.0
+                busy[fds[1]] += 0.4 * 2e9
+                self.assertEqual(self.check(now), [], now)
+        self.assertEqual(self.stopped, [])
 
     def test_an_open_steam_menu_is_never_stopped(self):
         self.dash = True

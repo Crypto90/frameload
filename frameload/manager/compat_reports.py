@@ -14,7 +14,6 @@ Two separate switches under System:
 from __future__ import annotations
 
 import base64
-import contextlib
 import json
 import os
 import threading
@@ -67,12 +66,22 @@ def settings() -> Dict[str, Any]:
 
 
 def save_settings(body: Dict[str, Any]) -> Dict[str, Any]:
-    cfg = Config.get()
-    compat = dict(cfg.raw.get("compat", {}))
-    for key in ("show", "share", "recommended"):
-        if key in body:
-            compat[key] = bool(body[key])
-    cfg["compat"] = compat
+    with Config.lock:
+        cfg = Config.get()
+        compat = dict(cfg.raw.get("compat", {}))
+        for key in ("show", "share", "recommended"):
+            if key in body:
+                compat[key] = bool(body[key])
+        try:
+            cfg["compat"] = compat
+        except SettingsNotSaved as e:
+            if not settings()["share"] or compat.get("share"):
+                raise
+            cfg.hold("compat", share=False)  # switched off counts at once, also on a full drive
+            _write_unsent([])
+            raise SettingsNotSaved("Reports are no longer shared, but that could not be saved: after a restart of FrameLoad "
+                                   "sharing is on again. If the drive is full, free some space under Storage, and FrameLoad "
+                                   "saves it by itself.") from e
     if not compat.get("share"):
         _write_unsent([])
     return settings()
@@ -216,7 +225,7 @@ def _send(record: Dict[str, Any], dep: Dict[str, Any]) -> Optional[Dict[str, Any
         error = str(e)[:200]
         if isinstance(e, urllib.error.HTTPError) and e.code == 403:  # its owner blocked the game
             error = "The compatibility list takes no reports for this game. You do not need to do anything."
-        elif _may_work_later(e):
+        elif _may_work_later(e) and settings()["share"]:
             _write_unsent([*_unsent(), {k: v for k, v in sent.items() if k != "icon"}])
             error += ". It is sent after the next session."
         _state["last_report"] = {"time": int(time.time()), "package": record.get("package"), "error": error}
@@ -236,7 +245,10 @@ def _post(sent: Dict[str, Any]) -> Dict[str, Any]:
     request = urllib.request.Request(f"{SERVER}/api/v1/report.php", data=json.dumps(sent).encode("utf-8"), method="POST",
                                      headers={"Content-Type": "application/json", "User-Agent": f"FrameLoad/{__version__}"})
     with _urlopen(request, TIMEOUT) as response:
-        return json.loads(response.read(65536).decode("utf-8"))
+        answer = json.loads(response.read(65536).decode("utf-8"))
+    if not isinstance(answer, dict):  # the login page of a hotel's network, or anything else in between
+        raise ValueError("The answer did not come from the compatibility list")
+    return answer
 
 
 def _may_work_later(e: Exception) -> bool:
@@ -255,11 +267,12 @@ def _unsent() -> List[Dict[str, Any]]:
 
 
 def _write_unsent(reports: List[Dict[str, Any]]) -> None:
+    """Keeps these reports for later: none once the player has switched sharing off, also when that was just now."""
     try:
-        if reports:
-            write_json(UNSENT_FILE, reports[-UNSENT_MAX:])
-        if not reports or not settings()["share"]:  # looked at after writing: the player may switch it off meanwhile
-            with contextlib.suppress(FileNotFoundError):
+        with Config.lock:
+            if reports and settings()["share"]:
+                write_json(UNSENT_FILE, reports[-UNSENT_MAX:])
+            elif os.path.exists(UNSENT_FILE):
                 os.remove(UNSENT_FILE)
     except OSError as e:
         print(f"[FrameLoad] Could not keep a compatibility report for later: {e}")

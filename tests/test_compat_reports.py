@@ -205,25 +205,35 @@ class TestCompatReports(unittest.TestCase):
             compat_reports.save_settings({"share": False})  # the player does not want them sent any more
             self.assertFalse(os.path.exists(compat_reports.UNSENT_FILE))
 
-    def test_switching_sharing_off_stops_the_kept_reports_too(self):
-        now, posted = int(time.time()), []
+    def test_switching_sharing_off_counts_for_a_report_that_is_on_its_way(self):
+        dep = self.write_art("full")
 
-        def urlopen(request, timeout):
-            posted.append(json.loads(request.data)["session_end"])
-            if len(posted) == off_at:
-                compat_reports.save_settings({"share": False})
-            if fails:
-                raise OSError("no network")
-            return FakeResponse(b'{"ok": true, "rating": "working"}')
-        with patch.object(compat_reports, "_urlopen", side_effect=urlopen), \
-                patch("frameload.manager.tuning.TuningManager.effective_settings", return_value={}):
-            for off_at, fails, expected in ((2, False, 2), (1, True, 1)):  # while they are sent; while one fails
-                posted.clear()
-                compat_reports.save_settings({"share": True})
-                compat_reports._write_unsent([{"package": PKG, "session_end": now - 100 - n} for n in range(5)])
-                compat_reports.send(record(end=now), {"package": PKG})
-                self.assertEqual(len(posted), expected)
-                self.assertFalse(os.path.exists(compat_reports.UNSENT_FILE))
+        def urlopen(request, timeout):  # the player switches it off while the site is slow, and then it fails
+            self.sent.append(json.loads(request.data))
+            compat_reports.save_settings({"share": False})
+            raise OSError("timed out")
+        with patch("frameload.manager.tuning.TuningManager.effective_settings", return_value={}):
+            compat_reports.save_settings({"share": True})
+            with patch.object(compat_reports, "_urlopen", side_effect=urlopen):
+                self.assertIsNone(compat_reports.send(record(), dep))
+            self.assertFalse(os.path.exists(compat_reports.UNSENT_FILE))
+            self.assertNotIn("after the next session", compat_reports.settings()["last_report"]["error"])
+            # The same while the kept ones are being sent: the rest stays here, and goes.
+            compat_reports.save_settings({"share": True})
+            with patch.object(compat_reports, "_urlopen", side_effect=OSError("no network")):
+                for n in range(4):
+                    compat_reports.send(record(end=int(time.time()) - n), dep)
+            self.sent.clear()
+
+            def answers(request, timeout):
+                self.sent.append(json.loads(request.data))
+                if len(self.sent) == 2:
+                    compat_reports.save_settings({"share": False})
+                return FakeResponse(b'{"ok": true, "rating": "working"}')
+            with patch.object(compat_reports, "_urlopen", side_effect=answers):
+                compat_reports.send(record(), dep)
+            self.assertEqual(len(self.sent), 2)
+            self.assertFalse(os.path.exists(compat_reports.UNSENT_FILE))
 
     def test_a_report_does_not_fetch_the_list_again(self):
         compat_reports.save_settings({"share": True})

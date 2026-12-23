@@ -121,7 +121,7 @@ class TestFirstFrame(TempCase):
                 f.write(PRESS)
             return dashboard(expression)
         hidden, lines = self.worker("FrameBridge: pacing: 72 fps\n", press_while_hiding)
-        self.assertEqual((hidden, lines[-1]), (1, "result: player"))
+        self.assertEqual((hidden, lines[-1]), (0, "result: player"))
 
     def test_a_menu_that_keeps_coming_back_is_reported_and_closes_the_window(self):
         tries = [False, True]  # the window was not there at the first frame, it is now
@@ -135,6 +135,16 @@ class TestFirstFrame(TempCase):
         self.assertEqual(lines[-1], "result: keeps-reopening")
         self.assertIn("closed FrameLoad's window", " ".join(lines))
         self.assertEqual(hidden, 11)  # ten, and one more once the window is gone
+
+        # Unless the player opened it by then: that press is as good as one at any other time.
+        def pressed():
+            with open(os.path.join(self.tmp, "ui.txt"), "a") as f:
+                f.write("[ToggleDashboard] toggle_dashboard_action\n")
+            return True
+        tries = [lambda: False, pressed]
+        hidden, lines = self.worker("FrameBridge: new layer: 0x1\n", Dashboard(reopen=100), window=5, poll=0.01,
+                                    close_window=lambda: tries.pop(0)())
+        self.assertEqual((hidden, tries), (10, []))
 
         # The same number of hides spread over a longer time is not a bounce.
         hidden, lines = self.worker("FrameBridge: new layer: 0x1\n", Dashboard(reopen=100), window=5, poll=0.01,

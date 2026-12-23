@@ -1341,6 +1341,8 @@ function downloadState(t) {
         detail: /^FrameLoad /.test(t.status_detail) ? t.status_detail : `${t.downloaded_formatted} of ${t.total_formatted}` };
     case "error":
       return { label: "Failed", fill: "error", percent, detail: t.error_message || "The download failed" };
+    case "ready_to_install":
+      return { label: "Downloaded", fill: "completed", percent: 100, detail: "Not installed: automatic installs are switched off in config.json" };
     case "queued":
       return { label: "Waiting", fill: "", percent, detail: "Starts when the current download is done" };
     default:
@@ -5588,7 +5590,7 @@ async function saveCompatList() {
       recommended: !!(recommended && recommended.checked),
     }));
   } catch (e) {
-    showToast(`Could not save: ${e.message}`, "error");
+    showToast(e.message, "error");
     loadCompatList();
   }
 }

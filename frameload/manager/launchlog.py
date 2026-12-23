@@ -66,7 +66,7 @@ RULES = [
      "Lepton ended before the app was running. The lines above that message usually say why."),
     (r"logcat: Unexpected EOF!|Logcat read failure", "warn", "Lepton stopped copying the game's log",
      "The game itself may have kept running; its later lines are missing here. FrameLoad then asks the game's "
-     "container directly whether it shows a picture. Its later lines are missing here. If you only heard the game while it ran, Show on its page brings it in front."),
+     "container directly whether it shows a picture. If you only heard the game while it ran, Show on its page brings it in front."),
 ]
 
 # The last line steam_ui writes to dashboard.log: "result: <what happened to Steam's menu>".

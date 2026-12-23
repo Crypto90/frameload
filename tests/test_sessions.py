@@ -100,6 +100,8 @@ class TestLauncherRecord(unittest.TestCase):
         self.assertEqual(body.strip().split(";", 1)[0], "local rc=$?")
         self.assertIn('"$started" "$ended" "$rc" > "$app_dir/.session_end"', body)
         self.assertIn("printf '%s %s\\n' \"$started\" \"$ended\" >> \"$app_dir/.playtime\"", body)  # still two fields
+        # A podman that hangs must not keep the launcher, and with it the game's lock.
+        self.assertIn('timeout 15s podman kill "lepton-steamlaunch-$SteamAppId"', body)
         self.assertIn("export LEPTON_DUMP_LOGCAT=1", LAUNCH_SCRIPT_TEMPLATE)
         self.assertIn('fail "Lepton runtime not found on this system."', LAUNCH_SCRIPT_TEMPLATE)
         self.assertGreaterEqual(migrate.LAYOUT_VERSION, 7)  # existing games get the new launcher (AGENTS.md 4a.15)
@@ -609,6 +611,12 @@ class TestRecords(SessionCase):
         self.write(".playtime", "")
         self.assertEqual(sessions.record_interrupted(PKG, boot=now - 100)["outcome"], "interrupted")
 
+    def test_a_clock_put_right_in_the_middle_of_a_game_makes_no_session_of_years(self):
+        self.session([START_PROC, PACING], length=3 * 365 * 86400)
+        record = sessions.finalize(PKG)
+        self.assertEqual((record["outcome"], record["duration"]), ("quit", 0))
+        self.assertEqual(record["cause"], "It closed normally.")
+
     def test_a_first_start_with_the_clock_ahead_does_not_silence_every_session(self):
         self.records_since(time.time() + 90 * 86400)
         self.assertLess(sessions._records_since(), time.time() + 1)
@@ -665,6 +673,22 @@ class TestRecords(SessionCase):
             self.write("launch.log", "z" * 300000 + "\npacing")
             self.assertTrue(sessions.cut_log(path).endswith("pacing"))
         self.assertIsNone(sessions.cut_log(os.path.join(self.tmp, "nothing")))
+
+    def test_a_long_log_that_is_emptied_while_it_is_read(self):
+        path = self.write("launch.log", "a plain line\n" * 20000)
+        keep = sessions._lines_to_keep
+
+        def started_again(block):
+            open(path, "w").close()  # launch.sh empties the log
+            return keep(block)
+        out = []
+        with patch.object(sessions, "LOG_COPY_MAX", 120000), patch.object(sessions, "LOG_TAIL_BYTES", 20000), \
+                patch.object(sessions, "LOG_BLOCK", 30000), patch.object(sessions, "_lines_to_keep", side_effect=started_again):
+            reader = threading.Thread(target=lambda: out.append(sessions.cut_log(path)), daemon=True)
+            reader.start()
+            reader.join(5)
+            self.assertTrue(out, "cut_log goes on for ever")
+        self.assertTrue(out[0].startswith("a plain line\n"))
 
     def test_a_launcher_that_could_not_start_lepton(self):
         self.write(".launch_error", "Lepton runtime not found on this system.\n")

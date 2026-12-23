@@ -17,6 +17,7 @@ from .installed import InstalledManager
 
 CONTAINER_PREFIX = "lepton-steamlaunch-"
 START_WAIT = 2.0  # seconds Play waits for a change to the game that is about to end
+STOP_WAIT = 5.0   # seconds a container gets to go away after podman was told to kill it
 LAST_LAUNCH = ".last_launch"
 SHOW_LOG = "show.log"          # <base>/show.log: every press of Show, for the game's report
 SHOW_LOG_MAX = 32 * 1024
@@ -245,10 +246,10 @@ class GameLauncher:
         try:
             return bool(dep.get("appid")) and name in GameLauncher.running_containers(strict=True)
         except OSError:
-            return GameLauncher._launcher_runs(dep)
+            return GameLauncher.launcher_runs(dep)
 
     @staticmethod
-    def _launcher_runs(dep: Dict[str, Any]) -> Optional[bool]:
+    def launcher_runs(dep: Dict[str, Any]) -> Optional[bool]:
         from .guard import running_games
         base = dep.get("base") or dep.get("anchor") or ""
         if not base:
@@ -274,15 +275,18 @@ class GameLauncher:
         try:
             subprocess.run(["podman", "kill", name], capture_output=True, timeout=20)
         except (OSError, subprocess.SubprocessError):
-            pass
-        runs = GameLauncher._runs(dep)
+            podman = False  # it is not asked again: every question would take until its time limit
+        still = GameLauncher._runs if podman else GameLauncher.launcher_runs
+        runs, end = still(dep), time.monotonic() + STOP_WAIT
         for _ in range(10):
-            if not runs:
+            if not runs or time.monotonic() > end:
                 break
             time.sleep(0.5)
-            runs = GameLauncher._runs(dep)
+            runs = still(dep)
         if runs is False or kill_cgroup(cgroup):
             return True
+        if not podman:
+            return False
         try:
             subprocess.run(["podman", "rm", "-f", name], capture_output=True, timeout=30)
         except (OSError, subprocess.SubprocessError):
@@ -304,11 +308,12 @@ class GameLauncher:
                     "error": f"{dep.get('title', package_name)} is not an Android app, so FrameLoad cannot stop it. "
                              "Close it in its own window, or with Exit in Steam's menu."}
         name = f"{CONTAINER_PREFIX}{dep.get('appid')}"
+        has_container = bool(dep.get("appid")) and dep.get("kind", "quest") in ("quest", "flat")
         try:
-            runs, podman = bool(dep.get("appid")) and name in GameLauncher.running_containers(strict=True), True
+            runs, podman = has_container and name in GameLauncher.running_containers(strict=True), True
         except OSError as e:
             print(f"[FrameLoad] Stopping {package_name}: {e}")
-            runs, podman = GameLauncher._launcher_runs(dep), False
+            runs, podman = GameLauncher.launcher_runs(dep), False
         if runs is False:
             return {"success": True, "package": package_name, "stopped": False, "message": "It is not running."}
         if by:

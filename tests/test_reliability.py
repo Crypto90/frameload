@@ -213,7 +213,7 @@ class TestSteamDashboard(TempCase):
 
         hidden, lines = self.worker("FrameBridge: pacing: 72 fps\n", lambda e: True, max_hides=3,
                                     ui_text="[ToggleDashboard] toggle_dashboard_action\n")
-        self.assertLessEqual(hidden, 1)  # at most the one before the press was seen
+        self.assertEqual(hidden, 0)  # pressed while Steam was still answering whether its menu is open
         self.assertTrue(any("leaving it to the player" in line for line in lines))
 
         hidden, lines = self.worker("FrameBridge: pacing: 72 fps\n", lambda e: (_ for _ in ()).throw(OSError("refused")))

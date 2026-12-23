@@ -2,6 +2,7 @@
 from __future__ import annotations
 import tests  # noqa: F401 - first: a throwaway home folder and no network
 
+import json
 import os
 import subprocess
 import sys
@@ -46,10 +47,11 @@ class TestStopping(SessionCase):
                 self.end()
             return bool(cgroup)
 
+        self.list_installed = patch.object(InstalledManager, "list_installed", return_value=[dict(self.dep)])
         for p in (patch("subprocess.run", side_effect=run), patch("time.sleep"),
                   patch.object(guard, "running_games", side_effect=lambda games, proc="/proc": list(games) if self.held else []),
                   patch.object(guard, "installed_games", return_value=[{"package": PKG, "appid": 4242, "base": self.base}]),
-                  patch.object(InstalledManager, "list_installed", return_value=[dict(self.dep)]),
+                  self.list_installed,
                   patch.object(guard, "kill_cgroup", side_effect=kill_cgroup),
                   patch.object(FreezeGuard, "cgroup_of", side_effect=lambda pkg: self.cgroup),
                   patch.object(launcher.perf, "memory_tight", return_value=False)):
@@ -74,6 +76,21 @@ class TestStopping(SessionCase):
                 self.assertEqual((res["success"], res["stopped"], res["running"]), (False, 0, 1))
                 self.assertFalse(self.marker())
 
+    def test_a_silent_podman_is_not_asked_again_and_again(self):
+        self.answers = False  # every question takes until its time limit: 15 to 30 s
+        self.assertFalse(GameLauncher.stop(PKG)["success"])
+        self.assertEqual(self.calls, ["ps", "kill"])
+
+    def test_the_library_shows_a_running_game_also_while_podman_does_not_answer(self):
+        self.list_installed.stop()  # the real one
+        place = {"path": os.path.dirname(self.base), "device_id": "internal", "device_name": "Internal", "is_external": False}
+        self.write("deployment.json", json.dumps(self.dep))
+        with patch.object(InstalledManager, "get_all_anchor_dirs", return_value=[place]):
+            for self.answers, self.held, runs in ((True, True, True), (False, True, True), ("error", True, True),
+                                                  (False, False, False)):
+                with self.subTest(podman=self.answers, held=self.held):
+                    self.assertEqual([g["is_running"] for g in InstalledManager.list_installed()], [runs])
+
     def test_the_kernel_ends_it_when_podman_does_not_answer(self):
         self.answers, self.cgroup = False, "/x/libpod-1.scope"
         res = GameLauncher.stop(PKG)
@@ -89,6 +106,8 @@ class TestStopping(SessionCase):
         # A launcher of FramePort's takes no lock: then nobody knows, and it says so.
         self.write("launch.sh", "#!/bin/bash\nlepton start\n")
         self.assertFalse(GameLauncher.stop(PKG)["success"])
+        with patch.dict(self.dep, kind="windows_flat"):  # that has no container: its own processes have told already
+            self.assertEqual(GameLauncher.stop(PKG)["message"], "It is not running.")
 
     def test_podman_fails_only_while_it_kills(self):
         def run(cmd, **kwargs):

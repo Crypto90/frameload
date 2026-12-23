@@ -8,7 +8,8 @@ against the rate the game ran at, and at the game's own share of the graphics pr
   each time it was capped again);
 * more than SLOW_SHARE of the windows under 90 % of its rate (FramePort's "slow-frames" rule): the extra resolution
   FrameLoad gave it goes back one step. When it was slow SLOW_SESSIONS times in a row, not just on one bad evening:
-  the refresh rate to 72 Hz, then below 1.0x (MIN_SCALE), that only while the GPU is what holds it up;
+  the refresh rate to 72 Hz, then below 1.0x (MIN_SCALE), that only while the GPU is what holds it up. Back up from
+  there it goes like the rate: after RATE_BACK_AFTER steady sessions, twice as many each time it had to go down again;
 * a GPU hang, crash or frozen picture after FrameLoad raised the scale: back to 1.0x.
 
 A step that went wrong is not taken again (`ceiling`). A new version of the game or a new port writes the record
@@ -16,7 +17,7 @@ afresh and so forgets all this; Restore recommended settings does it by hand.
 
 Only for VR games FrameLoad ported (FrameBridge reads the scale) and only for settings the player has not set, for
 the game or, the resolution, for all games under System. The result lives on the game (deployment.json
-`auto_quality`: scale, rate_cap, ceiling, note, and the counts slow, steady, caps) and sits under its own settings in
+`auto_quality`: scale, rate_cap, ceiling, note, and the counts slow, steady, caps, drops) and sits under its own settings in
 TuningManager.inherited_settings / display_rate. System > Automatic quality switches it off.
 """
 from __future__ import annotations
@@ -112,6 +113,11 @@ def half_rate(fps: List[float], asked_rate: int) -> int:
     return next((r for r in ((72, asked_rate) if asked_rate else (72, 90, 120)) if abs(p90 - r / 2) <= 1.5), 0)
 
 
+def _back_after(times: Any) -> int:
+    """How many steady sessions in a row undo a step down that was taken this many times: 3, 6, 12, then 24."""
+    return RATE_BACK_AFTER * 2 ** min(max(0, int(times) - 1), 3)
+
+
 def decide(current: Dict[str, Any], fps: List[float], gpu_p80: Optional[float], outcome: str,
            own: Iterable[str], asked_rate: int) -> Tuple[Dict[str, Any], str]:
     """The next auto_quality for a game and why ("" when no setting changes; the counts in it may)."""
@@ -140,19 +146,23 @@ def decide(current: Dict[str, Any], fps: List[float], gpu_p80: Optional[float], 
                 f"{late}: {CAPPED_RATE} Hz from its next start"
         if "scale" not in own and limited and scale > MIN_SCALE:
             new = round(max(MIN_SCALE, scale - STEP), 2)
-            return {**current, "scale": new}, f"{late}: resolution down to {new:.1f}x"
+            return {**current, "scale": new, "drops": int(current.get("drops") or 0) + 1}, f"{late}: resolution down to {new:.1f}x"
         return current, ""
     if current.get("slow"):
         current = {**current, "slow": 0}
     if outcome not in NORMAL_ENDS or gpu_p80 is None or gpu_p80 >= HEADROOM:
         return current, ""
     spare = f"steady at {target} Hz with the GPU busy {gpu_p80:.0%} of the time"
+    steady = int(current.get("steady") or 0) + 1
     if cap and "refresh_rate" not in own and (scale >= 1.0 or "scale" in own):
-        steady = int(current.get("steady") or 0) + 1
-        if steady < RATE_BACK_AFTER * 2 ** min(max(0, int(current.get("caps") or 1) - 1), 3):
+        if steady < _back_after(current.get("caps") or 1):
             return {**current, "steady": steady}, ""
         return {**current, "rate_cap": 0, "steady": 0}, f"{spare}: its own refresh rate again"
     if "scale" not in own and scale < min(MAX_SCALE, float(current.get("ceiling") or MAX_SCALE)):
+        if scale < 1.0 and current.get("drops"):  # it was too slow at the next step: not at every good evening again
+            if steady < _back_after(current["drops"]):
+                return {**current, "steady": steady}, ""
+            current = {**current, "steady": 0}
         new = round(min(MAX_SCALE, scale + STEP), 2)
         return {**current, "scale": new}, f"{spare}: resolution up to {new:.1f}x"
     return current, ""
