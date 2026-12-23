@@ -367,6 +367,22 @@ class SaveBackupManager:
         return sorted(results, key=lambda b: (b["modified"], b["filename"]), reverse=True)
 
     @staticmethod
+    def name_old_backups() -> None:
+        """Up to v1.3.1 a game could have the name of its APK file ("Beat Saber v1.29"), and its backups too. The game has
+        its package's name since (StorageManager._name_old_installs): so do they, or nobody would find them."""
+        for path in glob.glob(os.path.join(glob.escape(BACKUP_DIR), "*.tar.gz")):
+            match = re.fullmatch(r".+(_save_\d{8}_\d{6}\.tar\.gz)", os.path.basename(path), re.S)
+            if not match or BACKUP_NAME.fullmatch(os.path.basename(path)):
+                continue
+            with contextlib.suppress(OSError, DamagedBackup):
+                folders = {m.name.split("/")[3] for m in read_archive(path) if re.match("external/Android/data/.", m.name)}
+                packages = [f for f in folders if fsutil.is_valid_package(f)]
+                new = os.path.join(BACKUP_DIR, packages[0] + match[1]) if len(packages) == 1 else path
+                if not os.path.lexists(new):
+                    os.rename(path, new)
+                    print(f"[FrameLoad] The backup {os.path.basename(path)!r} is {os.path.basename(new)} now.")
+
+    @staticmethod
     def skipped() -> List[Dict[str, Any]]:
         """The games whose last change went without a backup, because there was no room for it."""
         entries = _read_auto().get(SKIPPED)

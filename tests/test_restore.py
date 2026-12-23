@@ -170,6 +170,29 @@ class TestRestore(RestoreCase):
             self.assertIn("did not back up private saves", res["warning"])
         self.assertEqual(SaveBackupManager.restore_backup(PKG, SaveBackupManager.backup_saves(PKG)["filename"])["warning"], "")
 
+    def test_a_backup_with_the_name_of_an_apk_file(self):
+        """Such a game got its package's name later; its backups from before are found under that one, too."""
+        os.makedirs(self.backups)
+
+        def old(name, *folders):
+            with tarfile.open(os.path.join(self.backups, name), "w:gz") as tar:
+                for folder in folders:
+                    info = tarfile.TarInfo(f"external/Android/data/{folder}/files/save.dat")
+                    info.size = 7
+                    tar.addfile(info, io.BytesIO(b"level 5"))
+        old("My Game v1.2_save_20250101_120000.tar.gz", "My Game v1.2", PKG)
+        kept = {"Two v1_save_20250101_120000.tar.gz": ("com.a.b", "com.c.d"), "None v1_save_20250101_120000.tar.gz": ("None v1",),
+                "My Game v1.2_save_20250101_120001.tar.gz": (PKG,), f"{PKG}_save_20250101_120001.tar.gz": (PKG,), "mine v1.tar.gz": (PKG,)}
+        for name, folders in kept.items():
+            old(name, *folders)
+        write(os.path.join(self.backups, "Cut v1_save_20250101_120000.tar.gz"))
+        SaveBackupManager.name_old_backups()
+        name = f"{PKG}_save_20250101_120000.tar.gz"
+        self.assertEqual(self.archives(), sorted([name, *kept, "Cut v1_save_20250101_120000.tar.gz"]))
+        self.assertIn(name, [b["filename"] for b in SaveBackupManager.list_backups(PKG)])
+        SaveBackupManager.restore_backup(PKG, name)
+        self.assertEqual(self.state()[f"{SHARED}/save.dat"], "level 5")
+
     def test_whose_the_files_of_such_a_backup_are(self):
         """They were packed outside of the container namespace, where the owners have other numbers."""
         ids = [[0, 1000, 1], [1, 100000, 65536]]
