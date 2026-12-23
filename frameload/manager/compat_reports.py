@@ -107,10 +107,13 @@ def showed_picture(record: Dict[str, Any]) -> bool:
 
 def says_something(record: Dict[str, Any]) -> bool:
     """Whether a session tells other players anything about the game. Not when the reason was this headset (a card that
-    was out, no Lepton), when the player stopped it while it loaded or closed a 2D app within two minutes, or when
-    nobody watched whether a VR game drew (FrameLoad did not run): that must not count against the game."""
+    was out, no Lepton), when the player stopped it while it loaded or closed a 2D app within two minutes, when
+    nobody watched whether a VR game drew (FrameLoad did not run), or when the clock was put right meanwhile and nobody
+    knows how long it ran: that must not count against the game."""
     outcome, duration = record.get("outcome"), int(record.get("duration") or 0)
     if record.get("end_source") == ".launch_error" or (outcome == "start_failed" and record.get("cause") in LOCAL_CAUSES):
+        return False
+    if not duration and outcome not in FAILED_STARTS:
         return False
     if outcome not in NORMAL_ENDS:
         return outcome != "unknown"

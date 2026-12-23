@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -137,6 +138,37 @@ class TestNotedTimes(unittest.TestCase):
     def test_a_time_in_the_future_was_noted_by_a_wrong_clock(self):
         for noted, recent in ((1000, True), (901, True), (900, False), (0, False), (1001, False), (None, False), ("990", False)):
             self.assertEqual(fsutil.is_recent(noted, 100, now=1000), recent, noted)
+
+
+class TestPodmanThatHangs(unittest.TestCase):
+    def test_nothing_waits_for_it_without_end(self):
+        """A backup and a copy have no time limit: the game was "being updated" until FrameLoad was started again."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        exe = os.path.join(tmp.name, "podman")
+
+        def podman(script):
+            with open(exe, "w", encoding="utf-8") as f:
+                f.write(f"#!/bin/sh\necho >>{exe}.runs\n{script}\n")
+            os.chmod(exe, 0o755)
+
+        def runs():
+            with open(f"{exe}.runs", encoding="utf-8") as f:
+                return len(f.readlines())
+        for p in (patch.object(fsutil, "podman", return_value=exe), patch.object(fsutil, "PODMAN_ANSWERS", 0.5),
+                  patch.object(fsutil, "_podman_looked", (-1e9, True))):
+            p.start()
+            self.addCleanup(p.stop)
+        podman("exec sleep 60")
+        started = time.monotonic()
+        for tick in (None, lambda: None):
+            self.assertIn("podman does not answer", fsutil.unshare(["echo", "x"], tick=tick)[1])
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(runs(), 1)  # and not every step of an update waits again
+        time.sleep(0.6)
+        podman('shift; exec "$@"')
+        self.assertEqual([fsutil.unshare(["echo", "x"]), fsutil.unshare(["echo", "y"])], [(0, "x"), (0, "y")])
+        self.assertEqual(runs(), 4)  # asked once more, then both commands
 
 
 if __name__ == "__main__":

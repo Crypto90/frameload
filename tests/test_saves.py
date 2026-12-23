@@ -813,6 +813,17 @@ class TestUninstall(SavesCase):
         self.assertFalse(res["success"])
         self.assertIn("not a folder but a file", res["error"])
 
+    def test_a_podman_that_hangs_does_not_hold_it_up_for_ever(self):
+        folder, real = self.game(self.internal, appid=4242), subprocess.run
+
+        def run(cmd, **kwargs):
+            if cmd[:2] == ["podman", "kill"]:
+                raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+            return real(cmd, **kwargs)
+        with patch("subprocess.run", side_effect=run):
+            self.assertTrue(Uninstaller.uninstall(PKG)["success"])
+        self.assertFalse(os.path.exists(folder))
+
     def test_a_steam_list_that_cannot_be_written_does_not_hide_that_the_game_is_gone(self):
         folder = self.game(self.card())
         self.shortcut(folder)

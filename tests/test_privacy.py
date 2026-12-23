@@ -123,6 +123,8 @@ STAYS = [
     "msm_dpu ae01000.display-controller: [drm:recover_worker [msm]] *ERROR* 67.5.10.1: hangcheck recover!".replace("67.5.10.1", "a740"),
     "username=null, playerName: None, user id 10, the player name is missing, displayName=Built-in Screen",
     "InputDispatcher: keycode=KEYCODE_HOME cookie=0x7f12 signature matches, GET /x?code=404&key=a", '"name"  "Beat Saber"',
+    "#03 pc 0000000000012345  /data/dalvik-cache/arm64/system@framework@boot.oat (art_jni_trampoline+92)",
+    "/data/dalvik-cache/arm64/data@app@com.test.game-1@base.apk@classes.dex",
     "PWD=/tmp", "0000:01:00.0 1920x1080@72.0", "Steam Frame: yes",
 ]
 

@@ -88,6 +88,9 @@ class TestCompatReports(unittest.TestCase):
         self.assertEqual(compat_reports.rating(record(outcome="gpu_hang", duration=90)), "partial")
         self.assertEqual(compat_reports.rating(record(outcome="start_failed", frames={})), "broken")
         self.assertEqual(compat_reports.rating(record(frames={"drew": False}, duration=600)), "partial")
+        # The clock was put right meanwhile: a crash after two hours must not count as one after a second.
+        self.assertFalse(compat_reports.says_something(record(outcome="crashed", duration=0)))
+        self.assertTrue(compat_reports.says_something(record(outcome="crashed", duration=5)))
 
     def test_a_2d_app_can_work(self):
         app = {"kind": "2d", "frames": {"drew": None}, "outcome": "quit"}  # it reports no frames

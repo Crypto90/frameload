@@ -184,6 +184,13 @@ def app_pids(package: str, proc: str = PROC) -> List[int]:
     return sorted(pids)
 
 
+def app_runs(package: str, proc: str = PROC) -> bool:
+    """Whether an Android app has a process, whatever its main thread is called: for when podman cannot be asked.
+    app_pids() reads fewer files, because the freeze guard asks every few seconds."""
+    return bool(package) and any(_read(path).split("\0", 1)[0].split(":", 1)[0] == package
+                                 for path in glob.glob(os.path.join(proc, "[0-9]*", "cmdline")))
+
+
 def work_done(pids: List[int], proc: str = PROC) -> Tuple[int, float]:
     """(bytes these processes have read from the drives, seconds their main threads have run) so far: both grow while
     a game loads, and neither while it hangs. Other threads do not count: sound goes on in a game that hangs."""

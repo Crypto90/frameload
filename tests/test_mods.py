@@ -119,6 +119,14 @@ class TestMods(SavesCase):
         os.mkdir(os.path.join(self.files, "elsewhere"))
         self.assertTrue(ModManager.inject_mod(SABER, self.zip("in.zip", "a"), target_subpath="mods/inside")["success"])
 
+    def test_shared_files_the_player_keeps_on_a_card(self):
+        here, card = os.path.join(self.folder, "lepton-data", "external"), os.path.join(self.tmp, "on-the-card")
+        shutil.move(here, card)
+        os.symlink(card, here)
+        self.assertTrue(ModManager.inject_mod(SABER, self.zip("song.zip", "info.dat"))["success"])
+        self.assertEqual([m["name"] for m in ModManager.list_mods(SABER)], ["song"])
+        self.assertTrue(ModManager.delete_mod(SABER, "song:song"))
+
     def test_not_while_the_game_is_moved(self):
         song = self.zip("song.zip", "info.dat")
         import threading

@@ -139,9 +139,8 @@ def _runs(base: str, appid: Any) -> bool:
         from ..manager.launcher import CONTAINER_PREFIX, GameLauncher
         try:
             return bool(appid) and f"{CONTAINER_PREFIX}{appid}" in GameLauncher.running_containers(strict=True)
-        except OSError:
-            # podman does not answer. A launcher without a lock leaves nobody who knows, so the game stays as it is.
-            return bool(appid) and bool(shutil.which("podman")) and GameLauncher.launcher_runs({"base": base}) is not False
+        except OSError:  # podman does not answer
+            return bool(GameLauncher.launcher_runs({"base": base}))
     return program_runs(base)
 
 
