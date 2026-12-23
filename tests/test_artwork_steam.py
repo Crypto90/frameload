@@ -18,7 +18,7 @@ from axml_builder import _string_pool, build_axml, manifest, ref  # noqa: E402
 from frameload.installer import artwork  # noqa: E402
 from frameload.installer.artwork import ArtworkManager, gradient_png  # noqa: E402
 from frameload.installer.axml import read_manifest, resource_files  # noqa: E402
-from frameload.system import shortcuts  # noqa: E402
+from frameload.system import shortcuts, steam_session  # noqa: E402
 from frameload.system.steam_vdf import vdf_decode, vdf_encode  # noqa: E402
 
 ICON_ID, FG_ID, BG_ID = 0x7F020000, 0x7F030001, 0x7F030000
@@ -268,7 +268,7 @@ class TestSteamGrid(Case):
         p = patch.object(shortcuts, "get_steam_users", return_value=["111"])
         p.start()
         self.addCleanup(p.stop)
-        p = patch("frameload.system.steam_session.note_written")
+        p = patch("frameload.system.steam_session.STATE_FILE", os.path.join(self.tmp, "state", "steam_shortcuts.json"))
         p.start()
         self.addCleanup(p.stop)
         os.makedirs(self.art)
@@ -281,6 +281,7 @@ class TestSteamGrid(Case):
         # Made earlier under another title, so Steam keeps another id than the title gives now.
         with open(self.vdf, "wb") as f:
             f.write(vdf_encode({"shortcuts": {"0": {"appid": 3000000001, "appname": "Old Name", "Exe": f'"{launch}"'}}}))
+        steam_session.note_written(launch, "Old Name")
         result = shortcuts.register_game_in_steam("New Name", launch, os.path.dirname(launch), artwork_dir=self.art)
         self.assertEqual(result["users"]["111"]["appid"], 3000000001)
         grid = sorted(os.listdir(os.path.join(self.steam, "userdata", "111", "config", "grid")))
@@ -310,7 +311,6 @@ class TestSteamGrid(Case):
         # Steam writes back the list it read at its start when it exits, which can lack FrameLoad's
         # own entry (installed while Steam was running).
         from frameload.manager.installed import InstalledManager
-        from frameload.system import steam_session
         app = os.path.join(self.tmp, "FrameLoad")
         assets = os.path.join(app, "frameload", "web", "static", "assets")
         os.makedirs(assets)
@@ -341,7 +341,6 @@ class TestSteamGrid(Case):
     def test_moving_a_game_moves_its_shortcut(self):
         # Same id (pictures, play time, launch options), no dead tile left behind; the running Steam
         # still has the old path, so the game counts as new to it.
-        from frameload.system import steam_session
         old = os.path.join(self.tmp, "internal", "com.art.game", "launch.sh")
         new = os.path.join(self.tmp, "card", "quest-frame", "com.art.game", "launch.sh")
         with open(self.vdf, "wb") as f:
@@ -382,7 +381,6 @@ class TestSteamGrid(Case):
 
     def test_restart_steam_leaves_frameloads_own_tile_alone_when_it_is_there(self):
         from frameload.manager.installed import InstalledManager
-        from frameload.system import steam_session
         app = os.path.join(self.tmp, "FrameLoad")
         os.makedirs(os.path.join(app, "frameload"))
         open(os.path.join(app, "run.sh"), "w").close()
