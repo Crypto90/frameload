@@ -222,6 +222,20 @@ class TestViewers(unittest.TestCase):
         self.assertIsNone(feed.get(timeout=5))
         self.wait_until(lambda: not group(self.procs[0]))
 
+    def test_an_encoder_that_hangs_is_replaced_when_a_viewer_connects_again(self):
+        self.script = f"cd {self.tmp}; cat init fragment; while [ ! -e end ]; do sleep 0.01; done"
+        with patch.object(live, "STALLED", 0.3):
+            old = self.watch()[2]
+            self.watch()  # it has just begun: both watch the same one
+            self.assertEqual(len(self.procs), 1)
+            time.sleep(0.5)  # SteamVR's view went away, and the server ended both after 30 s without a picture
+            _, gop, _ = self.watch()
+            self.assertEqual((len(self.procs), gop), (2, [self.fragment]))
+            self.assertIsNone(old.get(timeout=3))
+            self.watch()
+            self.assertEqual(len(self.procs), 2)
+        self.wait_until(lambda: self.procs[0].poll() is not None)
+
     def test_a_viewer_who_keeps_up_gets_everything_up_to_the_end(self):
         self.script = f"cd {self.tmp}; cat init fragment; sleep 0.5; cat fragment fragment"
         feed = self.watch()[2]
