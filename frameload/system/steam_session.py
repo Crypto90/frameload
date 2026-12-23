@@ -121,12 +121,15 @@ def note_moved(old_script: str, launch_script: str, title: str = "") -> None:
         gone.pop(launch_script, None)
 
 
-def note_removed(launch_script: str) -> None:
-    """Records that a game's tile was removed, with the ones it had before the game was moved."""
+def note_removed(launch_script: str, title: Optional[str] = None) -> None:
+    """Records that a game's tile was removed, with the ones it had before the game was moved. title: its name, None
+    when no list had one: then Steam shows nothing either, unless FrameLoad knows better (a copy has no tile)."""
     with _state() as data:
         now, gone = time.time(), _gone(data)
-        entry = data.pop(launch_script, None) or {}
-        gone[launch_script] = {"to": "", "title": entry.get("title", ""), "time": now, "first": entry.get("first", 0)}
+        entry = data.pop(launch_script, None) or gone.get(launch_script) or {}  # there already: Steam had brought it back
+        if entry or title is not None:
+            gone[launch_script] = {"to": "", "title": entry.get("title") or title or "", "time": now,
+                                   "first": entry.get("first", 0)}
         for other in gone.values():
             if other.get("to") == launch_script:
                 other.update(to="", time=now)

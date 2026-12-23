@@ -579,9 +579,9 @@ def unregister_game_from_steam(launch_script_path: str, appid: Optional[int] = N
     """Removes a shortcut and its grid artwork from all Steam users. Why an account still has it goes to problems."""
     from . import steam_session
     exes = {f'"{path}"' for path in (launch_script_path, *steam_session.former_scripts(launch_script_path))}
-    any_removed, users = False, get_steam_users()
+    any_removed, title = False, None
 
-    for user in users:
+    for user in get_steam_users():
         try:
             gone = _remove_where(list_of(user), lambda entry: _get(entry, "Exe") in exes)
         except (OSError, VdfError) as e:
@@ -589,9 +589,9 @@ def unregister_game_from_steam(launch_script_path: str, appid: Optional[int] = N
                 problems.append(_why(e))
             continue
         any_removed = any_removed or bool(gone)
+        title = title or (str(_get(gone[0], "appname")) if gone else None)
         _remove_pictures(user, [appid or 0, *_ids(gone)])
-    if users:
-        steam_session.note_removed(launch_script_path)
+    steam_session.note_removed(launch_script_path, title)
     return any_removed
 
 

@@ -383,6 +383,16 @@ class TestSteamWritesItsListBack(SteamCase):
         self.exit()
         steam_session.settle()
         self.assertEqual(self.names(), ["Mine"])
+        os.remove(steam_session.STATE_FILE)  # one installed before FrameLoad kept such records
+        self.game(self.internal)
+        self.put([{"appid": 9, "appname": "Old one", "Exe": f'"{folder}/launch.sh"'}])
+        self.start(ago=100)
+        Uninstaller.uninstall(PKG)
+        self.assertEqual(steam_session.status()["removed"], ["Old one"])
+        self.exit()
+        steam_session.settle()
+        steam_session.settle()
+        self.assertEqual([e["title"] for e in json.loads(read(steam_session.STATE_FILE))[steam_session.GONE].values()], ["Old one"])
 
     def test_a_game_steam_never_knew_needs_no_restart_when_it_goes(self):
         self.put([])
@@ -390,6 +400,14 @@ class TestSteamWritesItsListBack(SteamCase):
         self.register(self.game(self.internal))
         self.assertTrue(steam_session.status()["restart_needed"])
         Uninstaller.uninstall(PKG)
+        self.assertFalse(steam_session.status()["restart_needed"])
+
+    def test_uninstalling_a_copy_leaves_the_tile_and_asks_for_nothing(self):
+        folder, ident = self.installed()
+        shutil.copytree(folder, os.path.join(self.card(), PKG))
+        res = Uninstaller.uninstall(PKG, device_id="ext_SD")
+        self.assertIn("Only the copy", res["warning"])
+        self.assertEqual(self.tiles()[0], (f"{folder}/launch.sh", ident))
         self.assertFalse(steam_session.status()["restart_needed"])
 
     def test_a_game_that_was_moved_and_then_uninstalled(self):
