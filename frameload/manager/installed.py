@@ -346,6 +346,7 @@ class InstalledManager:
                         "compat": dep.get("compat", {}) if isinstance(dep.get("compat"), dict) else {},
                         "port_failed": bool(dep.get("port_failed", False)),
                         "port_error": dep.get("port_error", ""),
+                        "old_adapter": bool(dep.get("old_adapter")),  # porting.note_old_adapters
                         # Which app source it came from ({"source": "file"} for a file); None for installs
                         # made before FrameLoad recorded it.
                         "origin": dep.get("origin") if isinstance(dep.get("origin"), dict) else None,

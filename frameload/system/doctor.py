@@ -69,6 +69,25 @@ def _steamvr_settings() -> Dict[str, str]:
     return _check("SteamVR refresh rate", OK, "SteamVR's per-game settings answer: each game gets its refresh rate.")
 
 
+def _keep_awake() -> Dict[str, str]:
+    """Whether SteamOS keeps the promise Keep Awake is built on: seen on this headset, not assumed (power.history)."""
+    from . import power
+
+    if not power.KeepAwake.available():
+        return _check("Keep Awake", WARN, "This system has no systemd-inhibit, so FrameLoad cannot keep it awake.")
+    seen = power.history()
+    if seen["slept"]:
+        return _check("Keep Awake", WARN,
+                      f"The headset slept for {seen['slept'] / 60:.0f} min in all although FrameLoad kept it awake. If you did not "
+                      "send it to sleep yourself, choose a longer time until sleep in Steam's settings before long "
+                      "downloads, and please report this.")
+    if seen["held"] >= 1800:
+        return _check("Keep Awake", OK, f"Kept the headset awake for {seen['held'] / 60:.0f} min so far; it never slept meanwhile.")
+    return _check("Keep Awake", INFO, "Not used for long yet, so FrameLoad cannot tell whether it works on this headset. To "
+                                      "try it: choose a short time until sleep in Steam's settings, press Until I Switch It "
+                                      "Off under System > Keep Awake, leave the headset for longer than that, then run this again.")
+
+
 def run_checks() -> Dict[str, Any]:
     checks: List[Dict[str, str]] = []
     osr = get_os_release()
@@ -161,11 +180,18 @@ def run_checks() -> Dict[str, Any]:
     if port.get("version"):
         try:
             from ..installer import framebridge_patch
+            from ..installer.porting import _version_tuple, note_old_adapters
             build = framebridge_patch.find_build(port["version"])
-            checks.append(_check("FrameBridge fixes", OK if build else INFO,
-                                 f"FramePort {port['version']} ports with FrameLoad's fixes ({build['tag']})." if build else
-                                 f"No build of FrameLoad's fixes for FramePort {port['version']} yet (one is made within a "
-                                 "day of a FramePort release); games port with FramePort's own adapter meanwhile."))
+            old = note_old_adapters(port["version"])
+            own_fix = _version_tuple(port["version"]) >= framebridge_patch.OWN_FIX_SINCE
+            checks.append(_check("FrameBridge fixes", OK if build or own_fix else INFO,
+                                 (f"FramePort {port['version']} ports with FrameLoad's fixes ({build['tag']})." if build else
+                                  f"FramePort {port['version']} has the fix for games that stop at their loading screen itself."
+                                  if own_fix else
+                                  f"FramePort {port['version']} is too old for the fix of games that stop at their loading "
+                                  "screen; FrameLoad updates it by itself.")
+                                 + (f" Ported with FrameLoad's older one: {', '.join(old)}. If one crashes while it loads, "
+                                    "press Port Again on its page." if old else "")))
         except Exception as e:
             checks.append(_check("FrameBridge fixes", WARN, str(e)))
     venv_ok = all(importlib.util.find_spec(m) for m in ("venv", "ensurepip"))
@@ -174,6 +200,8 @@ def run_checks() -> Dict[str, Any]:
 
     store = storage_info()
     checks.append(_check("Storage", OK if store["free_gb"] >= 5 else WARN, f"{store['free_gb']} GB free in {HOME}."))
+
+    checks.append(_keep_awake())
 
     cameras = _cameras()
     checks.append(_check("Cameras", INFO,

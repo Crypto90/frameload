@@ -97,6 +97,12 @@ class TestKeepAwake(unittest.TestCase):
     def setUp(self):
         FakeInhibitor.started = []
         power.KeepAwake._proc, power.KeepAwake._reason, power.KeepAwake.manual_until = None, "", 0.0
+        power.KeepAwake._since = None
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        p = patch.object(power, "HISTORY_FILE", os.path.join(tmp, "keep_awake.json"))
+        p.start()
+        self.addCleanup(p.stop)
         self.addCleanup(power.KeepAwake._release)
 
     def test_held_while_busy_and_released_after(self):
@@ -120,6 +126,32 @@ class TestKeepAwake(unittest.TestCase):
             power.KeepAwake.set_manual(0)
             power.KeepAwake.update("")
             self.assertFalse(power.KeepAwake.status()["held"])
+
+    def test_it_sees_whether_the_headset_slept_all_the_same(self):
+        from frameload.system import doctor
+        clock = {"asleep": 500.0, "now": 1000.0}  # it slept before, too: that says nothing
+
+        def look():
+            power.KeepAwake.update("Downloading Beat Saber")
+            return doctor._keep_awake()["state"]
+        with patch.object(power.shutil, "which", return_value="/usr/bin/systemd-inhibit"), \
+                patch.object(power.subprocess, "Popen", FakeInhibitor), \
+                patch.object(power, "asleep_seconds", side_effect=lambda: clock["asleep"]), \
+                patch.object(power.time, "monotonic", side_effect=lambda: clock["now"]):
+            self.assertEqual(look(), "info")
+            clock["now"] += 3600
+            power.KeepAwake.update("")
+            self.assertEqual(power.history(), {"held": 3600.0, "slept": 0.0, "last_slept": 0.0})
+            self.assertEqual(doctor._keep_awake()["state"], "ok")
+            clock["asleep"] += 900  # slept with nothing held: as it should
+            self.assertEqual(look(), "ok")
+            clock["asleep"] += 1200
+            clock["now"] += 10
+            self.assertEqual(look(), "warn")  # known at once, not only when the download ends
+            self.assertIn("20 min", doctor._keep_awake()["detail"])
+            clock["now"] += 50
+            power.KeepAwake.update("")
+            self.assertEqual((power.history()["held"], power.history()["slept"]), (3660.0, 1200.0))  # counted once
 
     def test_without_systemd_inhibit_nothing_is_held(self):
         with patch.object(power.shutil, "which", return_value=None):
