@@ -455,6 +455,7 @@ class Downloader:
                 task.status = "waiting"
                 task.status_detail = str(error)
                 task.retry_at = time.monotonic() + RETRY_LATER[min(max(task.retries - QUICK_TRIES, 0), len(RETRY_LATER) - 1)]
+                self._remember()  # a restart now is no restart during the download
                 return
         self._failed(task, error)
 

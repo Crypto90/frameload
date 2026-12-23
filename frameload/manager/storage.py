@@ -851,7 +851,7 @@ class StorageManager:
             if new_id and dep.get("kind", "quest") in ("quest", "flat") and TuningManager.writes_launcher(dep):
                 TuningManager.apply_tuning_to_game(dep["package"], dep=dep)
             elif new_id and os.path.isfile(launch_script):
-                with open(launch_script, "r", encoding="utf-8") as f:
+                with open(launch_script, "r", encoding="utf-8", errors="surrogateescape") as f:
                     text = f.read()
                 StorageManager._write_launcher(launch_script, re.sub(rf"\bSteamAppId={was}\b", f"SteamAppId={dep['appid']}", text))
             StorageManager._write_record(dep, drive, **new_id)
@@ -880,7 +880,7 @@ class StorageManager:
         launch_script = os.path.join(dep["anchor"], "launch.sh")
         text = ""
         if os.path.isfile(launch_script) and not (lepton and dep.get("installed_by", "frameload") == "frameload"):
-            with open(launch_script, "r", encoding="utf-8") as f:
+            with open(launch_script, "r", encoding="utf-8", errors="surrogateescape") as f:  # a file name in it can be any bytes
                 text = f.read()
         old = next((q for q in map(shlex.quote, filter(None, places)) if q in text), "")
         if old:
@@ -891,7 +891,7 @@ class StorageManager:
 
     @staticmethod
     def _write_launcher(launch_script: str, text: str) -> None:
-        with open(launch_script + ".tmp", "w", encoding="utf-8", newline="\n") as f:
+        with open(launch_script + ".tmp", "w", encoding="utf-8", errors="surrogateescape", newline="\n") as f:
             f.write(text)
         os.chmod(launch_script + ".tmp", 0o755)
         os.replace(launch_script + ".tmp", launch_script)  # one that is running keeps reading the old file

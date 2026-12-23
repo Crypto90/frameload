@@ -7,6 +7,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+import zipfile
 import zlib
 from unittest.mock import patch
 
@@ -14,9 +15,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from axml_builder import LABEL_RES_ID, build_arsc, build_axml, manifest, ref, write_apk  # noqa: E402
 
-from frameload.installer.apk_analysis import inspect_apk  # noqa: E402
+from frameload.installer.apk_analysis import headset_identity, inspect_apk  # noqa: E402
+from frameload.installer.artwork import extract_apk_icon  # noqa: E402
 from frameload.installer.axml import AxmlError, read_manifest, resolve_string_resource  # noqa: E402
 from frameload.installer.lepton_quest import LeptonInstaller  # noqa: E402
+from frameload.installer.package_loader import PackageLoader  # noqa: E402
 
 VR = "com.oculus.intent.category.VR"
 INFO = "android.intent.category.INFO"
@@ -207,6 +210,27 @@ class TestCompatVerdict(unittest.TestCase):
             self.assertFalse(inspect_apk(path).manifest_parsed)
         with patch("zipfile.ZipFile.read", side_effect=zlib.error("bad data")):
             self.assertFalse(inspect_apk(path).manifest_parsed)
+
+    def test_nothing_huge_is_unpacked_into_memory(self):
+        """1 MB of a ZIP can be gigabytes: more than the headset has."""
+        path = self.apk(manifest_node=manifest("org.example.big", label=ref(LABEL_RES_ID)), arsc=build_arsc("Big"),
+                        libs=["libframe_settings.so"])
+        with zipfile.ZipFile(path, "a") as archive:
+            archive.writestr("lib/arm64-v8a/libopenxr_loader.so", "Meta Quest 3" * 10)
+        bundle = os.path.join(self.tmp, "app.xapk")
+        with zipfile.ZipFile(bundle, "w") as archive:
+            archive.write(path, "a.apk")
+            archive.writestr("manifest.json", '{"package_name": "org.example.big"}')
+        read, unpacked = zipfile.ZipFile.read, []
+        limits = {name: 10 for name in ("MAX_MANIFEST_BYTES", "MAX_RESOURCES_BYTES", "MAX_LIBRARY_BYTES")}
+        with patch.multiple("frameload.installer.apk_analysis", **limits), \
+                patch("frameload.installer.package_loader.MAX_MANIFEST_BYTES", 10), \
+                patch("zipfile.ZipFile.read", lambda archive, name: unpacked.append(name) or read(archive, name)):
+            inspect_apk(path)
+            headset_identity(path)
+            extract_apk_icon(path, os.path.join(self.tmp, "art"))
+            self.assertEqual(PackageLoader.inspect_source(bundle)["primary_entry"], "a.apk")
+        self.assertEqual(unpacked, [])
 
     def test_pictures_that_cannot_be_made_do_not_fail_the_install(self):
         path = self.apk(manifest_node=manifest("org.example.art"))

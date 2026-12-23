@@ -129,6 +129,10 @@ def member_path(info: zipfile.ZipInfo) -> str:
     return "/".join(parts)
 
 
+def _is_folder(info: zipfile.ZipInfo) -> bool:
+    return info.is_dir() or info.create_system != 3 and info.filename.endswith("\\")
+
+
 def unpack(archive_path: str, dest: str) -> None:
     """Unpacks a ZIP the player chose into the empty folder dest, with the marks of what can be started. Nothing lands
     outside it, and no links are made: a link to a file of the ZIP (libraries have them) becomes that file."""
@@ -147,7 +151,7 @@ def unpack(archive_path: str, dest: str) -> None:
                     links[path] = os.fsdecode(archive.read(info))
                 continue
             target = os.path.join(dest, path)
-            if info.is_dir() or not path:
+            if _is_folder(info) or not path:
                 os.makedirs(target, exist_ok=True)
                 continue
             os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -175,7 +179,7 @@ def contents(source: str) -> Iterator[List[Item]]:
     if not os.path.isdir(source):
         with open_zip(source) as archive:
             yield [Item(member_path(info), info.file_size, info.external_attr >> 16, _reader(archive.open, info))
-                   for info in archive.infolist() if not info.is_dir() and not stat.S_ISLNK(info.external_attr >> 16)]
+                   for info in archive.infolist() if not _is_folder(info) and not stat.S_ISLNK(info.external_attr >> 16)]
         return
     items = []
     for root, _, names in os.walk(source):
@@ -183,6 +187,8 @@ def contents(source: str) -> Iterator[List[Item]]:
             full = os.path.join(root, name)
             with contextlib.suppress(OSError):  # a link that leads nowhere
                 info = os.stat(full)
+                if not stat.S_ISREG(info.st_mode):  # reading a pipe waits for ever
+                    continue
                 items.append(Item(os.path.relpath(full, source), info.st_size, info.st_mode, _reader(open, full)))
     yield items
 
@@ -246,6 +252,7 @@ def settle(prefix: str, name: str, source: str, found: List[Item], program: str 
     found: the files that can be started, the best first. program: the one the player chose. An app that is installed
     goes on with the one it has. alone: the source is a single file, so its content tells what it is."""
     from ..manager.installed import InstalledManager
+    from ..system import steam_session
     mains = [item.path for item in found]
     kept = mains if found[0].is_tool else [item.path for item in found if not item.is_tool]
     if program and program not in mains:
@@ -256,9 +263,14 @@ def settle(prefix: str, name: str, source: str, found: List[Item], program: str 
     if not clean.strip("_"):  # not a letter FrameLoad can use, so all such names had one id up to v1.6.1
         first = f"{prefix}.app_{hashlib.sha256(os.fsencode(name)).hexdigest()[:8]}"
         ids.append(first)
-    free, others = "", []
+    free, others, away = "", [], steam_session.out_of_reach()
     for package in ids + [f"{first}_{n}" for n in range(2, SAME_NAME_MAX + 1)]:
         dep = InstalledManager.get_game(package) if is_valid_package(package) else None
+        if not dep and package in away:  # with one id, only one of the two is shown once its card is back
+            if replaces == package:
+                raise ValueError(f"{away[package]} is on a drive that is not connected. Connect it, then try again.")
+            others.append({"package": package, "title": away[package], "device_name": ""})
+            continue
         if not dep:
             free = free or (package if package != ids[0] or package == first else "")
             continue

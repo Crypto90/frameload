@@ -26,6 +26,7 @@ ARM64 = "arm64-v8a"
 MANIFEST = "AndroidManifest.xml"
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 MAX_RESOURCES_BYTES = 256 * 1024 * 1024
+MAX_LIBRARY_BYTES = 256 * 1024 * 1024
 
 # Apps that verify their own signing certificate. Porting re-signs the APK, so they stop at their
 # loading screen. Getting past that would mean defeating the app's tamper check, which neither
@@ -209,7 +210,7 @@ def headset_identity(apk_path: str) -> str:
                         if f"lib/{abi}/{DISPATCHER_LIB}" in names), "")
             if not lib or not any(f"lib/{ARM64}/{fb}" in names for fb in FRAMEBRIDGE_LIBS):
                 return ""
-            data = zf.read(lib)
+            data = read_member(zf, lib, MAX_LIBRARY_BYTES)
     except (OSError, zipfile.BadZipFile, KeyError):
         return ""
     for name, key in HEADSET_NAMES:

@@ -294,7 +294,7 @@ class PackageLoader:
             manifest_info = {}
             if "manifest.json" in namelist:
                 try:
-                    raw = zf.read("manifest.json")
+                    raw = read_member(zf, "manifest.json", MAX_MANIFEST_BYTES)
                     manifest_info = dict(json.loads(raw.decode("utf-8", errors="replace")))
                 except Exception:
                     pass
@@ -460,7 +460,10 @@ class PackageLoader:
                         log("Installing the ported build...")
                         res = LeptonInstaller.install_quest_game(apk_path=apk, **app)
                         if unported and res["framebridge"]:
-                            porting.keep_original(unported, res["base"])
+                            try:
+                                porting.keep_original(unported, res["base"])
+                            except OSError as e:  # the app is installed: a full drive must not make it look failed
+                                log(f"The untouched APK could not be kept for a later port: {e}")
                         log(f"Done: {res['compat'].get('label', '')}")
                 else:
                     res = LeptonInstaller.install_quest_game(apk_path=info["primary_apk"], **app)

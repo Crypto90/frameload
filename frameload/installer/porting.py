@@ -30,7 +30,7 @@ import zipfile
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from ..config import CACHE_DIR, FRAMELOAD_DIR, Config
-from ..system.fsutil import GameBusy, is_recent
+from ..system.fsutil import GameBusy, game_change, is_recent
 from . import placing
 from .apk_analysis import inspect_apk
 
@@ -415,11 +415,17 @@ def _is_original_of(original: str, current: str) -> bool:
 
 
 def keep_original(apk_path: str, base: str) -> None:
-    """Keeps the untouched APK of a ported game: a later FramePort may port it better."""
+    """Keeps the untouched APK of a ported game: a later FramePort may port it better. It is there whole or not at all:
+    a cut off one takes room for nothing."""
     original = os.path.join(base, UNPORTED_APK)
     with contextlib.suppress(FileNotFoundError):
         os.remove(original)
-    _link_or_copy(apk_path, original)
+    try:
+        _link_or_copy(apk_path, original + placing.INCOMING)
+        os.replace(original + placing.INCOMING, original)
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(original + placing.INCOMING)
 
 
 def port_installed_game(package: str, log: Log) -> Dict[str, Any]:
@@ -442,21 +448,23 @@ def port_installed_game(package: str, log: Log) -> Dict[str, Any]:
 
     ported = port_apk(source, package, log)
 
-    # Converting takes minutes: what was built from an APK that is gone by now must not replace the present one.
-    now = InstalledManager.get_game(package)
-    if not now or now.get("time") != dep.get("time") or now.get("anchor") != dep.get("anchor"):
+    try:
+        # Held from this look to the last file: an update that ends in between must not be replaced by the version before.
+        with game_change(package, "updated", wait=placing.WAIT):
+            # Converting takes minutes: what was built from an APK that is gone by now must not replace the present one.
+            now = InstalledManager.get_game(package)
+            if not now:
+                raise PortingError(f"{dep.get('title', package)} was uninstalled while it was being ported.")
+            if now.get("time") != dep.get("time") or now.get("anchor") != dep.get("anchor"):
+                raise GameBusy(f"{dep.get('title', package)} was updated or moved while it was being ported. Port it again.")
+            if source == current:
+                keep_original(current, base)
+            log("Installing the ported build...")
+            result = LeptonInstaller.install_quest_game(
+                package_name=package, title=dep.get("title", package), apk_path=ported,
+                target_anchor=os.path.dirname(anchor), device_id=dep.get("device_id", "internal"))
+    finally:
         shutil.rmtree(os.path.dirname(ported), ignore_errors=True)
-        if not now:
-            raise PortingError(f"{dep.get('title', package)} was uninstalled while it was being ported.")
-        raise GameBusy(f"{dep.get('title', package)} was updated or moved while it was being ported. Port it again.")
-
-    if source == current:
-        keep_original(current, base)
-    log("Installing the ported build...")
-    result = LeptonInstaller.install_quest_game(
-        package_name=package, title=dep.get("title", package), apk_path=ported,
-        target_anchor=os.path.dirname(anchor), device_id=dep.get("device_id", "internal"))
-    shutil.rmtree(os.path.dirname(ported), ignore_errors=True)
     log(f"Done: {result['compat'].get('label', '')}")
     return result
 
@@ -522,8 +530,10 @@ def headset_of(dep: Dict[str, Any]) -> str:
     from .apk_analysis import headset_identity
 
     if "headset" not in dep:
-        base = dep.get("base") or dep.get("anchor") or ""
-        dep["headset"] = headset_identity(os.path.join(base, "lepton-app", "game.apk"))
+        apk = os.path.join(dep.get("base") or dep.get("anchor") or "", "lepton-app", "game.apk")
+        if not os.path.isfile(apk):
+            return ""  # on a card that is out (FramePort keeps files there): asked again once it is back
+        dep["headset"] = headset_identity(apk)
         try:
             _set_flags(dep["package"], headset=dep["headset"])
         except (OSError, KeyError):
@@ -591,6 +601,8 @@ def note_old_adapters(frameport_version: str) -> List[str]:
             continue
         if "old_adapter" not in dep:
             apk = os.path.join(dep.get("base") or dep.get("anchor") or "", "lepton-app", "game.apk")
+            if not os.path.isfile(apk):
+                continue  # on a card that is out, as in headset_of
             dep["old_adapter"] = framebridge_patch.has_patch(apk, framebridge_patch.OUR_MARKER)
             try:
                 _set_flags(game["package"], old_adapter=dep["old_adapter"])

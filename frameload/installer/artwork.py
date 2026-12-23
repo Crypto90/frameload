@@ -196,12 +196,13 @@ def slot_sources(output_dir: str, package_name: str, title: str = "") -> Dict[st
 def extract_apk_icon(apk_path: str, output_dir: str) -> Optional[str]:
     """Saves the app's own launcher icon from its APK as apk_icon.png/.webp (the sharpest raster
     version; for an adaptive icon its foreground layer). None when the APK has no usable icon."""
+    from .apk_analysis import MANIFEST, MAX_MANIFEST_BYTES, MAX_RESOURCES_BYTES, read_member
     from .axml import parse_axml, read_manifest, resource_files, ResRef
     try:
         with zipfile.ZipFile(apk_path) as zf:
             names = set(zf.namelist())
-            arsc = zf.read("resources.arsc") if "resources.arsc" in names else b""
-            manifest = read_manifest(zf.read("AndroidManifest.xml"))
+            arsc = read_member(zf, "resources.arsc", MAX_RESOURCES_BYTES) if "resources.arsc" in names else b""
+            manifest = read_manifest(read_member(zf, MANIFEST, MAX_MANIFEST_BYTES))
             paths: List[str] = []
             if manifest.icon_ref and arsc:
                 paths = [p for _, p in resource_files(arsc, manifest.icon_ref)]
@@ -219,7 +220,7 @@ def extract_apk_icon(apk_path: str, output_dir: str) -> Optional[str]:
             if not best and arsc:
                 for xml in (p for p in paths if p.endswith(".xml") and p in names):
                     try:
-                        root = parse_axml(zf.read(xml))
+                        root = parse_axml(read_member(zf, xml, MAX_MANIFEST_BYTES))
                     except ValueError:
                         continue
                     layer = root.find("foreground")

@@ -144,6 +144,16 @@ def titles_of(launch_script: str) -> List[str]:
     return _titles(_load().get(launch_script) or {})
 
 
+def out_of_reach() -> Dict[str, str]:
+    """package -> name of the games with a tile that are on a card or USB drive which is not connected."""
+    found = {}
+    for script, entry in _load().items():
+        library, package = os.path.split(os.path.dirname(script))
+        if script != GONE and os.path.basename(library) == "quest-frame" and not os.path.isdir(os.path.dirname(library)):
+            found[package] = str(entry.get("title") or package)
+    return found
+
+
 def apply_changes(launch_script: str = "") -> bool:
     """Moves and removes the tiles that a Steam which was running at the time wrote back, of one game (its launcher now)
     or of all. Lasting only while Steam is stopped, or until it exits. True when there were any."""
