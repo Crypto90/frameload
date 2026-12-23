@@ -29,6 +29,7 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fil
 
 # GitHub allows 60 anonymous API requests an hour per address; the dashboard asks far more often.
 CHECK_INTERVAL = 6 * 3600
+RETRY_INTERVAL = 300  # after a check that did not work
 _check_cache: Dict[str, Any] = {"time": 0.0, "data": None}
 
 
@@ -104,9 +105,11 @@ class UpdateManager:
     def check_app_update(force: bool = False) -> Dict[str, Any]:
         """Checks GitHub releases and git remote for FrameLoad application updates.
 
-        The answer is reused for six hours unless force is set (the user pressed Check)."""
-        if not force and _check_cache["data"] and time.time() - _check_cache["time"] < CHECK_INTERVAL:
-            return dict(_check_cache["data"])
+        The answer is reused for six hours unless force is set (the user pressed Check). One with "error" says that
+        GitHub could not be asked ("checked" is False then): it is asked again after five minutes."""
+        known = _check_cache["data"]
+        if not force and known and time.time() - _check_cache["time"] < (RETRY_INTERVAL if known.get("error") else CHECK_INTERVAL):
+            return dict(known)
         result = UpdateManager._check_app_update_now()
         _check_cache.update(time=time.time(), data=result)
         return dict(result)
@@ -125,6 +128,7 @@ class UpdateManager:
         download_url = ""
         checksums_url = ""
         commits_behind = 0
+        error = ""
 
         # 1. Query GitHub Releases API
         api_url = f"{GITHUB_API_BASE}/repos/{REPO_OWNER}/{REPO_NAME}/releases/latest"
@@ -154,10 +158,11 @@ class UpdateManager:
                         elif asset.get("name", "") == "SHA256SUMS":
                             checksums_url = asset.get("browser_download_url", "")
         except urllib.error.HTTPError as e:
-            if e.code != 404:
+            if e.code != 404:  # 404: nothing has been released yet
                 print(f"[FrameLoad] Could not check GitHub releases: {e}")
+                error = f"GitHub answered with an error (HTTP {e.code})."
         except Exception as e:
-            pass
+            error = f"GitHub could not be reached: {getattr(e, 'reason', None) or e}"
 
         # 2. If running from Git, check if remote main has newer commits
         if is_git:
@@ -195,6 +200,8 @@ class UpdateManager:
             "checksums_url": checksums_url,
             "is_git": is_git,
             "commits_behind": commits_behind,
+            "checked": not error,
+            "error": error,
         }
 
     @staticmethod

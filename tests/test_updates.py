@@ -7,6 +7,7 @@ import stat
 import subprocess
 import tempfile
 import unittest
+import urllib.error
 from unittest.mock import MagicMock, patch
 
 from frameload.manager import updates
@@ -28,6 +29,39 @@ class TestUpdateManager(unittest.TestCase):
         self.assertIn("current_version", res)
         self.assertIn("latest_version", res)
         self.assertIn("is_git", res)
+
+    def test_a_check_that_did_not_work_is_no_up_to_date(self):
+        release = MagicMock(status=200)
+        release.__enter__.return_value = release
+        release.read.return_value = b'{"tag_name": "v0.0.1"}'
+        answers = []
+
+        def ask(request, timeout=0):
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        clock = [1000.0]
+        with patch.object(updates.urllib.request, "urlopen", side_effect=ask), patch.object(updates, "ROOT_DIR", tempfile.gettempdir()), \
+                patch.object(updates.time, "time", side_effect=lambda: clock[0]), \
+                patch.dict(updates._check_cache, {"time": 0.0, "data": None}):
+            answers[:] = [urllib.error.URLError("no route to host")]
+            res = UpdateManager.check_app_update()
+            self.assertIn("no route to host", res["error"])
+            self.assertEqual((res["checked"], res["has_update"], res["is_git"]), (False, False, False))
+            self.assertEqual(res["latest_version"], res["current_version"])
+            clock[0] += 60  # not asked again right away
+            self.assertFalse(UpdateManager.check_app_update()["checked"])
+            clock[0] += 300
+            answers[:] = [release]
+            res = UpdateManager.check_app_update()
+            self.assertEqual((res["checked"], res["error"], res["latest_version"]), (True, "", "0.0.1"))
+            clock[0] += 5 * 3600  # an answer is good for six hours
+            self.assertTrue(UpdateManager.check_app_update()["checked"])
+            answers[:] = [urllib.error.HTTPError("https://api.example", 403, "rate limit", {}, None)]
+            self.assertIn("HTTP 403", UpdateManager.check_app_update(force=True)["error"])
+            answers[:] = [urllib.error.HTTPError("https://api.example", 404, "no release", {}, None)]
+            self.assertEqual(UpdateManager.check_app_update(force=True)["error"], "")
 
     @patch("frameload.manager.installed.InstalledManager.list_installed")
     def test_check_game_updates_mock(self, mock_list):
