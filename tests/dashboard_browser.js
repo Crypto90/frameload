@@ -58,6 +58,122 @@ const change = (page, path, edit) => page.route((u) => u.pathname === path, asyn
   await route.fulfill({ response, json: edit(data) || data });
 });
 
+// A library with something of everything: BETA has to be ported and that failed, GAMMA cannot run, ALPHA has an update.
+const [ALPHA, BETA] = ["com.studio.alpha", "com.studio.beta"];
+async function mixedLibrary(page, newFrameLoad = true) {
+  await change(page, "/api/installed", (d) => {
+    const game = Object.fromEntries(d.games.map((g) => [g.package, g]));
+    game[GAMMA].compat = { level: "blocked", label: "Cannot run on Steam Frame", issues: [{ severity: "error", message: "It needs a Meta library." }] };
+    Object.assign(game[BETA], { compat: { level: "needs_port", label: "Needs porting" }, port_failed: true, port_error: "Signed twice." });
+    game[ALPHA].community = { status: "partial", label: "Partly works", note: "Stutters", url: "https://frameload.crypto90.de/game/x" };
+    game[ALPHA].last_session = { abnormal: true, end: 5 };
+  });
+  await answer(page, "/api/updates", { app: { has_update: newFrameLoad, current_version: "1.0.0", latest_version: "1.0.1", is_git: false },
+    games: { updates_count: 1, games: [{ package: ALPHA, title: "Alpha Arena", new_version: "1.4", size_formatted: "2 GB" }] } });
+  const task = (status, more) => ({ id: status, status, status_detail: "", game: { name: `A game that is ${status}`, package_name: `x.${status}` }, progress_percent: 40,
+    downloaded_formatted: "1 GB", total_formatted: "3 GB", speed_formatted: "5 MB/s", eta_seconds: 4884, ...more });
+  await answer(page, "/api/downloads", { pending_links: [], porting_job: null,
+    tasks: ["downloading", "queued", "paused", "waiting", "waiting_for_game", "installing", "completed", "canceled", "error"].map((status) => task(status)) });
+  await page.route((u) => u.pathname.startsWith("/api/sessions/"), (route) => route.fulfill({ json: { exists: true, client_local: true, copy_text: "x", excerpt: ["a line"], lines: ["a line"],
+    findings: [{ severity: "error", title: "It crashed", advice: "Try again." }], record: { package: ALPHA, title: "Alpha Arena", headline: "It crashed", outcome: "crashed", end: 5, cause: "It crashed" } } }));
+  await answer(page, "/api/access/devices", { local: true, addresses: [], devices: [{ id: "a", label: "A phone", created: 5 }] });
+}
+
+// Every tab and every dialog; what each function leaves open is closed before the next one.
+const later = (ms = 0) => `await new Promise((r) => setTimeout(r, ${ms}));`;
+const PLACES = {
+  "a running game": `goToTab("library"); state.installed.find((g) => g.package === "${ALPHA}").is_running = true; state.play.dismissed.add("${ALPHA}");
+    renderPortingJob({ id: "p", kind: "port", package: "${BETA}", status: "running", step: 0, progress: 43, steps: ["One"] }); renderInstalledGrid(); renderStopChip();`,
+  library: 'await loadInstalled(); goToTab("library")', catalog: 'goToTab("catalog")', sideload: 'goToTab("sideload")', downloads: 'goToTab("downloads")',
+  storage: `goToTab("storage"); document.querySelector('#storage-games-list [aria-checked="false"]').click(); toggleStorageMenu();`,
+  system: 'goToTab("system"); await runDoctor(); await showPairingCode();',
+  "game page": `openGameModal("${ALPHA}", "installed"); openModalMods();`, "page of a game that cannot run": `openGameModal("${GAMMA}", "installed")`,
+  "page in Browse": 'openGameModal(state.catalog.items[0].id, "catalog")', "now playing": `openPlayOverlay("${ALPHA}")`,
+  settings: `await openTuningModal("${ALPHA}")`, defaults: "await openGlobalTuningModal(); await openTuningModal('__global__');",
+  files: "await openFileBrowser()", "what happened": `await openSessionDialog("${ALPHA}")`, "launch log": `await openLogModal("${ALPHA}")`,
+  porting: "openPortingModal()", "install drive": `chooseInstallDrive("A game", 5); ${later(150)}`, sources: "openAppSourcesModal()",
+  question: 'confirmDialog("Uninstall it?", "Its saves stay.", { yes: "Uninstall", danger: true }); 0', mirror: "openMirrorModal()", update: "openUpdateModal()",
+  "uninstall FrameLoad": "openUninstallAppModal()", "clean cache": "openCleanCacheModal()", "uninstall games": "openBatchUninstallModal()",
+};
+const goTo = async (page, code) => {
+  await page.evaluate(() => {
+    document.querySelectorAll(".modal-backdrop.open").forEach((m) => closeDialog(m.id));
+    document.getElementById("storage-dropdown-menu").classList.remove("open");
+    state.play.pkg = null;
+  });
+  await page.evaluate(`(async () => { ${code}; ${later(20)} })()`);
+};
+
+const atOnce = "*, ::before, ::after { transition: none !important; animation: none !important }";
+
+// What is wrong with the controls that can be reached now: too low for a laser or a finger, without a name, off the page.
+const controlFaults = () => {
+  const faults = [], width = document.documentElement.clientWidth;
+  const text = (el) => (!el ? "" : el.checkVisibility() ? el.innerText : el.textContent).trim();
+  if (document.documentElement.scrollWidth > width) faults.push(`the page is ${document.documentElement.scrollWidth} px wide`);
+  for (const el of gamepadNav.getFocusableCandidates()) {
+    if (el.closest("[inert]")) continue;
+    const label = ["checkbox", "radio"].includes(el.type) && el.closest("label");  // the whole label is pressed
+    const box = (label || el).getBoundingClientRect();
+    const id = el.id ? `#${el.id}` : `${el.tagName}.${el.className}`;
+    if (box.height < 39.5) faults.push(`${id} is ${Math.round(box.height)} px high`);
+    let scrolls = false;  // sideways, as the row of tabs on a phone
+    for (let p = el.parentElement; p; p = p.parentElement) scrolls = scrolls || (/auto|scroll/.test(getComputedStyle(p).overflowX) && p.scrollWidth > p.clientWidth);
+    if (!scrolls && (box.right > width + 1 || box.left < -1)) faults.push(`${id} is off the page: ${Math.round(box.left)} to ${Math.round(box.right)} of ${width}`);
+    const field = /INPUT|SELECT|TEXTAREA/.test(el.tagName);
+    const name = (el.getAttribute("aria-labelledby") || "").split(" ").filter(Boolean).map((i) => text(document.getElementById(i))).join(" ")
+      || el.getAttribute("aria-label") || (field ? text(el.labels && el.labels[0]) : text(el));
+    if (!/[\p{L}\p{N}]/u.test(name)) faults.push(`${id} has no name`);
+  }
+  return faults;
+};
+
+// Words that are hard to read: the colours as they are on the screen, against WCAG AA.
+async function contrastFaults(page) {
+  await page.evaluate(() => scrollTo(0, 0));
+  const measure = () => page.evaluate(() => Array.from(document.querySelectorAll(".badge, .download-state, .doctor-state, .temp-chip, .a-flag, .a-compat, .sp-pip, .c-row i, .e-chip, .f-pill, "
+    + ".tuning-micro-note, .storage-game-breakdown, .btn-danger, .btn-secondary, .btn-primary, .btn-kofi, .card-btn")).filter((el) => {
+    const r = el.getBoundingClientRect(), top = gamepadNav.getActiveModal(), hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    return el.innerText.trim() && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && !el.disabled && (!top || top.contains(el))
+      && hit && (el.contains(hit) || hit.contains(el));  // on the screen, under nothing
+  }).map((el) => {
+    const range = document.createRange(), style = getComputedStyle(el), walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    while (walk.nextNode() && !walk.currentNode.textContent.trim());  // the words, not the dot before them
+    range.selectNodeContents(walk.currentNode);
+    const { x, y, width, height } = range.getClientRects()[0];
+    let alpha = 1;
+    for (let p = el; p; p = p.parentElement) alpha *= Number(getComputedStyle(p).opacity);
+    const px = parseFloat(style.fontSize);
+    return { text: el.innerText.trim().slice(0, 30), what: el.className || el.id, box: [x, y, width, height], colour: style.color, alpha, need: px >= 24 || (px >= 18.66 && style.fontWeight >= 700) ? 3 : 4.5 };
+  }));
+  let words, picture, still = false;
+  for (let i = 0; i < 8 && !still; i++) {  // until nothing moved while the picture was taken
+    words = await measure();
+    const hidden = await page.addStyleTag({ content: "*, ::before, ::after { color: transparent !important; -webkit-text-fill-color: transparent !important } svg { visibility: hidden !important }" });
+    picture = (await page.screenshot({ scale: "css" })).toString("base64");
+    await hidden.evaluate((style) => style.remove());
+    still = JSON.stringify(words) === JSON.stringify(await measure());
+  }
+  return page.evaluate(async ([data, items]) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${data}`;
+    await image.decode();
+    const canvas = Object.assign(document.createElement("canvas"), { width: image.width, height: image.height });
+    const draw = canvas.getContext("2d", { willReadFrequently: true });
+    draw.drawImage(image, 0, 0);
+    const light = (c) => c.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0.05);
+    return items.map(({ text, what, box: [x, y, w, h], colour, alpha, need }) => {
+      const [r, g, b, a = 1] = colour.match(/[\d.]+/g).map(Number), at = draw.getImageData(x, y, Math.max(1, w), Math.max(1, h)).data, all = [];
+      for (let i = 0; i < at.length; i += 4 * Math.ceil(at.length / 400)) {
+        const under = [at[i], at[i + 1], at[i + 2]], over = light([r, g, b].map((v, k) => v * a * alpha + under[k] * (1 - a * alpha)));
+        all.push(Math.max(over, light(under)) / Math.min(over, light(under)));
+      }
+      const ratio = all.sort((m, n) => m - n)[Math.floor(all.length / 5)];
+      return ratio < need - 0.05 ? `"${text}" (${what}): ${ratio.toFixed(2)}` : null;
+    }).filter(Boolean);
+  }, [picture, words]);
+}
+
 const checks = {
   // --- the focus -------------------------------------------------------------------------------
   async "a redraw keeps the focused game, also when it starts"(open) {
@@ -192,6 +308,260 @@ const checks = {
     assert.notEqual((await focus(page)).browser, "#mirror-config-input", "moving past a text field must not open the keyboard");
     await page.evaluate(() => pad.press(0));
     await focusIs(page, "#mirror-config-input", "A starts typing");
+  },
+  async "a list keeps the up and down keys after Tab, and lets the arrows pass on their way"(open) {
+    const page = await open({ look: "d" });
+    const now = () => page.evaluate(() => [document.activeElement.id, document.getElementById("library-sort").value]);
+    await page.focus("#btn-check-updates");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("ArrowDown");
+    assert.deepEqual(await now(), ["library-sort", "name"]);
+    await page.keyboard.press("ArrowRight");  // sideways leaves it
+    assert.notEqual((await now())[0], "library-sort");
+    await page.keyboard.press("ArrowLeft");
+    assert.deepEqual(await now(), ["library-sort", "name"]);
+    await page.keyboard.press("ArrowDown");  // only on the way
+    assert.deepEqual([(await now())[0] !== "library-sort", (await now())[1]], [true, "name"]);
+    await page.evaluate(() => gamepadNav.setFocus(document.getElementById("library-sort")));
+    await page.keyboard.press("Enter");  // the browser opens the list and takes the keys
+    assert.equal(await page.evaluate(() => document.getElementById("library-sort").matches(":open")), true);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    assert.deepEqual(await now(), ["library-sort", "installed"]);
+  },
+  async "the stick of a right-hand controller only scrolls"(open) {
+    const page = await open({ look: "d", tab: "system" });
+    const moved = await page.evaluate(async () => {
+      gamepadNav.setFocus(document.querySelector("#appearance-options button"));
+      const [pad] = navigator.getGamepads(), first = gamepadNav.focusedElement;
+      const frames = async (n) => { for (let i = 0; i < n; i++) await new Promise(requestAnimationFrame); };
+      Object.assign(pad, { hand: "right", axes: [0, 1] });
+      await frames(20);
+      const result = { focus: gamepadNav.focusedElement !== first, scrolled: scrollY > 50 };
+      pad.axes = [0, 0];
+      gamepadNav.lastAxisTime = 0;
+      await window.pad.press(13);  // its D-pad still moves the focus
+      return { ...result, dpad: gamepadNav.focusedElement !== first };
+    });
+    assert.deepEqual(moved, { focus: false, scrolled: true, dpad: true });
+  },
+  async "a question has its safe button at once"(open) {
+    const page = await open({ look: "a" });
+    for (const look of LOOKS) {
+      await wear(page, look);
+      const [now, answer] = await page.evaluate(async () => {
+        const wait = confirmDialog("Uninstall it?", "", { yes: "Uninstall", danger: true });
+        const now = document.activeElement.id;
+        document.activeElement.click();
+        return [now, await wait];
+      });
+      assert.deepEqual([now, answer], ["confirm-no", false], `look ${look}`);
+    }
+  },
+  // --- what the looks show ---------------------------------------------------------------------
+  ...Object.fromEntries(LOOKS.map((look) => [`look ${look}: every control can be pressed, has a name and is on the page`, async (open) => {
+    for (const phone of [false, true]) {
+      const page = await open({ look, phone, before: mixedLibrary });
+      await until(page, () => state.catalog.items.length && state.downloads.length && state.updates.app);
+      await page.addStyleTag({ content: atOnce });
+      for (const [name, code] of Object.entries(PLACES)) {
+        await goTo(page, code);
+        const faults = await page.evaluate(controlFaults);
+        assert.ok(!faults.length, `${phone ? "phone" : "headset"}, ${name}: ${faults.join("; ")}`);
+      }
+      const rail = await page.evaluate(() => getComputedStyle(document.querySelector(".scroll-rail")).display);
+      assert.equal(rail === "none", phone, "the scroll arrows");  // needed in the headset, in the way on a phone
+    }
+  }])),
+  ...Object.fromEntries(LOOKS.map((look) => [`look ${look}: badges and buttons can be read`, async (open) => {
+    const page = await open({ look, before: mixedLibrary });
+    await until(page, () => state.downloads.length && state.updates.app);
+    await page.addStyleTag({ content: atOnce });
+    for (const mode of look === "f" ? ["light", "dark"] : ["light"]) {
+      await page.evaluate(([l, m]) => applySkin(l, m), [look, mode]);
+      for (const name of ["library", "downloads", "storage", "system", "game page", "question", "sources"]) {
+        await page.setViewportSize({ width: 1280, height: 800 });
+        await goTo(page, PLACES[name]);
+        const height = await page.evaluate(() => Math.max(1500, document.documentElement.scrollHeight + 300));
+        await page.setViewportSize({ width: 1280, height });  // all of it at once
+        let faults = await contrastFaults(page);
+        for (let i = 0; i < 3 && faults.length; i++) faults = await contrastFaults(page);  // a busy machine leaves holes in a picture
+        assert.ok(!faults.length, `${name}${look === "f" ? `, ${mode}` : ""}: ${faults.join("; ")}`);
+      }
+    }
+  }])),
+  async "on a phone every section starts near the top"(open) {
+    for (const [look, most] of [["a", 260], ["b", 260], ["f", 190]]) {
+      const page = await open({ look, phone: true, before: (p) => mixedLibrary(p, false) });
+      await until(page, () => state.activity.download);
+      for (const tab of ["library", "downloads", "storage", "system"]) {
+        await goTo(page, `goToTab("${tab}"); scrollTo(0, 0);`);
+        const { top, tabs } = await page.evaluate(() => {
+          const panel = document.querySelector(".tab-panel.active");
+          scrollTo(0, 400);
+          const row = document.querySelector(".nav-tabs").getBoundingClientRect();  // still there further down
+          const result = { top: panel.getBoundingClientRect().top + scrollY, tabs: row.top >= 0 && row.bottom <= innerHeight };
+          scrollTo(0, 0);
+          return result;
+        });
+        assert.ok(top <= most, `look ${look}, ${tab}: starts at ${top}`);
+        assert.ok(tabs, `look ${look}, ${tab}: the tabs scroll away`);
+        if (look !== "a") assert.equal(await page.evaluate(() => Array.from(document.querySelectorAll("#dock-activity, .f-jobs")).some((el) => el.checkVisibility())), tab !== "downloads");
+      }
+    }
+  },
+  async "on a phone the open section's tab is in view"(open) {
+    for (const look of LOOKS) {
+      const page = await open({ look, tab: "system", phone: true, before: (p) => mixedLibrary(p, false) });
+      const place = () => page.evaluate(() => { const r = document.querySelector(".tab-btn.active").getBoundingClientRect(); return [Math.round(r.left), Math.round(r.right)]; });
+      await until(page, () => state.downloads.length && document.fonts.status === "loaded");
+      let at = await place();
+      for (let i = 0; i < 40 && (at[0] < 0 || at[1] > 390); i++) { await sleep(25); at = await place(); }
+      assert.ok(at[0] >= 0 && at[1] <= 390, `look ${look}: ${at}`);
+    }
+  },
+  async "on a phone the drives can be told apart"(open) {
+    const page = await open({ look: "a", tab: "storage", phone: true });
+    for (const look of ["a", "d"]) {
+      await wear(page, look);
+      const cut = await page.evaluate(() => Array.from(document.querySelectorAll(".drive-name")).filter((el) => el.scrollWidth > el.clientWidth || el.clientWidth < 100).map((el) => el.innerText));
+      assert.deepEqual(cut, [], `look ${look}`);
+    }
+  },
+  async "a game that cannot run has no Play, and says why"(open) {
+    for (const look of LOOKS) {
+      const page = await open({ look, before: mixedLibrary });
+      let started = 0;
+      await page.route("**/api/installed/launch", (route) => { started++; return route.fulfill({ json: { success: true } }); });
+      if (look === "c") await page.click(`[data-nav-key="tile:${GAMMA}"]`);  // the hero shows the chosen game
+      if (look === "e") await page.click(`[data-nav-key="row:${GAMMA}"]`);
+      const press = await page.evaluate((pkg) => {
+        const code = Array.from(document.querySelectorAll("#library-view [onclick], #e-det [onclick]")).map((el) => [el, el.getAttribute("onclick")]).filter(([, c]) => c.includes(pkg));
+        const why = code.map(([el]) => el).find((el) => /^Why\?/.test(el.innerText.trim() || el.getAttribute("aria-label")));
+        const starts = code.filter(([, c]) => /launchGame|portGame/.test(c)).length;
+        if (why) why.click();
+        return { starts, why: !!why };
+      }, GAMMA);
+      assert.equal(press.starts, 0, `look ${look}`);
+      if (look === "a") await page.evaluate((pkg) => openGameModal(pkg, "installed"), GAMMA);  // its tiles have no buttons
+      else assert.ok(press.why, `look ${look} says nothing`);
+      await until(page, () => document.getElementById("game-modal").classList.contains("open"));
+      assert.match(await page.innerText("#modal-compat"), /Cannot run[^]*needs a Meta library/i);
+      assert.doesNotMatch(await page.innerText("#modal-actions"), /Launch in VR|Play|Open|Port/);
+      await page.evaluate((pkg) => openGameModal(pkg, "installed"), BETA);
+      assert.match(await page.innerText("#modal-actions"), /Port Again/i);
+      assert.equal(started, 0);
+      if (look !== "a") continue;
+      await page.evaluate((pkg) => {  // the same game in Browse, and just downloaded
+        closeModal();
+        Object.assign(state.catalog.items[0], { package_name: pkg, is_installed: true });
+        renderCatalogGrid();
+        state.downloads = [{ id: "g", status: "completed", game: { name: "Gamma Golf", package_name: pkg } }];
+        renderDownloadsTab();
+      }, GAMMA);
+      const labels = (where) => page.evaluate((w) => Array.from(document.querySelectorAll(w)).map((b) => b.textContent), where);
+      assert.deepEqual(await labels("#catalog-grid .game-card:first-child .card-btn"), ["Why?"]);
+      assert.deepEqual(await labels("#downloads-list button"), ["Why?", "Dismiss"]);
+      await page.evaluate(() => openGameModal(state.catalog.items[0].id, "catalog"));
+      assert.equal(await page.innerText("#modal-actions"), "REINSTALL");
+      assert.equal(started, 0);
+    }
+  },
+  async "the game page tells only what is known"(open) {
+    const page = await open({ look: "d", before: mixedLibrary });
+    await until(page, () => state.catalog.items.length);
+    const facts = async (id, mode) => {
+      await page.evaluate(([i, m]) => openGameModal(i, m), [id, mode]);
+      await sleep(150);
+      return page.innerText("#game-modal .modal-content");
+    };
+    let text = await facts("org.apps.notes", "installed");
+    assert.match(text, /Size: 20 KB[^]*Version: 1\.0/);
+    assert.doesNotMatch(text, /Community|Active|N\/A|Updated:|Downloads:|0 MB|Beat Saber|Songs/);
+    assert.equal(await page.isVisible("#modal-mods-section"), false);
+    await page.click("#modal-mods-open");
+    assert.match(await page.innerText("#modal-mods-section"), /No mods installed/);
+    const id = await page.evaluate(() => { Object.assign(state.catalog.items[0], { rating: 4.5, downloads: 1234 }); return state.catalog.items[0].id; });
+    text = await facts(id, "catalog");
+    assert.match(text, /4\.5 \/ 5[^]*Downloads: 1,234/);
+    assert.doesNotMatch(text, /Storage Drive|Mod/);  // it is on no drive yet
+    await page.route((u) => u.pathname === "/api/installed/mods", (route) => route.fulfill({ json: { mods: [{ id: "x", name: "A mod", type: "mod", size_formatted: "1 B" }] } }));
+    await facts("org.apps.radio", "installed");
+    assert.equal(await page.isVisible("#modal-mods-section"), true);
+  },
+  async "numbers and times are words a player reads"(open) {
+    const page = await open({ look: "d", before: mixedLibrary });
+    await until(page, () => state.downloads.length && state.updates.app);
+    assert.equal(await page.innerText("#library-updates-banner span:last-child"), "1 Game Update Available");
+    assert.match(await page.innerText("#drawer-status"), /1h 21m left/);
+    await page.evaluate(() => checkForUpdates(true));
+    assert.ok((await toasts(page)).some(([, text]) => text === "Updates available: FrameLoad v1.0.1 and 1 game."));
+    assert.equal(await page.getAttribute(".tab-btn.active", "aria-selected"), "true");
+    await page.evaluate(() => goToTab("storage"));
+    assert.deepEqual(await page.evaluate(() => Array.from(document.querySelectorAll('.tab-btn[aria-selected="true"]')).map((t) => t.dataset.tab)), ["storage"]);
+  },
+  // --- Live View -------------------------------------------------------------------------------
+  async "Live View: a stream nobody watches is ended"(open) {
+    const page = await openLive(open, {});
+    const streams = () => page.evaluate(() => [streams.open, streams.all]);
+    await until(page, () => document.getElementById("lv-veil").hidden);
+    assert.deepEqual(await streams(), [1, 1]);
+    await page.click("#lv-play");
+    assert.deepEqual(await streams(), [0, 1]);
+    await page.selectOption("#lv-quality", "480p");  // while paused: only for the next time
+    await sleep(200);
+    assert.deepEqual(await streams(), [0, 1]);
+    await page.evaluate(() => { streams.wait = 400; });
+    await page.click("#lv-play");
+    await sleep(100);  // it still connects
+    assert.deepEqual(await streams(), [1, 2]);
+    await page.click("#lv-play");
+    assert.deepEqual(await streams(), [0, 2]);
+    await sleep(500);
+    assert.equal(await page.innerText("#lv-veil-text"), "Paused. The headset stops streaming when nobody watches.");
+    await page.click("#lv-play");
+    await page.selectOption("#lv-quality", "1080p");  // asked again before the first answer
+    await until(page, () => document.getElementById("lv-veil").hidden);
+    assert.deepEqual(await streams(), [1, 4]);
+  },
+  async "Live View: on a phone nothing covers the controls or a message"(open) {
+    for (const [width, height] of [[360, 640], [390, 844], [844, 390]]) {
+      for (const error of ["", "The picture of the headset is not available. Put the headset on and try again."]) {
+        const page = await openLive(open, { error, size: { width, height }, phone: true });
+        await until(page, (e) => (e ? document.getElementById("lv-veil-text").textContent === e : document.getElementById("lv-veil").hidden), error);
+        assert.equal(await page.isVisible("#lv-sound"), !error);
+        const faults = await page.evaluate(() => {
+          const out = [];
+          for (const el of document.querySelectorAll(".lv-stage button, .lv-stage select, .lv-stage input, #lv-veil-text")) {
+            if (!el.checkVisibility()) continue;
+            el.scrollIntoView({ block: "center" });
+            const r = el.getBoundingClientRect();
+            if (r.height < 39.5 && el.id !== "lv-veil-text") out.push(`${el.id} is ${r.height} px high`);
+            for (const [x, y] of [[0.1, 0.5], [0.5, 0.1], [0.5, 0.9], [0.9, 0.5]]) {
+              const hit = document.elementFromPoint(r.left + r.width * x, r.top + r.height * y);
+              if (!hit || !el.contains(hit)) { out.push(`${el.id} is covered by ${hit && (hit.id || hit.className)}`); break; }
+            }
+          }
+          return out.concat(document.documentElement.scrollWidth > innerWidth ? ["the page is too wide"] : []);
+        });
+        assert.deepEqual(faults, [], `${width} x ${height} ${error}`);
+      }
+    }
+  },
+  async "Live View: Space presses the focused button, else it pauses"(open) {
+    const page = await openLive(open, {});
+    await until(page, () => document.getElementById("lv-veil").hidden);
+    const now = () => page.evaluate(() => [document.getElementById("lv-play").getAttribute("aria-label"), document.getElementById("lv-mute").getAttribute("aria-label")]);
+    assert.deepEqual(await now(), ["Pause", "Turn sound on"]);
+    await page.focus("#lv-mute");
+    await page.keyboard.press("Space");
+    assert.deepEqual(await now(), ["Pause", "Mute"]);
+    await page.evaluate(() => document.getElementById("lv-stage").classList.add("idle"));
+    await sleep(350);
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector(".lv-bar")).opacity), "1", "the bar with the focus");
+    await page.click("#lv-mute");  // with the mouse: Space is for the picture again
+    await page.keyboard.press("Space");
+    assert.deepEqual(await now(), ["Play", "Turn sound on"]);
   },
   // --- answers that say no ---------------------------------------------------------------------
   async "a library that cannot be read is not an empty one"(open) {
@@ -577,6 +947,26 @@ const checks = {
   },
 };
 
+// The Live View page with a stand-in for the headset's stream, which never ends by itself (this Chromium has no H.264).
+async function openLive(open, { error = "", ...options }) {
+  const page = await open({ look: "a", path: "live", ...options, before: (p) => p.addInitScript((text) => {
+    const real = window.fetch;
+    window.streams = { open: 0, all: 0, wait: 0 };
+    window.fetch = async (url, given = {}) => {
+      if (!String(url).startsWith("/api/live/stream")) return real(url, given);
+      if (text) return new Response(JSON.stringify({ error: text }), { status: 503 });
+      streams.open++; streams.all++;
+      given.signal.addEventListener("abort", () => { streams.open--; });
+      await new Promise((r) => setTimeout(r, streams.wait));
+      given.signal.throwIfAborted();
+      return new Response(new ReadableStream({ start(c) { given.signal.addEventListener("abort", () => c.error(new Error("aborted"))); } }), { headers: { "X-Codecs": "x" } });
+    };
+    window.ManagedMediaSource = class extends EventTarget { addSourceBuffer() { return Object.assign(new EventTarget(), { buffered: [], appendBuffer() {} }); } };
+    URL.createObjectURL = (source) => { setTimeout(() => source.dispatchEvent(new Event("sourceopen")), 5); return "about:blank"; };
+  }, error) });
+  return page;
+}
+
 process.on("unhandledRejection", () => {});  // an answer held back until after its page was closed
 
 (async () => {
@@ -592,8 +982,8 @@ process.on("unhandledRejection", () => {});  // an answer held back until after 
   const run = async () => {
     for (let name = names.shift(); name; name = names.shift()) {
       const contexts = [], errors = [];
-      const open = async ({ look, tab = "library", size = { width: 1280, height: 800 }, before, clock = false, wait = true }) => {
-        const context = await browser.newContext({ viewport: size });
+      const open = async ({ look, tab = "library", phone = false, size = phone ? { width: 390, height: 844 } : { width: 1280, height: 800 }, before, clock = false, wait = true, path = "" }) => {
+        const context = await browser.newContext({ viewport: size, isMobile: phone, hasTouch: phone });
         contexts.push(context);
         const page = await context.newPage();
         page.setDefaultTimeout(6000);
@@ -601,8 +991,8 @@ process.on("unhandledRejection", () => {});  // an answer held back until after 
         await page.addInitScript(gamepad);
         if (clock) await page.clock.install();
         if (before) await before(page);
-        await page.goto(`${url}?skin=${look}#${tab}`);
-        if (wait) await until(page, () => document.querySelector("#library-view .error-state") || (state.installedLoaded && state.storage.data));
+        await page.goto(`${url}${path}?skin=${look}#${tab}`);
+        if (wait && !path) await until(page, () => document.querySelector("#library-view .error-state") || (state.installedLoaded && state.storage.data));
         return page;
       };
       const began = Date.now();

@@ -68,19 +68,15 @@
 
   function buttons(ctx, g) {
     const pkg = ctx.arg(g.package);
-    const lv = level(g);
     const out = [];
     if (g.is_running) {
       // A VR game resumes by closing Steam's menu over it (Show); a 2D app is a window of its own.
       out.push(g.is_vr ? ctx.showButton(g, "c-play", { short: true, icon: ctx.icon("play") })
         : `<button type="button" class="c-play" onclick="launchGame(${pkg})">${ctx.icon("play")}Resume</button>`);
       out.push(`<button type="button" class="c-glass" onclick="stopGame(${pkg})">${ctx.icon("stop")}Stop</button>`);
-    } else if (lv === "needs_port" && g.kind === "quest") {
-      out.push(g.port_failed
-        ? `<button type="button" class="c-play" onclick="portGame(${pkg})">${ctx.icon("port")}Port again</button>`
-        : `<button type="button" class="c-play" title="Ports the game for the Steam Frame, then starts it" onclick="launchGame(${pkg})">${ctx.icon("play")}Port &amp; Play</button>`);
     } else {
-      out.push(`<button type="button" class="c-play" onclick="launchGame(${pkg})">${ctx.icon("play")}Play</button>`);
+      const start = ctx.start(g);
+      out.push(`<button type="button" class="${start.blocked ? "c-glass" : "c-play"}" title="${ctx.esc(start.title)}" onclick="${start.press}">${ctx.icon(start.icon)}${ctx.esc(start.label)}</button>`);
     }
     if (ctx.updateFor(g) && !g.is_running) {
       out.push(`<button type="button" class="c-glass" onclick="updateGame(${pkg})">${ctx.icon("update")}Update</button>`);
@@ -163,7 +159,7 @@
               <button type="button" class="c-arrow" data-shelf="-1" data-nav-key="tool-shelf:left" aria-label="Scroll the shelf left">${ctx.icon("chevron")}</button>
               <button type="button" class="c-arrow" data-shelf="1" data-nav-key="tool-shelf:right" aria-label="Scroll the shelf right">${ctx.icon("chevron")}</button>
               ${ctx.sortSelect()}
-              <button type="button" class="c-pill" data-nav-key="tool:updates" onclick="checkForUpdates(true)">${ctx.icon("update")}<span>Check for updates</span></button>
+              <button type="button" class="c-pill" data-nav-key="tool:updates" aria-label="Check for updates" onclick="checkForUpdates(true)">${ctx.icon("update")}<span>Check for updates</span></button>
             </div>
           </div>
           <div class="c-row" role="list">${ctx.games.map(x => tileHtml(ctx, x, x.package === g.package)).join("")}</div>

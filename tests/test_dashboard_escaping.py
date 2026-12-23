@@ -123,7 +123,7 @@ class TestNamesStayText(unittest.TestCase):
 
     def test_mods_songs_and_error_texts(self):
         drawn = self.draw(self.GAME + """
-          els["modal-mods-list"] = element();
+          for (const part of ["list", "section", "open", "title", "hint"]) els[`modal-mods-${part}`] = element();
           els["library-view"] = element();
           const answer = (status, data) => async () => ({ status, ok: status === 200, text: async () => JSON.stringify(data) });
           fetch = answer(200, { mods: [{ id: "song:" + nasty, name: nasty, type: "custom_song", size_formatted: "1 B" }] });

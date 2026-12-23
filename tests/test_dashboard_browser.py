@@ -39,7 +39,7 @@ class TestInABrowser(unittest.TestCase):
             port = server.stdout.readline().strip()
             self.assertTrue(port.isdigit(), "the test server did not start")
             run = subprocess.run(["node", os.path.join(HERE, "dashboard_browser.js"), f"http://127.0.0.1:{port}/"],
-                                 capture_output=True, text=True, encoding="utf-8", timeout=240)
+                                 capture_output=True, text=True, encoding="utf-8", timeout=400)
         finally:
             server.stdin.close()  # it ends with its input
             server.stdout.close()

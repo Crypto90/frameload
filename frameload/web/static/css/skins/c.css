@@ -18,7 +18,7 @@
   --text: #f4f4f6;
   --text-strong: #ffffff;
   --text-muted: #a6a7b1;
-  --text-dim: #80818c;
+  --text-dim: #8d8e99;
   --accent-rgb: 255 134 176;
   --accent: #ff86b0;
   --accent-end: #ffb0cb;
@@ -31,6 +31,7 @@
   --warn: #f0a43a;
   --danger-rgb: 255 99 115;
   --danger: #ff6373;
+  --danger-text: #ff9aa5;
   --focus: #ffffff;
   --glow: none;
   --font-ui: "Barlow", "Segoe UI", system-ui, sans-serif;
@@ -186,7 +187,7 @@ body:has(#tab-library.active) .app-header { transition: background 0.2s ease; }
 .search-wrapper:focus-within .search-input { cursor: text; background: rgb(255 255 255 / 0.18); box-shadow: none; }
 .search-wrapper:focus-within .search-input::placeholder { color: rgb(244 244 246 / 0.6); }
 .search-icon { left: 13px; color: #fff; width: 18px; height: 18px; }
-.search-osk-btn { display: none; right: 4px; width: 36px; height: 36px; padding: 0; border: 0; background: rgb(255 255 255 / 0.14); }
+.search-osk-btn { display: none; right: 2px; width: 40px; height: 40px; padding: 0; border: 0; background: rgb(255 255 255 / 0.14); }
 .search-wrapper:focus-within .search-osk-btn { display: flex; }
 .search-osk-btn:hover, .search-osk-btn.active { background: var(--accent); box-shadow: none; transform: translateY(-50%); }
 
@@ -244,28 +245,6 @@ body:has(#tab-library.active .c-show) .telemetry-chip.stop-chip { bottom: 10px; 
   }
   body.page-scrolls:not(:has(#tab-library.active .c-show)) .telemetry-chip.stop-chip::after { content: "Stop"; font-size: 15px; }
 }
-/* Show (a running VR game) is a pill of the same kind, stacked above Stop. On the Library the hero
-   has Show when it shows the running game, and selecting the running tile brings it there. */
-.telemetry-chip.show-chip {
-  position: fixed;
-  right: var(--c-pad);
-  bottom: 78px;
-  z-index: 120;
-  min-height: 48px;
-  padding: 0 20px 0 16px;
-  gap: 10px;
-  border: 0;
-  border-radius: 24px;
-  font-size: 15px;
-  box-shadow: 0 12px 30px rgb(var(--shade-rgb) / 0.55);
-}
-body:has(#tab-library.active .c-show.c-hero-running) .telemetry-chip.show-chip { display: none !important; }
-body:has(.modal-backdrop.open) .telemetry-chip.show-chip { visibility: hidden; }
-@media (min-width: 641px) and (max-width: 1559px) {
-  body.page-scrolls .telemetry-chip.show-chip { right: 10px; padding: 0 16px 0 14px; gap: 8px; font-size: 0; }
-  body.page-scrolls .telemetry-chip.show-chip::after { content: "Show"; font-size: 15px; }
-}
-
 .c-status { order: 5; display: flex; align-items: center; gap: 14px; margin-left: 4px; font-size: 16px; font-weight: 600; color: #fff; white-space: nowrap; }
 .c-status:empty { display: none; }
 .c-act {
@@ -484,15 +463,14 @@ body.page-scrolls .main-content:has(#tab-library.active .c-show) { padding-right
   overflow: hidden;
   background: #1a1b23;
   cursor: pointer;
-  opacity: 0.8;
-  transition: width 0.16s ease, height 0.16s ease, opacity 0.16s ease;
+  transition: width 0.16s ease, height 0.16s ease;
 }
-.c-tile:hover { opacity: 1; }
-.c-tile img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+/* The pictures beside the chosen one step back, their labels stay legible. */
+.c-tile img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; opacity: 0.8; transition: opacity 0.16s ease; }
+.c-tile:hover img, .c-tile.on img { opacity: 1; }
 .c-tile.on {
   width: calc(var(--tile) * 1.25);
   height: calc(var(--tile) * 1.25);
-  opacity: 1;
   box-shadow: 0 0 0 3px #07080d, 0 0 0 6px #fff, 0 18px 40px rgb(0 0 0 / 0.6);
   margin: 0 4px;
 }
@@ -741,8 +719,8 @@ code { font-family: var(--font-mono); font-size: 0.9em; color: #ffd0e0; }
 .tuning-preset-chip, .tuning-select-chip { background: var(--c-glass); border: 1px solid transparent; color: #fff; border-radius: 999px; }
 .tuning-preset-chip.active, .tuning-select-chip.selected { background: #fff; color: #07080d; border-color: #fff; box-shadow: none; }
 .tuning-card-val { color: #ff86b0; }
-.tuning-range-slider { accent-color: #ff86b0; }
-.tuning-range-slider::-webkit-slider-thumb { background: #fff; box-shadow: none; }
+.tuning-range-slider { --slider-knob: #fff; }
+.tuning-range-slider::-webkit-slider-thumb { box-shadow: none; }
 input:checked + .slider { background-color: #ff86b0; }
 
 /* Porting progress */
@@ -820,6 +798,7 @@ input:checked + .slider { background-color: #ff86b0; }
   #header-lepton { width: 40px; padding: 0; justify-content: center; }
   #header-lepton::before { content: "!"; font-size: 18px; }
   .c-act { padding: 0 12px 0 9px; }
+  .telemetry-bar { flex: 0 1 auto; flex-wrap: wrap; }  /* a running game and a port need a second line */
   .main-content { padding-top: calc(var(--header-h, 128px) + 22px); }
   body.page-scrolls .main-content { padding-right: var(--c-pad); }
   /* A phone has no width to spare for a column of arrows: they sit in a row bottom-left,
@@ -828,7 +807,6 @@ input:checked + .slider { background-color: #ff86b0; }
   .scroll-rail.visible { transform: none; }
   .scroll-rail button { width: 46px; height: 46px; }
   .telemetry-chip.stop-chip { bottom: 14px; }
-  .telemetry-chip.show-chip { bottom: 72px; }
   .c-meta { font-size: 15px; gap: 6px 12px; }
   /* Storage rows: a smaller picture and size so the title keeps its width */
   .storage-game-row { padding: 12px 14px; gap: 12px; }

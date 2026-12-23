@@ -21,7 +21,7 @@
   --text: #e8f0fb;
   --text-strong: #ffffff;
   --text-muted: #97a3b9;
-  --text-dim: #74819a;
+  --text-dim: #808da6;
   --accent-rgb: 57 213 255;
   --accent: #39d5ff;
   --accent-end: #4f8dff;
@@ -34,6 +34,9 @@
   --warn: #ffb547;
   --danger-rgb: 255 79 123;
   --danger: #ff4f7b;
+  --danger-text: #ff8fa8;
+  --kofi: #ff8a87;
+  --nd-danger-ink: #1a0410;  /* words on the pink: white is only 3:1 */
   --focus: #39d5ff;
   --glow: 0 0 26px rgb(57 213 255 / 0.28);
 
@@ -181,15 +184,7 @@ button.telemetry-chip, a.telemetry-chip { font: inherit; font-size: 13px; }
   display: block; max-width: 210px; overflow: hidden; text-overflow: ellipsis; line-height: 38px;
 }
 .telemetry-chip.stop-chip::before { display: inline-block; vertical-align: -3px; margin-right: 7px; }
-.telemetry-chip.stop-chip:hover { background: var(--danger); border-color: var(--danger); color: #fff; }
-/* Show <game> (a running VR game): filled, so it is the first thing found; cut short like Stop */
-.telemetry-chip.show-chip {
-  display: block; max-width: 210px; overflow: hidden; text-overflow: ellipsis; line-height: 38px; font-weight: 600;
-  font-size: 0;  /* "Show" next to "Stop <game>" keeps the chips on one row; the full name is the tooltip */
-}
-.telemetry-chip.show-chip::after { content: "Show"; font-size: 14px; }
-.telemetry-chip.show-chip::before { display: inline-block; vertical-align: 0; margin-right: 8px; }
-.telemetry-chip.show-chip:hover { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); box-shadow: var(--glow); }
+.telemetry-chip.stop-chip:hover { background: var(--danger); border-color: var(--danger); color: var(--nd-danger-ink); }
 .telemetry-chip.porting-chip {
   --nd-mask: var(--nd-ic-port); font-weight: 500;
   color: var(--accent); background: rgb(57 213 255 / 0.08); border-color: rgb(57 213 255 / 0.45);
@@ -208,9 +203,9 @@ button.telemetry-chip, a.telemetry-chip { font: inherit; font-size: 13px; }
 .telemetry-chip.update-alert #header-update-tag::before { content: "Update "; }
 .telemetry-chip.update-alert:hover { background: rgb(57 213 255 / 0.16); }
 .telemetry-chip.kofi-chip {
-  color: #ff8a87; background: rgb(255 94 91 / 0.08); border-color: rgb(255 94 91 / 0.35); font-weight: 500;
+  color: var(--kofi); background: rgb(255 94 91 / 0.08); border-color: rgb(255 94 91 / 0.35); font-weight: 500;
 }
-.telemetry-chip.kofi-chip:hover { background: #ff5e5b; border-color: #ff5e5b; color: #fff; box-shadow: none; transform: none; }
+.telemetry-chip.kofi-chip:hover { background: var(--kofi-fill); border-color: var(--kofi-fill); color: #fff; box-shadow: none; transform: none; }
 .telemetry-chip.kofi-chip svg { width: 16px; height: 16px; }
 
 /* ---------------------------------------------------------------- tabs */
@@ -265,7 +260,7 @@ button.telemetry-chip, a.telemetry-chip { font: inherit; font-size: 13px; }
 .btn-primary:hover { transform: none; box-shadow: 0 6px 24px rgb(57 213 255 / 0.4); }
 .btn-secondary { background: var(--nd-fill); border: 1px solid var(--nd-edge); color: #d4dcea; }
 .btn-secondary:hover { background: rgb(255 255 255 / 0.1); border-color: rgb(255 255 255 / 0.18); color: #fff; }
-.btn-danger { background: linear-gradient(135deg, #ff6a8f, #ff3f6c); box-shadow: 0 6px 18px rgb(255 79 123 / 0.25); }
+.btn-danger { background: linear-gradient(135deg, #ff6a8f, #ff3f6c); color: var(--nd-danger-ink); box-shadow: 0 6px 18px rgb(255 79 123 / 0.25); }
 .btn-danger:hover:not(:disabled) { transform: none; }
 .btn-kofi { border-radius: 22px; font-size: 14px; }
 .select-styled {
@@ -326,7 +321,7 @@ button.telemetry-chip, a.telemetry-chip { font: inherit; font-size: 13px; }
 .badge.installed { background: var(--ok); color: #04241b; }
 .badge.update { background: #ffd18a; color: #2a1800; border: 0; }
 .badge.compat-needs_port { background: var(--warn); color: #2a1800; }
-.badge.compat-blocked { background: var(--danger); color: #fff; }
+.badge.compat-blocked { background: var(--danger); color: var(--nd-danger-ink); }
 .badge.badge-external { background: rgb(8 12 23 / 0.8); color: #dfe7f5; }
 
 .card-body { padding: 12px 12px 14px; gap: 2px; }
@@ -341,7 +336,7 @@ button.telemetry-chip, a.telemetry-chip { font: inherit; font-size: 13px; }
 }
 .card-btn.play { background: linear-gradient(135deg, #39d5ff, #4f8dff); color: var(--accent-ink); }
 .card-btn.play:hover { box-shadow: 0 0 18px rgb(57 213 255 / 0.4); }
-.card-btn.stop { background: var(--danger); color: #fff; }
+.card-btn.stop { background: var(--danger); color: var(--nd-danger-ink); }
 .card-btn.stop:hover { box-shadow: 0 0 18px rgb(255 79 123 / 0.45); }
 .card-btn.update { background: linear-gradient(135deg, #ffc56b, #ff9f43); color: #2a1800; font-weight: 500; }
 .card-btn.download { background: rgb(57 213 255 / 0.1); color: var(--accent); border: 1px solid rgb(57 213 255 / 0.25); }
@@ -429,6 +424,7 @@ button.telemetry-chip, a.telemetry-chip { font: inherit; font-size: 13px; }
 .storage-game-badge { font-size: 12px; font-weight: 500; text-transform: none; }
 .storage-game-size { font-weight: 500; }
 .storage-batch-bar { background: rgb(12 18 34 / 0.98); border-radius: 18px; box-shadow: 0 16px 40px rgb(0 0 0 / 0.6); }
+body:has(.downloads-drawer.visible) .storage-batch-bar { bottom: 92px; }  /* above the downloads bar */
 .dropdown-menu { background: #0f1628; border-radius: 14px; box-shadow: 0 16px 40px rgb(0 0 0 / 0.55); }
 .dropdown-item { min-height: 44px; font-size: 14px; border-radius: 10px; }
 .btn-secondary.icon-only { min-width: 44px; justify-content: center; }
@@ -569,6 +565,7 @@ input:checked + .slider { background-color: var(--accent); }
   .scroll-rail button { width: 46px; height: 46px; }
   .downloads-drawer { padding: 10px 16px; }
   .drawer-inner { flex-wrap: wrap; gap: 10px 12px; }
+  body:has(.downloads-drawer.visible) .storage-batch-bar { bottom: 126px; }
   .drawer-inner > div:first-child { flex: 1 1 100% !important; max-width: none !important; min-width: 0 !important; }
   .drawer-inner > .progress-track { flex: 1 1 60px !important; margin: 0 !important; min-width: 60px; }
   .toast-container { right: 16px; left: 16px; max-width: none; }
@@ -609,8 +606,10 @@ input:checked + .slider { background-color: var(--accent); }
   .storage-game-row { flex-wrap: wrap; gap: 10px; padding: 12px 14px; }
   .storage-game-left { flex: 1 1 100%; }
   .storage-game-right { flex: 1 1 100%; justify-content: space-between; }
-  .storage-drive-card { flex: 1 1 100%; min-width: 0; }
-  .storage-drive-card .drive-name { flex-wrap: wrap; }
+  /* Drives below each other, with their whole name */
+  .storage-drives-list { flex-direction: column; }
+  .storage-drive-card { flex: none; }
+  .storage-drive-card .drive-name { flex-wrap: wrap; white-space: normal; }
   .storage-games-controls, .storage-sort-group { width: 100%; }
   .storage-filter-box, .storage-filter-box input, .storage-filter-box input:focus { width: 100%; flex: 1; }
 }
@@ -618,6 +617,11 @@ input:checked + .slider { background-color: var(--accent); }
 /* The scroll arrows sit beside an open dialog on narrow screens instead of over it. */
 @media (max-width: 900px) {
   body:has(.scroll-rail.in-dialog.visible) .modal-backdrop.open { padding-right: 68px; }
+}
+/* Where a finger scrolls there are no arrows (style.css), so nothing makes room for them. */
+@media (max-width: 760px) and (pointer: coarse) {
+  body.page-scrolls .main-content { padding-right: 16px; }
+  body:has(.scroll-rail.in-dialog.visible) .modal-backdrop.open { padding-right: 16px; padding-left: 16px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

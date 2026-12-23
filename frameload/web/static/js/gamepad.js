@@ -273,6 +273,7 @@ class SpatialGamepadNavigator {
     this.focusedElement = null;
     this.focusedPlace = null;  // describe(focusedElement): how to find it again after a redraw
     this.pointing = false;     // the last input was the laser or a mouse, not keys or a gamepad
+    this.tabbedTo = null;      // what Tab reached: a list there keeps the up and down keys
     this.lastButtonStates = {};
     this.stickHoldTimes = {};
     this.lastAxisTime = 0;
@@ -369,6 +370,7 @@ class SpatialGamepadNavigator {
       if (el === this.focusedElement || !el.matches || !el.matches(NAV_TARGETS)) return;
       if (!this.focusedElement && this.pointing) return;
       this.mark(el);
+      this.tabbedTo = el;
     });
 
     // Keyboard spatial navigation fallback (Arrow keys, Enter, Esc)
@@ -381,6 +383,16 @@ class SpatialGamepadNavigator {
           e.preventDefault();
         }
         return;
+      }
+      // A list: Enter and Space open it, the browser does the rest. One reached with Tab or a click also changes with up
+      // and down, as everywhere; the arrows that moved onto it on their way move on instead of changing it.
+      if (active && active.tagName === "SELECT" && (active !== this.focusedElement || active === this.tabbedTo)) {
+        if (e.key === "ArrowUp" || e.key === "ArrowDown") return;
+        if (e.key === "Escape") {  // done with it: from here the arrows move
+          this.mark(active);
+          e.preventDefault();
+          return;
+        }
       }
 
       switch (e.key) {
@@ -537,6 +549,7 @@ class SpatialGamepadNavigator {
   mark(el) {
     if (this.focusedElement) this.focusedElement.classList.remove("gamepad-focused");
     this.focusedElement = el;
+    this.tabbedTo = null;
     this.focusedPlace = el ? this.describe(el) : null;
     if (el) el.classList.add("gamepad-focused");
   }
@@ -818,7 +831,8 @@ class SpatialGamepadNavigator {
     const dpadLeft = gp.buttons[14]?.pressed;
     const dpadRight = gp.buttons[15]?.pressed;
 
-    const stickTilted = Math.abs(axisLX) > 0.15 || Math.abs(axisLY) > 0.15;
+    // The single stick of a right-hand controller scrolls (above) and does nothing else.
+    const stickTilted = !isRightVR && (Math.abs(axisLX) > 0.15 || Math.abs(axisLY) > 0.15);
     const dpadPressed = dpadUp || dpadDown || dpadLeft || dpadRight;
     if (dpadPressed && !stickTilted && now - this.lastAxisTime > this.repeatDelay) {
       // The D-pad used to be read only while a stick was tilted as well.
@@ -831,7 +845,7 @@ class SpatialGamepadNavigator {
       }
       const holdDuration = now - this.stickHoldTimes[gpKey];
       // A controller with a single stick has no second stick to scroll with: holding it scrolls.
-      const holdScrolls = !isDualStick && !isRightVR && holdDuration > 280;
+      const holdScrolls = !isDualStick && holdDuration > 280;
 
       // Discrete spatial navigation jumps
       if (!holdScrolls && now - this.lastAxisTime > this.repeatDelay) {

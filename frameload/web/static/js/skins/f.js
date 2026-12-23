@@ -229,12 +229,7 @@
 
   // ---------------------------------------------------------------- library
   function actionFor(g, ctx) {
-    const level = (g.compat && g.compat.level) || "";
-    if (g.is_running) return { label: "Stop", call: "stopGame", icon: "stop" };
-    if (level === "needs_port" && g.kind === "quest") {
-      return g.port_failed ? { label: "Port again", call: "portGame", icon: "port" } : { label: "Port and play", call: "launchGame", icon: "port" };
-    }
-    return { label: g.is_vr ? "Play" : "Open", call: "launchGame", icon: "play" };
+    return g.is_running ? { label: "Stop", press: `stopGame(${ctx.arg(g.package)})`, icon: "stop" } : ctx.start(g);
   }
 
   function pillFor(g, ctx, dl, portPkg) {
@@ -288,7 +283,7 @@
           <p>${ctx.esc(line)}</p>
           <div class="f-acts">
             ${ctx.showButton(g, "f-btn", { short: true, icon: ctx.icon("play") })}
-            <button type="button" class="f-btn${g.is_running && g.is_vr ? " f-ghost" : ""}" onclick="${act.call}(${pkg})">${ctx.icon(act.icon)}${act.label}</button>
+            <button type="button" class="f-btn${(g.is_running && g.is_vr) || act.blocked ? " f-ghost" : ""}" onclick="${act.press}">${ctx.icon(act.icon)}${ctx.esc(act.label)}</button>
             ${ctx.updateButton(g, "f-btn f-ghost", `${ctx.icon("update")}Update`)}
             <button type="button" class="f-btn f-ghost" onclick="openGameModal(${pkg}, 'installed')">${ctx.icon("dots")}Details</button>
           </div>
@@ -304,7 +299,7 @@
       <div class="f-row" tabindex="0" role="button" aria-label="${ctx.esc(g.title)}" data-nav-key="recent:${ctx.esc(g.package)}" onclick="openGameModal(${pkg}, 'installed')">
         ${iconImg(ctx, g, "f-row-ic")}
         <span class="f-row-txt"><b>${ctx.esc(g.title)}</b><small>${ctx.esc(meta)}</small></span>
-        <button type="button" class="f-row-go" aria-label="${ctx.esc(act.label)} ${ctx.esc(g.title)}" title="${ctx.esc(act.label)}" onclick="event.stopPropagation(); ${act.call}(${pkg})">${ctx.icon(act.icon)}</button>
+        <button type="button" class="f-row-go" aria-label="${ctx.esc(act.label)} ${ctx.esc(g.title)}" title="${ctx.esc(act.label)}" onclick="event.stopPropagation(); ${act.press}">${ctx.icon(act.icon)}</button>
       </div>`;
   }
 
@@ -318,9 +313,9 @@
         <div class="f-body">
           <b title="${ctx.esc(g.title)}">${ctx.esc(g.title)}</b>
           <small class="f-meta">${ctx.esc(meta)}</small>
-          <span class="f-hint"><kbd>X</kbd>${act.label}</span>
+          <span class="f-hint"><kbd>X</kbd>${ctx.esc(act.label)}</span>
         </div>
-        <button type="button" class="card-btn f-act" tabindex="-1" onclick="event.stopPropagation(); ${act.call}(${pkg})">${act.label}</button>
+        <button type="button" class="card-btn f-act" tabindex="-1" onclick="event.stopPropagation(); ${act.press}">${ctx.esc(act.label)}</button>
       </div>`;
   }
 

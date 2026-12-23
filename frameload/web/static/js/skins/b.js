@@ -45,7 +45,6 @@
   function roundButton(ctx, game) {
     const pkg = ctx.arg(game.package);
     const name = ctx.esc(game.title || game.package);
-    const l = level(game);
     if (game.is_running) {
       // A running VR game can play behind Steam's menu and this window: Show brings it in front.
       const show = game.is_vr
@@ -57,13 +56,8 @@
     const update = ctx.updateFor(game)
       ? `<button type="button" class="sp-round update" aria-label="Update ${name}" title="${ctx.esc(ctx.updateTitle(game))}" onclick="event.stopPropagation(); updateGame(${pkg})">${ctx.icon("update")}</button>`
       : "";
-    if (l === "blocked") return update;
-    if (l === "needs_port" && game.kind === "quest") {
-      const fn = game.port_failed ? "portGame" : "launchGame";
-      const label = game.port_failed ? "Port again" : "Port and play";
-      return `<button type="button" class="sp-round" aria-label="${label}: ${name}" title="${label}" onclick="event.stopPropagation(); ${fn}(${pkg})">${ctx.icon("port")}</button>${update}`;
-    }
-    return `<button type="button" class="sp-round" aria-label="Play ${name}" title="Play" onclick="event.stopPropagation(); launchGame(${pkg})">${ctx.icon("play")}</button>${update}`;
+    const start = ctx.start(game);
+    return `<button type="button" class="sp-round" aria-label="${ctx.esc(start.label)} ${name}" title="${ctx.esc(start.title || start.label)}" onclick="event.stopPropagation(); ${start.press}">${ctx.icon(start.icon)}</button>${update}`;
   }
 
   function cardHtml(ctx, game) {

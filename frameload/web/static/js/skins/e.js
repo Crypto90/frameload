@@ -151,12 +151,8 @@
       return `<button type="button" class="e-btn pri" data-nav-key="det:pri" title="Close Steam's menu so ${esc(g.title)} is in front" aria-label="Show ${esc(g.title)}" onclick="showGame(${pkg})">${ic("play")}Show</button>`;
     }
     if (g.is_running) return `<button type="button" class="e-btn pri" data-nav-key="det:pri" onclick="launchGame(${pkg})">${ic("play")}Resume</button>`;
-    if (needsPort(g)) {
-      return g.port_failed
-        ? `<button type="button" class="e-btn pri warn" data-nav-key="det:pri" onclick="portGame(${pkg})">${ic("port")}Port again</button>`
-        : `<button type="button" class="e-btn pri warn" data-nav-key="det:pri" onclick="launchGame(${pkg})">${ic("port")}Port &amp; Play</button>`;
-    }
-    return `<button type="button" class="e-btn pri" data-nav-key="det:pri" onclick="launchGame(${pkg})">${ic("play")}${isVr(g) ? "Play" : "Open"}</button>`;
+    const start = view.ctx.start(g);
+    return `<button type="button" class="e-btn${start.blocked ? "" : needsPort(g) ? " pri warn" : " pri"}" data-nav-key="det:pri" title="${esc(start.title)}" onclick="${start.press}">${ic(start.icon)}${esc(start.label)}</button>`;
   }
 
   function detailHtml(g) {

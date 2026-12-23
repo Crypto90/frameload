@@ -388,6 +388,14 @@ function goToTab(name) {
 }
 window.goToTab = goToTab;
 
+// Where the row of tabs scrolls sideways (a phone), the open one stands in its middle, with its neighbours beside it.
+function showActiveTab() {
+  const tab = document.querySelector(".tab-btn.active");
+  if (!tab) return;
+  const row = tab.parentElement, [at, view] = [tab.getBoundingClientRect(), row.getBoundingClientRect()];
+  row.scrollLeft += at.left + at.width / 2 - view.left - view.width / 2;
+}
+
 function setupTabs() {
   const tabs = document.querySelectorAll(".tab-btn");
   tabs.forEach(tab => {
@@ -400,9 +408,11 @@ function setupTabs() {
       }
       state.activeTab = targetId;
 
-      tabs.forEach(t => t.classList.remove("active"));
-      tab.classList.add("active");
-      tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+      tabs.forEach(t => {
+        t.classList.toggle("active", t === tab);
+        t.setAttribute("aria-selected", t === tab);
+      });
+      showActiveTab();
 
       document.querySelectorAll(".tab-panel").forEach(p => p.classList.remove("active"));
       const targetPanel = document.getElementById(`tab-${targetId}`);
@@ -627,7 +637,7 @@ async function loadAppUpdates() {
 async function updateAllApps() {
   try {
     const res = await apiPost("/api/catalog/update-all", {});
-    showToast(res.queued ? `Updating ${res.queued} app(s)...` : "Everything is up to date.", "info");
+    showToast(res.queued ? `Updating ${countOf(res.queued, "app")}...` : "Everything is up to date.", "info");
     loadAppUpdates();
   } catch (e) {
     showToast(e.message, "error");
@@ -816,8 +826,9 @@ function buildGameCardHTML(game, installedPkgs) {
   } else if (isInstalled) {
     // An app installed from another source is opened here; it is updated from where it came from.
     const elsewhere = game.installed_source && game.source && game.installed_source !== game.source;
-    const tip = elsewhere ? ` title="Installed from ${escapeHtml(game.installed_source_name)}"` : "";
-    action = `<button class="card-btn play"${tip} onclick="event.stopPropagation(); launchGame(${jsArg(game.package_name)})">${isFlat ? "Open" : "Play"}</button>`;
+    const start = startAction((state.installed || []).find(g => g.package === game.package_name) || { package: game.package_name, is_vr: !isFlat });
+    const tip = elsewhere ? `Installed from ${game.installed_source_name}` : start.title;
+    action = `<button class="card-btn ${start.blocked ? "download" : "play"}" title="${escapeHtml(tip)}" onclick="event.stopPropagation(); ${start.press}">${escapeHtml(start.label)}</button>`;
   }
   const sourceBadge = isFlat && state.catalog.source === "all" && game.source_name
     ? `<span class="badge source">${escapeHtml(game.source_name)}</span>` : "";
@@ -1185,7 +1196,7 @@ function removeDownload(taskId) {
 async function clearCompletedDownloads() {
   try {
     const data = await apiPost("/api/downloads/clear");
-    showToast(`Cleared ${data.cleared || 0} finished downloads.`, "info");
+    showToast(`Cleared ${countOf(data.cleared || 0, "finished download")}.`, "info");
   } catch (err) {
     showToast(err.message, "error");
   }
@@ -1352,7 +1363,8 @@ function downloadActions(t) {
   }
   if (t.status === "completed") {
     const pkg = (t.game && t.game.package_name) || "";
-    return `${pkg ? `<button class="btn-primary compact" onclick="launchGame(${jsArg(pkg)})">Play</button>` : ""}
+    const start = startAction((state.installed || []).find(g => g.package === pkg) || { package: pkg, is_vr: t.game.kind !== "flat" });
+    return `${pkg ? `<button class="btn-${start.blocked ? "secondary" : "primary"} compact" onclick="${start.press}">${escapeHtml(start.label)}</button>` : ""}
             <button class="btn-secondary compact" onclick="removeDownload(${id})">Dismiss</button>`;
   }
   if (t.status === "error") {
@@ -1628,17 +1640,29 @@ function libraryUpdateButton(game, cls = "card-btn update", inner = "Update") {
   return `<button type="button" class="${cls}" title="${escapeHtml(libraryUpdateTitle(game))}" onclick="event.stopPropagation(); updateGame(${jsArg(game.package)})">${inner}</button>`;
 }
 
-// The one button a game's card leads with: Stop while it runs, otherwise what starts it.
-function libraryPrimaryButton(game) {
+// What starts a game that does not run: the one rule for the cards of every look and for the game's page. `press` is the
+// code for an onclick. A game that cannot run on the Steam Frame gets no Play but "Why?" (blocked: true), which opens its
+// page, where the reason stands; the page itself then has no button to start it.
+function startAction(game) {
   const pkg = jsArg(game.package);
   const level = (game.compat && game.compat.level) || "";
-  if (game.is_running) {
-    return `<button class="card-btn stop" onclick="event.stopPropagation(); stopGame(${pkg})">Stop</button>`;
+  if (level === "blocked") {
+    return { blocked: true, label: "Why?", icon: "why", title: "Why it cannot run on the Steam Frame", press: `openGameModal(${pkg}, 'installed')` };
   }
   if (level === "needs_port" && game.kind === "quest") {
-    return `<button class="card-btn play" title="Ports the game for the Steam Frame, then starts it" onclick="event.stopPropagation(); ${game.port_failed ? "portGame" : "launchGame"}(${pkg})">${game.port_failed ? "Port Again" : "Port & Play"}</button>`;
+    return game.port_failed ? { label: "Port Again", icon: "port", title: "Tries again to port the game for the Steam Frame", press: `portGame(${pkg})` }
+      : { label: "Port & Play", icon: "port", title: "Ports the game for the Steam Frame, then starts it", press: `launchGame(${pkg})` };
   }
-  return `<button class="card-btn play" onclick="event.stopPropagation(); launchGame(${pkg})">Play</button>`;
+  return { label: game.is_vr ? "Play" : "Open", icon: "play", title: "", press: `launchGame(${pkg})` };
+}
+
+// The one button a game's card leads with: Stop while it runs, otherwise what starts it.
+function libraryPrimaryButton(game) {
+  if (game.is_running) {
+    return `<button class="card-btn stop" onclick="event.stopPropagation(); stopGame(${jsArg(game.package)})">Stop</button>`;
+  }
+  const start = startAction(game);
+  return `<button class="card-btn ${start.blocked ? "download" : "play"}" title="${escapeHtml(start.title)}" onclick="event.stopPropagation(); ${start.press}">${escapeHtml(start.label)}</button>`;
 }
 
 function timeAgo(epochSeconds) {
@@ -1835,7 +1859,7 @@ async function stopRunningGames() {
   showToast("Stopping...", "info");
   try {
     const res = await apiPost("/api/installed/stop-all");
-    showToast(`Stopped ${res.stopped} game(s).`, "success");
+    showToast(`Stopped ${countOf(res.stopped, "game")}.`, "success");
   } catch (e) {
     showToast(e.status === 200 ? "Some games could not be stopped." : e.message, "error");
   }
@@ -2406,36 +2430,21 @@ function openGameModal(id, mode = "catalog") {
     instBadge.style.display = isInstalled ? "inline-block" : "none";
   }
 
-  // Rating & downloads
-  const ratingEl = document.getElementById("modal-game-rating");
-  if (ratingEl) {
-    ratingEl.textContent = (game.rating && game.rating > 0) ? `${Number(game.rating).toFixed(1)} / 5` : "Community";
-  }
-  const downloadsEl = document.getElementById("modal-game-downloads");
-  if (downloadsEl) {
-    downloadsEl.textContent = game.downloads ? Number(game.downloads).toLocaleString() : "Active";
-  }
-
-  // Version and Last Updated
-  const versionEl = document.getElementById("modal-game-version");
-  if (versionEl) {
-    versionEl.textContent = game.version_name || (game.version_code ? `v${game.version_code}` : (game.version || "1.0"));
-  }
-  const updatedEl = document.getElementById("modal-game-updated");
-  if (updatedEl) {
-    updatedEl.textContent = game.last_updated || "N/A";
-  }
-
   document.getElementById("modal-game-title").textContent = game.name || game.title;
   document.getElementById("modal-game-pkg").textContent = pkg;
-  document.getElementById("modal-game-size").textContent = game.size_formatted || `${Math.round((game.apk_size || 0)/(1024*1024))} MB`;
 
-  const dlEl = document.getElementById("modal-game-downloads");
-  if (dlEl) {
-    dlEl.textContent = (game.downloads !== undefined && game.downloads !== null && game.downloads > 0)
-      ? `${game.downloads.toLocaleString()} downloads`
-      : (mode === "catalog" ? "N/A" : "Installed");
-  }
+  // Only what is known: a fact without a value has no row.
+  const fact = (id, value) => {
+    const el = document.getElementById(id);
+    el.textContent = value || "";
+    el.parentElement.hidden = !value;
+  };
+  const bytes = Number(game.size_bytes || game.apk_size) || 0;
+  fact("modal-game-rating", game.rating > 0 ? `${Number(game.rating).toFixed(1)} / 5` : "");
+  fact("modal-game-size", bytes ? formatBytes(bytes) : "");
+  fact("modal-game-version", game.version_name || (Number(game.version_code) ? `v${game.version_code}` : ""));
+  fact("modal-game-updated", game.last_updated);
+  fact("modal-game-downloads", game.downloads > 0 ? Number(game.downloads).toLocaleString() : "");
 
   const media = document.getElementById("modal-media");
   if (media) { media.style.display = "none"; media.innerHTML = ""; }
@@ -2490,8 +2499,9 @@ function openGameModal(id, mode = "catalog") {
 
   const driveEl = document.getElementById("modal-game-drive");
   const moveBtn = document.getElementById("modal-game-move-btn");
-  if (driveEl) {
-    driveEl.textContent = game.device_name || (game.is_external ? "MicroSD Card" : "Internal Storage");
+  if (driveEl) {  // where it is installed; a title in Browse is on no drive yet
+    driveEl.textContent = installedGame ? installedGame.device_name || (installedGame.is_external ? "MicroSD Card" : "Internal Storage") : "";
+    driveEl.closest("div").hidden = !installedGame;
   }
   if (moveBtn) {
     // Offered when another connected drive can hold games; the dialog then compares free space and size.
@@ -2533,16 +2543,10 @@ function openGameModal(id, mode = "catalog") {
     }
   }
 
-  // Mods & Custom Content section
-  const modsSection = document.getElementById("modal-mods-section");
-  if (modsSection) {
-    if (mode === "installed") {
-      modsSection.style.display = "block";
-      loadModalMods(game.package || game.package_name);
-    } else {
-      modsSection.style.display = "none";
-    }
-  }
+  // Mods: open for Beat Saber and for a game that has some, one press away for the others
+  showModalMods(mode === "installed" && isBeatSaber(pkg));
+  document.getElementById("modal-mods-open").style.display = mode === "installed" && !isBeatSaber(pkg) ? "" : "none";
+  if (mode === "installed") loadModalMods(pkg);
 
   renderCompatNotice(document.getElementById("modal-compat"), mode === "installed" ? game.compat : null);
   renderCommunityNotice(document.getElementById("modal-community"), mode === "installed" ? game.community : null);
@@ -2550,36 +2554,34 @@ function openGameModal(id, mode = "catalog") {
   const actionContainer = document.getElementById("modal-actions");
   if (mode === "catalog") {
     // An app installed from another source can switch to this one only when both are signed by the same key.
+    const startsNot = installedGame && startAction(installedGame).blocked;
     const elsewhere = isInstalled && game.installed_source && game.source && game.installed_source !== game.source;
     const verb = isInstalled ? (game.update_available ? "Update" : elsewhere ? `Install from ${escapeHtml(game.source_name || game.source)}` : "Reinstall")
       : (game.kind === "flat" ? "Install" : "Download to Steam Frame");
     actionContainer.innerHTML = `
       <button class="btn-primary" ${game.blocked ? "disabled" : ""} onclick="queueDownload(${jsArg(game.id)}); closeModal();">${verb}</button>
-      ${isInstalled ? `<button class="btn-secondary" onclick="launchGame(${jsArg(pkg)}); closeModal();">Open</button>` : ""}
+      ${isInstalled && !startsNot ? `<button class="btn-secondary" onclick="launchGame(${jsArg(pkg)}); closeModal();">Open</button>` : ""}
       ${game.blocked ? `<span class="tuning-micro-note" style="flex-basis:100%;">${escapeHtml(game.blocked)}</span>` : ""}
     `;
   } else {
     const arg = jsArg(game.package);
     const lepton = game.kind === "quest" || game.kind === "flat";
-    const needsPort = game.kind === "quest" && game.compat && game.compat.level === "needs_port";
+    const start = startAction(game);
     const primary = game.is_running
       ? `${showButtonHtml(game, "btn-primary")}<button class="btn-danger" onclick="closeModal(); stopGame(${arg})">Stop</button>`
-      : needsPort
-      ? (game.port_failed
-          ? `<button class="btn-primary" onclick="closeModal(); portGame(${arg})">Port Again</button>`
-          : `<button class="btn-primary" onclick="closeModal(); launchGame(${arg})">Port &amp; Play</button>`)
-      : `<button class="btn-primary" onclick="launchGame(${arg}); closeModal();">${game.is_vr ? "Launch in VR" : "Open"}</button>`;
+      : start.blocked ? ""  // the notice below says why
+      : `<button class="btn-primary" title="${escapeHtml(start.title)}" onclick="closeModal(); ${start.press}">${start.label === "Play" ? "Launch in VR" : escapeHtml(start.label)}</button>`;
     const update = libraryUpdateFor(game) && !game.is_running
       ? `<button class="btn-secondary" title="${escapeHtml(libraryUpdateTitle(game))}" onclick="closeModal(); updateGame(${arg})">Update to ${escapeHtml(libraryUpdateFor(game).new_version || "newest")}</button>` : "";
     actionContainer.innerHTML = `
       ${primary}
       ${update}
       ${lepton ? `<button class="btn-secondary" onclick="openTuningModal(${arg})">Settings</button>` : ""}
-      ${needsPort && game.port_failed && game.port_error ? `<span class="tuning-micro-note" style="flex-basis:100%; color:var(--accent-amber);">Last port failed: ${escapeHtml(game.port_error)}</span>` : ""}
+      ${start.icon === "port" && game.port_failed && game.port_error ? `<span class="tuning-micro-note" style="flex-basis:100%; color:var(--accent-amber);">Last port failed: ${escapeHtml(game.port_error)}</span>` : ""}
       ${lepton ? `<button class="btn-secondary" onclick="openLogModal(${arg})">Launch Log</button>` : ""}
       ${lepton && game.last_session && game.last_session.abnormal ? `<button class="btn-secondary" onclick="openSessionDialog(${arg})">What Happened</button>` : ""}
       <button class="btn-secondary" onclick="backupSaves(${arg})">Backup Saves</button>
-      <button class="btn-secondary" style="color:var(--accent-danger);" onclick="uninstallGame(${arg})">Uninstall</button>
+      <button class="btn-secondary" style="color:var(--danger-text);" onclick="uninstallGame(${arg})">Uninstall</button>
     `;
   }
 
@@ -2746,7 +2748,7 @@ async function inspectSideloadPath() {
     if (titleEl) titleEl.textContent = insp.title || insp.package_name;
     if (pkgEl) pkgEl.textContent = `${insp.package_name} • Type: ${insp.source_type} ${insp.format ? '(' + insp.format + ')' : ''}`;
     if (metaEl) metaEl.textContent = `Size: ${formatBytes(insp.size_bytes || 0)} • OBB: ${insp.has_obb ? 'Included' : 'None'}` +
-      (insp.left_out_count ? ` • Not installed: ${insp.left_out_count} other file(s), ${formatBytes(insp.left_out_bytes || 0)}` : '');
+      (insp.left_out_count ? ` • Not installed: ${countOf(insp.left_out_count, "other file")}, ${formatBytes(insp.left_out_bytes || 0)}` : '');
     if (badgeEl) {
       if (insp.source_type === "windows_proton") {
         badgeEl.textContent = insp.is_vr ? "Proton VR" : "Proton Windows";
@@ -2861,12 +2863,33 @@ function isOnGamePage(pkg) {
   return !!state.selectedGame && (state.selectedGame.package || state.selectedGame.package_name) === pkg;
 }
 
+function isBeatSaber(pkg) {
+  return /beatsaber/i.test(pkg);  // the packages mods.py puts songs into
+}
+
+function showModalMods(shown) {
+  document.getElementById("modal-mods-section").style.display = shown ? "block" : "none";
+}
+
+// "Add Mod Files" on the page of a game that has none
+function openModalMods() {
+  showModalMods(true);
+  document.getElementById("modal-mods-open").style.display = "none";
+  const nav = window.gamepadNav;
+  if (nav && !nav.pointing) nav.setFocus(document.getElementById("modal-inject-path"));
+}
+window.openModalMods = openModalMods;
+
 async function loadModalMods(pkg) {
   const container = document.getElementById("modal-mods-list");
   const countEl = document.getElementById("modal-mods-count");
   if (!container) return;
+  const songs = isBeatSaber(pkg);
+  document.getElementById("modal-mods-title").textContent = songs ? "Mods & Custom Songs" : "Mods";
+  document.getElementById("modal-mods-hint").textContent = songs ? "Beat Saber maps (.zip) go into the game's CustomSongs folder."
+    : "A .zip or a folder on this headset. Its files go into the game's mods folder; what the game does with them is up to the game.";
 
-  container.innerHTML = `<p style="color:var(--text-muted); font-size:0.8rem;">Loading mods and custom songs...</p>`;
+  container.innerHTML = `<p style="color:var(--text-muted); font-size:0.8rem;">Loading...</p>`;
 
   try {
     const mods = (await apiGet(`/api/installed/mods?pkg=${encodeURIComponent(pkg)}`)).mods || [];
@@ -2874,8 +2897,12 @@ async function loadModalMods(pkg) {
     if (countEl) countEl.textContent = `${mods.length} item${mods.length === 1 ? '' : 's'}`;
 
     if (mods.length === 0) {
-      container.innerHTML = `<p style="color:var(--text-muted); font-style:italic;">No custom songs or mods installed.</p>`;
+      container.innerHTML = `<p style="color:var(--text-muted); font-style:italic;">${songs ? "No custom songs or mods installed." : "No mods installed."}</p>`;
       return;
+    }
+    if (document.getElementById("modal-mods-section").style.display === "none") {
+      showModalMods(true);
+      document.getElementById("modal-mods-open").style.display = "none";
     }
 
     container.innerHTML = mods.map(m => `
@@ -2884,13 +2911,13 @@ async function loadModalMods(pkg) {
           <span style="font-weight:600; color:var(--text-strong);">${escapeHtml(m.name)}</span>
           <span style="font-size:0.75rem; color:var(--text-muted); margin-left:6px;">(${m.type === 'custom_song' ? '🎵 Song' : '📦 Mod'} • ${m.size_formatted})</span>
         </div>
-        <button class="btn-secondary compact" style="color:var(--accent-danger); font-size:0.75rem; padding:2px 8px;" onclick="deleteModalMod(${jsArg(pkg)}, ${jsArg(m.id)})">Delete</button>
+        <button class="btn-secondary compact" style="color:var(--danger-text); font-size:0.75rem; padding:2px 8px;" onclick="deleteModalMod(${jsArg(pkg)}, ${jsArg(m.id)})">Delete</button>
       </div>
     `).join("");
     if (window.gamepadNav) window.gamepadNav.updateFocusables();
   } catch (err) {
     if (!isOnGamePage(pkg)) return;
-    container.innerHTML = `<p style="color:var(--accent-danger); font-size:0.8rem;">Failed to load mods: ${escapeHtml(err.message)}</p>`;
+    container.innerHTML = `<p style="color:var(--danger-text); font-size:0.8rem;">Failed to load mods: ${escapeHtml(err.message)}</p>`;
   }
 }
 window.loadModalMods = loadModalMods;
@@ -2908,7 +2935,7 @@ async function injectModFromModal() {
   showToast(`Injecting custom content into ${state.selectedGame.title || pkg}...`, "info");
   try {
     const data = await apiPost("/api/installed/mods/inject", { package: pkg, source_path: p });
-    showToast(`Injected ${data.files_injected} files successfully!`, "success");
+    showToast(`Added ${countOf(data.files_injected, "file")}.`, "success");
     if (input) input.value = "";
     if (isOnGamePage(pkg)) loadModalMods(pkg);
   } catch (err) {
@@ -3325,7 +3352,7 @@ function updateStorageBatchBar() {
 
   const formattedSize = formatBytes(totalBytes);
 
-  if (countEl) countEl.textContent = count;
+  if (countEl) countEl.textContent = countOf(count, "game");
   if (sizeEl) sizeEl.textContent = formattedSize;
   const shown = visibleStorageGames();
   const hidden = count - shown.filter(g => state.storage.selectedPackages.has(g.package)).length;
@@ -3621,7 +3648,7 @@ async function checkForUpdates(userTriggered = false) {
 
     if (gameUpdates.length > 0) {
       if (updatesBanner) updatesBanner.style.display = "flex";
-      if (updatesCountEl) updatesCountEl.textContent = gameUpdates.length;
+      if (updatesCountEl) updatesCountEl.textContent = countOf(gameUpdates.length, "Game Update");
     } else {
       if (updatesBanner) updatesBanner.style.display = "none";
     }
@@ -3634,7 +3661,8 @@ async function checkForUpdates(userTriggered = false) {
     if (userTriggered) {
       const notChecked = [appUpdate.error && !appUpdate.has_update && "FrameLoad", gamesError && "your games"].filter(Boolean).join(" and ");
       if (appUpdate.has_update || gameUpdates.length > 0) {
-        showToast(`Updates available! (${gameUpdates.length} games, FrameLoad v${appUpdate.latest_version})`, "info");
+        const found = [appUpdate.has_update && `FrameLoad v${appUpdate.latest_version}`, gameUpdates.length && countOf(gameUpdates.length, "game")];
+        showToast(`Updates available: ${found.filter(Boolean).join(" and ")}.`, "info");
       }
       if (notChecked) {
         showToast(`Could not check for updates of ${notChecked}. Check the internet connection, then try again.`, "warning");
@@ -4076,7 +4104,7 @@ function showMirrorResult(text, ok) {
   el.style.display = "block";
   el.style.background = `rgb(var(${tone}) / 0.08)`;
   el.style.border = `1px solid rgb(var(${tone}) / 0.3)`;
-  el.style.color = ok === null ? "var(--accent-amber)" : ok ? "var(--accent-cyan)" : "var(--accent-danger)";
+  el.style.color = ok === null ? "var(--accent-amber)" : ok ? "var(--accent-cyan)" : "var(--danger-text)";
   el.textContent = text;
 }
 
@@ -4208,25 +4236,26 @@ async function restoreRecommendedTuning() {
 
 function renderTuningControl(spec, value, inactive) {
   const id = tuningInputId(spec.key);
+  const named = `aria-labelledby="${id}-title" aria-describedby="${id}-note"`;
   let control = "";
   if (spec.type === "choice") {
-    control = `<select id="${id}" class="select-styled" onchange="onTuningInput('${spec.key}')">` +
+    control = `<select id="${id}" ${named} class="select-styled" onchange="onTuningInput('${spec.key}')">` +
       spec.choices.map(c => `<option value="${escapeHtml(c.value)}" ${String(c.value) === String(value) ? "selected" : ""}>${escapeHtml(c.label)}</option>`).join("") +
       `</select>`;
   } else if (spec.type === "range") {
-    control = `<input type="range" id="${id}" class="tuning-range-slider" min="${spec.min}" max="${spec.max}" step="${spec.step}" value="${escapeHtml(value)}" oninput="onTuningInput('${spec.key}')">`;
+    control = `<input type="range" id="${id}" ${named} class="tuning-range-slider" min="${spec.min}" max="${spec.max}" step="${spec.step}" value="${escapeHtml(value)}" oninput="onTuningInput('${spec.key}')">`;
   } else {
-    control = `<label class="tuning-toggle"><input type="checkbox" id="${id}" ${value ? "checked" : ""} onchange="onTuningInput('${spec.key}')"><span>Enabled</span></label>`;
+    control = `<label class="tuning-toggle"><input type="checkbox" id="${id}" ${named} ${value ? "checked" : ""} onchange="onTuningInput('${spec.key}')"><span>Enabled</span></label>`;
   }
   return `
     <div class="tuning-card${inactive ? " inactive" : ""}" data-key="${spec.key}">
       <div class="tuning-card-header">
-        <span class="tuning-card-title">${escapeHtml(spec.title)}</span>
+        <span id="${id}-title" class="tuning-card-title">${escapeHtml(spec.title)}</span>
         ${tuningRecommendTag(spec)}
         ${spec.type === "range" ? `<span id="${id}-val" class="tuning-card-val">${escapeHtml(formatTuningValue(spec, value))}</span>` : ""}
       </div>
       ${control}
-      <p class="tuning-micro-note">${escapeHtml(spec.description)}</p>
+      <p id="${id}-note" class="tuning-micro-note">${escapeHtml(spec.description)}</p>
     </div>`;
 }
 
@@ -4546,7 +4575,7 @@ function renderPortingJob(job) {
         : "This takes a few minutes. You can close this window; it keeps going.")
       : job.status === "error" ? "This did not work."
         : job.kind === "port" ? `${label}. The game is in your library.`
-          : ported.length ? `The porting tools are ready, and ${ported.length} waiting game(s) were ported.`
+          : ported.length ? `The porting tools are ready. Ported with them: ${countOf(ported.length, "waiting game")}.`
             : "The porting tools are ready.";
 
   // Steps and result change rarely; rebuilding them on every poll would steal the focus.
@@ -4721,7 +4750,7 @@ async function runDoctor() {
     const labels = { ok: "All good", warn: "Needs attention", fail: "Problems found" };
     if (badge) {
       badge.textContent = labels[report.state] || report.state;
-      badge.style.color = report.state === "ok" ? "var(--accent-emerald)" : report.state === "warn" ? "var(--accent-amber)" : "var(--accent-danger)";
+      badge.style.color = report.state === "ok" ? "var(--accent-emerald)" : report.state === "warn" ? "var(--accent-amber)" : "var(--danger-text)";
     }
     results.innerHTML = report.checks.map(c => `
       <div class="doctor-row">
@@ -4916,7 +4945,7 @@ async function uploadSelectedFiles(fileList) {
       });
       done += file.size;
     }
-    if (status) status.textContent = `Received ${files.length} file(s), ${formatBytes(total)}.`;
+    if (status) status.textContent = `Received ${countOf(files.length, "file")}, ${formatBytes(total)}.`;
     // One file: install that file. Several (an APK with its OBB): install the folder they landed in.
     document.getElementById("sideload-apk-path").value = files.length === 1 ? last.path : last.folder;
     inspectSideloadPath();
@@ -4994,7 +5023,7 @@ async function openAppLog() {
     const restarts = Number(unit.NRestarts || 0);
     findings.push({ severity: unit.Result && unit.Result !== "success" ? "warn" : "ok",
       title: `FrameLoad's service is ${unit.ActiveState}${unit.ExecMainStartTimestamp ? `, running since ${unit.ExecMainStartTimestamp}` : ""}`,
-      advice: `Last result: ${unit.Result || "unknown"}${restarts ? `; systemd restarted it ${restarts} time(s)` : ""}.` });
+      advice: `Last result: ${unit.Result || "unknown"}${restarts ? `; systemd restarted it ${countOf(restarts, "time")}` : ""}.` });
   }
   if ((log.oom || []).length) {
     findings.push({ severity: "error", title: "The system ran out of memory and killed processes",
@@ -5581,6 +5610,10 @@ document.addEventListener("DOMContentLoaded", () => {
   window.addEventListener("resize", syncHeaderHeight);
   const header = document.querySelector(".app-header");
   if (header && window.ResizeObserver) new ResizeObserver(syncHeaderHeight).observe(header);
+  if (window.ResizeObserver) {  // a count or the look's font makes a tab wider
+    const tabs = new ResizeObserver(showActiveTab);
+    document.querySelectorAll(".tab-btn").forEach(tab => tabs.observe(tab));
+  }
 });
 
 // --- Install location: asked like Steam does, but only when there is a real choice ---
@@ -5685,6 +5718,11 @@ function pickDrive({ title, note, okLabel, listLabel, drives, offerDefault }) {
     modal.onclick = (e) => { if (e.target === modal) finish(null); };
     openDialog("install-drive-modal", ok);
   });
+}
+
+// "1 game", "3 games"
+function countOf(n, thing) {
+  return `${n} ${thing}${n === 1 ? "" : "s"}`;
 }
 
 function formatBytes(bytes) {
@@ -6310,6 +6348,7 @@ const ICONS = {
   arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
   update: '<path d="M12 20V9M7 13.5l5-5 5 5M5 4.5h14"/>',
   wifi: '<path d="M2.5 9a14 14 0 0 1 19 0M5.8 12.6a9.2 9.2 0 0 1 12.4 0M9 16.1a4.5 4.5 0 0 1 6 0"/><circle cx="12" cy="19.4" r="1.1" fill="currentColor" stroke="none"/>',
+  why: '<circle cx="12" cy="12" r="9"/><path d="M9.6 9.4a2.5 2.5 0 1 1 3.5 2.3c-.8.4-1.1.9-1.1 1.8M12 16.8h.01"/>',
   show: '<path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>',
 };
 function icon(name, cls = "") {
@@ -6359,6 +6398,7 @@ function skinContext() {
     playtime: formatPlaytime,
     ago: timeAgo,
     primaryButton: libraryPrimaryButton,
+    start: startAction,
     updateButton: libraryUpdateButton,
     updateTitle: libraryUpdateTitle,
     // showButton(game, cls, {short, icon}): Show for a running VR game, "" for anything else.
