@@ -320,6 +320,7 @@ body::before {
   right: 8px;
   top: 50%;
   transform: translateY(-50%);
+  z-index: 21;  /* above the search field, which rises with its focus ring */
   background: rgb(var(--fg-rgb) / 0.08);
   border: 1px solid rgb(var(--fg-rgb) / 0.15);
   border-radius: var(--radius-full);
@@ -814,6 +815,11 @@ body::before {
   transform: scale(0.95);
   transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
 }
+
+/* A name without a space (a file's, a package's) breaks instead of making the dialog wider than the screen */
+.modal-content { overflow-wrap: anywhere; }
+.modal-content :is(button, select, .badge, .play-stat) { overflow-wrap: normal; }
+.modal-content .play-actions button { overflow-wrap: anywhere; }
 
 .modal-backdrop.open .modal-content {
   transform: scale(1);
@@ -1510,7 +1516,7 @@ input:checked + .slider:before {
 }
 
 .btn-secondary.danger-text {
-  color: var(--accent-danger);
+  color: var(--danger-text);
 }
 
 #storage-backups {
@@ -1657,6 +1663,13 @@ input:checked + .slider:before {
   opacity: 1;
   visibility: visible;
   transition-delay: 0s;
+}
+
+/* Messages stand above it: over its buttons, a press only closed the message */
+body:has(.storage-batch-bar.visible) .toast-container { margin-bottom: 100px; }
+
+@media (max-width: 760px) {
+  body:has(.storage-batch-bar.visible) .toast-container { margin-bottom: 220px; }
 }
 
 .batch-bar-left {
@@ -2320,6 +2333,14 @@ body.vr-grabbing * {
 }
 
 /* Sideload: upload row, file browser, pairing code */
+/* A phone: the path has a line of its own, beside the buttons only a few letters of it were left; the library's
+   buttons are wider than the screen */
+@media (max-width: 700px) {
+  div:has(> #sideload-apk-path) { flex-wrap: wrap; }
+  #sideload-apk-path { flex: 1 1 100% !important; }
+  #tab-library > .control-bar > div { flex-wrap: wrap; }
+}
+
 .upload-row {
   display: flex;
   align-items: center;
@@ -2606,6 +2627,7 @@ body.page-scrolls .main-content { padding-right: 96px; }
   border-radius: var(--radius-lg);
 }
 .empty-state h3 {
+  overflow-wrap: anywhere;
   color: var(--text-strong);
   font-size: 1.2rem;
   margin-bottom: 8px;

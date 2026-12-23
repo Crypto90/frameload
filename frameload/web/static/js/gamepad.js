@@ -616,7 +616,7 @@ class SpatialGamepadNavigator {
     }
 
     if (!this.reachable(this.focusedElement)) {
-      this.setFocus(this.startingPoint());
+      this.setFocus(this.findAgain(this.focusedPlace) || this.startingPoint());
       return;
     }
 
@@ -664,8 +664,10 @@ class SpatialGamepadNavigator {
       }
 
       if (validDirection) {
-        // Primary axis distance + heavy perpendicular alignment penalty
-        const score = primaryDist + secondaryDist * 2.6;
+        // Primary axis distance + heavy perpendicular alignment penalty. The bar at the foot of the window stays there while
+        // the page scrolls: it comes last, or nobody gets past it to what is further down.
+        const atFoot = candidate.closest(".hint-bar") && !this.focusedElement.closest(".hint-bar");
+        const score = primaryDist + secondaryDist * 2.6 + (atFoot ? 1e6 : 0);
         if (score < minScore) {
           minScore = score;
           bestCandidate = candidate;
