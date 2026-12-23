@@ -142,6 +142,12 @@ class TestRedact(unittest.TestCase):
         privacy.redact("\n".join(lines + blobs))
         self.assertLess(time.perf_counter() - begun, 6)
 
+    def test_a_line_without_spaces_takes_no_time_either(self):
+        for piece in ("token=", "session_id:", "password=", "serial=", "android_id=", "a.b@", "ab:", "/home/", "eyJaaaaaaaaaa."):
+            begun = time.perf_counter()
+            privacy.redact(piece * (100_000 // len(piece)))  # what a game writes is not ours
+            self.assertLess(time.perf_counter() - begun, 3, piece)
+
     def test_it_is_the_one_every_report_uses(self):
         self.assertIs(sessions.redact, privacy.redact)
         report = {"checks": [{"name": "Dashboard address", "state": "info", "detail": "http://Wohnzimmer.local:5050"},
