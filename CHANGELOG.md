@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [v1.6.2] - 2026-12-23
 
 ### Security
 - **Only the headset turns the VR game mirror on.** The switch and a mirror config of your own work only at the headset itself now; every paired device can still turn the mirror off. A new config needs an https address on the internet. One you applied before keeps working.
