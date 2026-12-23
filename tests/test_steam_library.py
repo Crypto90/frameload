@@ -502,7 +502,6 @@ class TestTheGamesId(SteamCase):
         self.assertEqual([[e["appid"] for e in self.entries(u)] for u in ("123", "456")], [[77], [77]])
         self.assertIn("SteamAppId=77\n", read(os.path.join(folder, "launch.sh")))
 
-
     def test_the_launcher_has_the_id_the_record_has(self):
         """The game's container is named after the launcher's id: with another one in the record FrameLoad would not see
         that the game runs."""
@@ -515,6 +514,16 @@ class TestTheGamesId(SteamCase):
             launcher = read(os.path.join(self.card(), pkg, "launch.sh"))
             self.assertEqual((InstalledManager.get_game(pkg)["appid"], "export SteamAppId=99\n" in launcher), (99, True), more)
             self.assertEqual("export X=771\n" in launcher, bool(more))  # nothing else of it changes
+        for i, (line, stays, appid) in enumerate((('export SteamAppId="77"', 'export SteamAppId="99"', 99),
+                                                  ("id=77; export SteamAppId=$id", "id=77; export SteamAppId=$id", 77),
+                                                  ("export SteamAppId=99", "export SteamAppId=99", 99))):
+            pkg = f"com.studio.port{i}"
+            folder = self.game(self.internal, pkg, installed_by="frameport")
+            write(os.path.join(folder, "launch.sh"), f"#!/bin/bash\napp_dir={folder}\n{line}\n")
+            self.put([{"appid": 99, "appname": "Game", "Exe": f'"{folder}/launch.sh"'}])
+            StorageManager.move_game(pkg, "ext_SD")
+            self.assertEqual((InstalledManager.get_game(pkg)["appid"], read(os.path.join(self.card(), pkg, "launch.sh")).splitlines()[2]),
+                             (appid, stays))
 
 
 class TestAnUninstallThatIsCutOff(SteamCase):
@@ -573,6 +582,15 @@ class TestAnUninstallThatIsCutOff(SteamCase):
         # The rest of the original goes with the next move only: up to v1.6.1 nobody asked the drive for the copy first.
         self.assertEqual(self.names(self.card()), [f".kept-{PKG}~0123abcd", f".moved-{PKG}~0123abcd", f".moving-{PKG}"])
         self.assertTrue(os.path.isdir(folder))
+
+    def test_what_a_move_left_stays_when_the_game_is_gone(self):
+        copy = write(os.path.join(self.card(), f".moving-{PKG}~0123abcd", "lepton-data", "save.dat"), "level 9")
+        Uninstaller.finish_uninstalls()  # the headset was reset before the card came back
+        self.assertEqual(read(copy), "level 9")
+        # Only another copy of the game is here, and the card with the game itself is out.
+        self.game(self.internal, anchor="/run/media/deck/OUT/quest-frame/" + PKG, base="/run/media/deck/OUT/quest-frame/" + PKG)
+        Uninstaller.finish_uninstalls()
+        self.assertEqual(read(copy), "level 9")
 
     def test_files_that_cannot_be_deleted_yet(self):
         self.game(self.internal)

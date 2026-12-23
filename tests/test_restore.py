@@ -283,11 +283,23 @@ class TestRestore(RestoreCase):
                     patch.object(SaveBackupManager, "backup_saves", side_effect=OSError("no room")), \
                     self.assertRaisesRegex(OSError, "could not be backed up first .no room.. Nothing was restored"):
                 SaveBackupManager.restore_backup(PKG, name)
-            incomplete = {"filename": "x", "complete": False, "warning": "a file is missing."}
-            with patch.object(SaveBackupManager, "backup_saves", return_value=incomplete), \
-                    self.assertRaisesRegex(OSError, "could not be backed up completely"):
-                SaveBackupManager.restore_backup(PKG, name)
         self.assertEqual(self.state(), before)
+
+    def test_a_broken_save_does_not_stop_the_restore(self):
+        self.put({f"{SAVES}/save.db": "level 5"})
+        name = SaveBackupManager.backup_saves(PKG)["filename"]
+        self.put({f"{SAVES}/save.db": "broken", f"{SAVES}/new": "9"})
+        os.environ["FAKE_TAR"] = "one"  # a file that cannot be read: a worn card, say
+        res = SaveBackupManager.restore_backup(PKG, name)
+        kept = next(n for n in os.listdir(self.data) if n not in ("internal", "external"))
+        self.assertIn(f"are in {os.path.join(self.data, kept)} now", res["warning"])
+        SaveBackupManager.finish_restores()
+        state = self.state()
+        self.assertEqual({n: t for n, t in state.items() if "save" in t or "level" in t or n.endswith(("save.db", "new"))},
+                         {f"{SAVES}/save.db": "level 5", f"{kept}/old/{SAVES}/save.db": "broken", f"{kept}/old/{SAVES}/new": "9"})
+        os.environ["FAKE_TAR"] = ""  # it is no part of the saves
+        whole = SaveBackupManager.backup_saves(PKG)["path"]
+        self.assertFalse([m.name for m in backup.read_archive(whole) if kept in m.name])
 
     def test_a_restore_that_is_cut_off_is_undone_at_the_next_start(self):
         self.put({f"{SAVES}/save.db": "level 5", f"{SHARED}/song.dat": "song"})
@@ -418,21 +430,40 @@ class TestWhatFrameLoadKeeps(RestoreCase):
         whole = SaveBackupManager.backup_saves(PKG)["path"]  # asked for by the player: everything
         self.assertIn(f"internal/{PKG}/cache/a", [m.name for m in backup.read_archive(whole)])
 
+    def a_week_later(self):
+        for name in self.archives():
+            path = os.path.join(self.backups, name)
+            os.utime(path, (os.path.getmtime(path) - backup.KEEP_ALL - 9,) * 2)
+
     def test_trying_out_backups_costs_none(self):
         autos = [self.automatic(level) for level in (1, 2, 3)]
-        self.put({f"{SAVES}/save.db": "level 9"})
+        self.put({f"{SAVES}/save.db": "level 8"})
         manual = SaveBackupManager.backup_saves(PKG)["filename"]
+        self.put({f"{SAVES}/save.db": "level 9"})
         for name, level in zip(autos * 2, (1, 2, 3) * 2):
             SaveBackupManager.restore_backup(PKG, name)
             self.assertEqual(self.state()[f"{SAVES}/save.db"], f"level {level}")
+        # The state before all of it is there, too: the player only found out now that it was the best one.
+        self.assertIn("level 9", [self.level_in(b["filename"]) for b in SaveBackupManager.list_backups(PKG) if b["kind"] == "restore"])
+        self.a_week_later()
+        SaveBackupManager.restore_backup(PKG, manual)
         kinds = [b["kind"] for b in SaveBackupManager.list_backups(PKG)]
         self.assertEqual({k: kinds.count(k) for k in kinds}, {"restore": 3, "manual": 1, "update": 3})
         self.assertTrue({*autos, manual} <= set(self.archives()))
         # One from before a restore that is restored itself is not pushed out by its own safety backup.
+        self.a_week_later()
         oldest = [b["filename"] for b in SaveBackupManager.list_backups(PKG) if b["kind"] == "restore"][-1]
         level = self.level_in(oldest)
         SaveBackupManager.restore_backup(PKG, oldest)
         self.assertEqual(self.state()[f"{SAVES}/save.db"], level)
+
+    def test_installing_again_and_again_costs_none(self):
+        good = self.automatic(9)
+        made = [self.automatic(0) for _ in range(4)]  # the new version broke the save, and the player tries to repair it
+        self.assertEqual(self.archives(), [good, *made])
+        self.a_week_later()
+        last = self.automatic(1)
+        self.assertEqual(self.archives(), [*made[-2:], last])
 
     def level_in(self, name):
         with tarfile.open(os.path.join(self.backups, name)) as tar:
