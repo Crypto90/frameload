@@ -562,6 +562,23 @@ class TestAutomaticPorting(LibraryTestCase):
         self.assertEqual(InstalledManager.get_game("com.studio.later")["compat"]["level"], "needs_port")
 
 
+class TestPortAfterAnUpdate(LibraryTestCase):
+    def test_an_updated_game_is_ported_from_its_new_version(self):
+        """The untouched APK of the version before is still there then."""
+        porting.setup(lambda line: None)
+        pkg = "com.studio.updated"
+        for version in (1, 2):
+            apk = write_apk(os.path.join(self.tmp, f"{version}.apk"), manifest(pkg, version_code=version, categories=(VR,)),
+                            libs=["libOVRPlugin.so", "libunity.so"])
+            LeptonInstaller.install_quest_game(pkg, "Game", apk, target_anchor=self.anchor_root)
+            for _ in range(2):  # the second time from the untouched APK that was kept
+                porting.port_installed_game(pkg, lambda line: None)
+                dep = InstalledManager.get_game(pkg)
+                self.assertEqual((dep["version_code"], dep["framebridge"]), (str(version), True))
+                with open(self.path(pkg, "unported.apk"), "rb") as kept, open(apk, "rb") as new:
+                    self.assertEqual(kept.read(), new.read())
+
+
 class TestMigration(LibraryTestCase):
     def make_legacy(self, pkg):
         self.install_unported(pkg)

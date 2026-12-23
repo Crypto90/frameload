@@ -13,6 +13,7 @@ FRAMEPORT_HOME keeps FramePort's data inside FrameLoad's folder and out of the u
 """
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 import os
@@ -357,6 +358,15 @@ def port_apk(apk_path: str, package: str, log: Log) -> str:
         shutil.rmtree(folder, ignore_errors=True)
 
 
+def _belongs_to(original: str, current: str) -> bool:
+    """Whether the untouched APK kept from an earlier port is the one the installed APK was made from. After an update
+    it is the old version's: porting that would take the game back to it."""
+    if not os.path.isfile(original):
+        return False
+    installed = inspect_apk(current)
+    return installed.framebridge and inspect_apk(original).version_code == installed.version_code
+
+
 def port_installed_game(package: str, log: Log) -> Dict[str, Any]:
     """Ports a game that is already installed and replaces its APK. Saves and OBB files stay."""
     from ..manager.installed import InstalledManager, require_drive
@@ -370,7 +380,7 @@ def port_installed_game(package: str, log: Log) -> Dict[str, Any]:
     anchor = dep.get("anchor") or base
     current = os.path.join(base, "lepton-app", "game.apk")
     original = os.path.join(base, UNPORTED_APK)
-    source = original if os.path.isfile(original) else current
+    source = original if _belongs_to(original, current) else current
     if placing.is_running(package):  # known now, not after minutes of converting
         raise placing.GameRunning(dep.get("title", package), package)
 
@@ -385,7 +395,9 @@ def port_installed_game(package: str, log: Log) -> Dict[str, Any]:
         raise GameBusy(f"{dep.get('title', package)} was updated or moved while it was being ported. Port it again.")
 
     # Keep the untouched APK: a later FramePort version may port the game better.
-    if not os.path.isfile(original):
+    if source == current:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(original)  # of the version before
         try:
             os.link(current, original)
         except OSError:

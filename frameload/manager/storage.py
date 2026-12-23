@@ -462,13 +462,17 @@ class StorageManager:
     @staticmethod
     def _without_record(folder: str) -> Optional[Dict[str, Any]]:
         """An app's folder that the library cannot show: an install that was cut off (an empty battery) left it, or its
-        record is lost. Its gigabytes are listed too, and can be uninstalled. None for any other folder, and for an app
-        that is being installed right now."""
+        record is damaged. Its gigabytes are listed too, and can be uninstalled. None for any other folder, also one with
+        another app's record, and for an app that is being installed right now."""
         package = os.path.basename(folder)
         if not fsutil.is_valid_package(package) or not (
                 package.startswith(("win.", "linux.")) or os.path.isdir(os.path.join(folder, "lepton-app"))
                 or os.path.isdir(os.path.join(folder, "lepton-data"))):
             return None
+        with contextlib.suppress(OSError, ValueError, RecursionError):
+            with open(os.path.join(folder, "deployment.json"), "r", encoding="utf-8") as f:
+                if isinstance(json.load(f), dict):
+                    return None
         try:
             with fsutil.game_change(package, "looked at"):
                 pass
