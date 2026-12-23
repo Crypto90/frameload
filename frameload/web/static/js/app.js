@@ -4025,7 +4025,7 @@ async function restoreRecommendedTuning() {
   const pkg = state.tuningTarget;
   if (!pkg || pkg === "__global__") return;
   const ok = await confirmDialog("Restore recommended settings?",
-    "This game drops its own settings and uses the defaults under System plus what the compatibility list recommends for it.",
+    "This game drops its own settings and uses the defaults under System plus what the compatibility list recommends for it. Automatic quality begins again, too.",
     { yes: "Restore" });
   if (!ok) return;
   try {

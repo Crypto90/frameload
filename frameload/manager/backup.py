@@ -331,4 +331,9 @@ class SaveBackupManager:
                         tar.extractall(data_dir, filter="data")
                     except TypeError:  # Python without extraction filters; entries were checked above
                         tar.extractall(data_dir)
+            from .tuning import TuningManager
+            try:  # the backup has the game's FrameBridge settings as they were then: put the present ones back
+                TuningManager.apply_tuning_to_game(package_name)
+            except OSError as e:
+                print(f"[FrameLoad] Could not write the settings of {package_name} after restoring its saves: {e}")
             return True

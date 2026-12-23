@@ -360,7 +360,7 @@ class LeptonInstaller:
                 "framebridge_keys": previous.get("framebridge_keys", []),
                 "headset": headset,
                 "installed_by": "frameload",
-                "layout_version": 15,
+                "layout_version": 16,
                 "time": time.time(),
             }
             # Learnt on this game, not on this APK: the rate it asks for, and which FramePort already re-ported it.
