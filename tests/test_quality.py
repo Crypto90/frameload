@@ -81,7 +81,7 @@ class TestBackupBeforeChange(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, True)
         made = []
 
-        def fake_backup(pkg, anchor=""):
+        def fake_backup(pkg, anchor="", **_):
             name = f"{pkg}_save_2026102{len(made)}_120000.tar.gz"
             open(os.path.join(tmp, name), "w").close()
             made.append(name)

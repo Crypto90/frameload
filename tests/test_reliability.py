@@ -71,7 +71,7 @@ class TestSteamSession(TempCase):
                 patch.object(steam_session, "can_restart", return_value=True):
             status = steam_session.status()
             self.assertEqual((status["restart_needed"], status["pending"], status["can_restart"]), (True, ["New Game"], True))
-        steam_session.forget(self.script)
+        steam_session.note_removed(self.script)
         self.assertEqual(steam_session.pending(started=now - 60), [])
 
     def test_a_rewritten_shortcut_steam_already_had_is_not_waiting(self):
@@ -369,10 +369,11 @@ class TestBackups(TempCase):
         self.assertFalse(any("obb" in n for n in names))
 
         shutil.rmtree(os.path.join(self.base, "lepton-data", "internal"))
-        self.assertTrue(SaveBackupManager.restore_backup("com.a", res["filename"]))
+        restored = SaveBackupManager.restore_backup("com.a", res["filename"])
         with open(os.path.join(self.base, "lepton-data", "internal", "com.a", "files", "save.dat")) as f:
             self.assertEqual(f.read(), "private save")
-        self.assertEqual([b["filename"] for b in SaveBackupManager.list_backups("com.a")], [res["filename"]])
+        self.assertEqual([b["filename"] for b in SaveBackupManager.list_backups("com.a")],
+                         [restored["safety_backup"], res["filename"]])
         self.assertEqual(SaveBackupManager.list_backups("com"), [])  # another package's prefix
 
     def test_restore_refuses_foreign_and_tampered_archives(self):

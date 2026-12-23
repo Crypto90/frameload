@@ -1,7 +1,6 @@
 """Installed games scanner and manager."""
 from __future__ import annotations
 
-import contextlib
 import glob
 import json
 import os
@@ -11,8 +10,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from ..config import ANCHOR_DIR
 from ..installer.artwork import artwork_info
-from ..system import fsutil
-from ..system.fsutil import is_valid_package, tree_stats
+from ..system.fsutil import is_valid_package, tree_files, tree_stats
 
 # What deployment.json holds as text. The file comes from the drive it lies on, which can be anybody's card.
 TEXT_FIELDS = ("title", "kind", "engine", "version_name", "version_code", "xr_runtime", "hand_tracking", "headset",
@@ -140,29 +138,11 @@ PARTS = ("launch.sh", ".last_played", "lepton-app/game.apk", "lepton-data", "lep
 WRITTEN = ("launch.sh", "deployment.json", "settings.conf", ".refresh_rate", "framebridge.conf", "artwork.json")
 
 
-def _files(folder: str) -> Optional[Dict[str, Tuple[int, int]]]:
-    """Size and time of every file in a game's folder, looked at inside the container namespace: an app's private
-    saves belong to it, and this user may not even list them. None when some of them could not be looked at."""
-    if fsutil.podman():
-        with contextlib.suppress(ValueError):  # a file name that is not UTF-8
-            code, out = fsutil.unshare(["find", folder, "!", "-type", "d", "-printf", "%s %T@ %P\\0"])
-            if code == 0:
-                entries = (entry.split(" ", 2) for entry in out.split("\0") if entry)
-                return {name: (int(size), int(float(when))) for size, when, name in entries}
-    found, hidden = {}, []
-    for root, _, files in os.walk(folder, onerror=hidden.append):
-        for name in files:
-            path = os.path.join(root, name)
-            with contextlib.suppress(FileNotFoundError):
-                found[os.path.relpath(path, folder)] = (os.lstat(path).st_size, int(os.lstat(path).st_mtime))
-    return None if hidden else found
-
-
 def _has_more(here: str, there: str, but: Tuple[str, ...] = (), unplayed: bool = False) -> bool:
     """Whether here has a file that there lacks, or a newer one. Deleting only ever takes files away: then somebody
     went on using here (a mod was added, a setting saved), and it must not be taken for what a move left.
     unplayed: nobody played either since, so a save that differs at all, an older one put back too, says the same."""
-    one, two = _files(here), _files(there)
+    one, two = tree_files(here), tree_files(there)
     if one is None or two is None:
         return True  # nothing is given up that cannot be looked at
     for path, (size, when) in one.items():

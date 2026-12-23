@@ -1,7 +1,6 @@
 """Uninstallation coordinator for FrameLoad."""
 from __future__ import annotations
 
-import contextlib
 import os
 import shutil
 import signal
@@ -123,38 +122,68 @@ class Uninstaller:
                 return {**result, "backup_failed": True,
                         "error": f"The save backup of {title} failed, so it was not uninstalled: {problem.rstrip('.')}."}
 
-        # 3. Remove game directory (Lepton's containers own some of the files)
-        if linked:
-            with contextlib.suppress(OSError):
-                os.remove(folder)
-        removed = not os.path.lexists(folder) if linked else fsutil.remove_tree(folder)
-        if removed:
-            for place in InstalledManager.get_all_anchor_dirs():
-                fsutil.remove_left_copies(place["path"], package_name)
-            if linked:
-                result["warning"] = (f"The files and saves of {title} are still in {linked}. Delete that folder if you "
-                                     "do not need them.")
-            elif os.path.isdir(base) and os.path.realpath(base) != os.path.realpath(folder):
-                result["warning"] = (f"The files and saves of {title} are still in {base}, where FramePort put them. "
-                                     "Delete that folder if you do not need them.")
+        # 3. Take the game out of the library in one step. Cut off from here on, finish_uninstalls() goes on with it.
+        aside = fsutil.set_aside(folder, "removing")
+        if aside == folder:
+            return {**result, "error": f"{title} was not uninstalled: {folder} cannot be changed. If it is on a card, "
+                                       "check whether the card is locked or full."}
 
         # 4. Unregister from Steam
-        steam_removed = []
-        try:
-            for place in former_places(dep):
-                steam_removed.append(unregister_game_from_steam(os.path.join(place, "launch.sh"), appid))
-        except OSError as e:  # a full drive: the game is gone all the same
-            result["warning"] = (f"{result['warning']} {title} is still shown in your Steam library ({e.strerror or e}): "
+        steam_removed, problems = [], []
+        for place in former_places(dep):
+            steam_removed.append(unregister_game_from_steam(os.path.join(place, "launch.sh"), appid, problems))
+
+        # 5. Delete the files (Lepton's containers own some of them)
+        if not Uninstaller._delete(aside):
+            result["warning"] = (f"Some files of {title} could not be deleted yet: they are in {aside}. FrameLoad tries "
+                                 "it again when it starts.")
+        for place in InstalledManager.get_all_anchor_dirs():
+            fsutil.remove_left_copies(place["path"], package_name)
+        if linked:
+            result["warning"] = (f"The files and saves of {title} are still in {linked}. Delete that folder if you "
+                                 "do not need them.")
+        elif os.path.isdir(base) and os.path.realpath(base) != os.path.realpath(folder):
+            result["warning"] = (f"The files and saves of {title} are still in {base}, where FramePort put them. "
+                                 "Delete that folder if you do not need them.")
+        if problems:  # a full drive or a damaged list: the game is gone all the same
+            result["warning"] = (f"{result['warning']} {title} is still shown in your Steam library ({problems[0]}): "
                                  "remove it there.").strip()
-        if removed and not original:
+        if not original:
             from . import sessions
             sessions.forget(package_name)  # its last session's record and kept logs
 
-        result.update(success=removed, error="" if removed else f"Some files in {folder} could not be deleted.",
-                      steam_shortcut_removed=any(steam_removed))
+        result.update(success=True, steam_shortcut_removed=any(steam_removed))
         if not found:
             result["message"] = "Cleaned up orphaned directory"
         return result
+
+    @staticmethod
+    def _delete(folder: str) -> bool:
+        """Deletes a folder, or only the link when it is one."""
+        if os.path.islink(folder):
+            try:
+                os.remove(folder)
+            except OSError:
+                return False
+        return fsutil.remove_tree(folder)
+
+    @staticmethod
+    def finish_uninstalls() -> List[str]:
+        """Goes on with uninstalls that were cut off by a restart, an empty battery or a card that was pulled out: the
+        game was out of the library already. Returns the packages."""
+        done = []
+        for place in InstalledManager.get_all_anchor_dirs():
+            for folder, package in fsutil.left_removals(place["path"]):
+                try:
+                    with fsutil.game_change(package, "uninstalled"):
+                        if not os.path.lexists(os.path.join(place["path"], package)):
+                            unregister_game_from_steam(os.path.join(place["path"], package, "launch.sh"))
+                        if Uninstaller._delete(folder):
+                            done.append(package)
+                            print(f"[FrameLoad] Deleted what was left of {package}, which was being uninstalled.")
+                except (OSError, fsutil.GameBusy) as e:
+                    print(f"[FrameLoad] Could not delete {folder} yet: {e}")
+        return done
 
     @staticmethod
     def uninstall_frameload_app(

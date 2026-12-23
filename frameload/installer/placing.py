@@ -112,13 +112,16 @@ def choose_library(package: str, title: str, device_id: Optional[str] = None) ->
 
 def is_running(package: str) -> bool:
     """Whether an installed app runs right now. Looks at its launch lock without taking it."""
-    from ..manager.guard import running_games
     from ..manager.installed import InstalledManager
     dep = InstalledManager.get_game(package)
-    if not dep:
-        return False
+    return bool(dep) and runs(dep)
+
+
+def runs(dep: Dict[str, Any]) -> bool:
+    """is_running for an app whose record is known."""
+    from ..manager.guard import running_games
     base = dep.get("base") or dep.get("anchor") or ""
-    return bool(running_games([{"package": package, "base": base}])) or _runs(base, dep.get("appid"))
+    return bool(running_games([{"package": dep.get("package"), "base": base}])) or _runs(base, dep.get("appid"))
 
 
 def require_closed(dep: Dict[str, Any]) -> None:
@@ -247,7 +250,7 @@ def target(package: str, title: str, target_anchor: Optional[str] = None,
         place.title = str(place.record.get("title") or title)
         place.base = _files_folder(place)
         is_new = not os.path.lexists(anchor)
-        with _launch_lock(place, package):
+        with launch_lock(place, package):
             _remove_incoming(place.base)
             try:
                 yield place
@@ -270,22 +273,23 @@ def _files_folder(place: Target) -> str:
 
 
 @contextlib.contextmanager
-def _launch_lock(place: Target, package: str) -> Iterator[None]:
+def launch_lock(place: Target, package: str, text: str = UPDATING, wait: float = WAIT) -> Iterator[None]:
     """Keeps the app from being started. launch.sh finds its lock taken and leaves what is written in it as the
-    reason; one that got the lock itself keeps the file empty."""
+    reason (text); one that got the lock itself keeps the file empty. Call it inside the app's game_change() only: that
+    is how the freeze guard knows that the app does not run. GameRunning when it still runs after `wait` seconds."""
     lock = None
     if os.path.isdir(os.path.join(place.base, "lepton-app")):
         with contextlib.suppress(OSError):
             # Unbuffered: close() would write text again that found no room on a full drive, and fail.
             lock = open(os.path.join(place.base, LAUNCH_LOCK), "ab", buffering=0)
     try:
-        end = time.monotonic() + WAIT
+        end = time.monotonic() + wait
         while _is_held(lock) or (place.record and _runs(place.base, place.record.get("appid"))):
             if time.monotonic() >= end:
                 raise GameRunning(place.title, package)
             time.sleep(0.2)
         try:
-            _write_lock(lock, UPDATING)
+            _write_lock(lock, text)
             yield
         finally:
             _write_lock(lock, "")

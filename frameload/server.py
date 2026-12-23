@@ -64,7 +64,7 @@ from .manager.installed import InstalledManager
 from .manager.launcher import GameLauncher
 from .manager.mods import ModManager
 from .manager.settings import SettingsManager
-from .manager.storage import StorageManager
+from .manager.storage import MoveJobs, StorageManager
 from .manager.tuning import TuningManager
 from .manager.uninstaller import Uninstaller
 from .manager.updates import UpdateManager
@@ -568,7 +568,9 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             self.send_error(HTTPStatus.NOT_FOUND)
         elif path == "/api/installed/backups":
             pkg = params.get("package", params.get("pkg", [""]))[0]
-            self.send_json({"backups": SaveBackupManager.list_backups(pkg)})
+            found = SaveBackupManager.list_backups(pkg)
+            self.send_json({"backups": found, "total_bytes": sum(b["size_bytes"] for b in found),
+                            "skipped": SaveBackupManager.skipped()})
         elif path == "/api/installed/mods":
             pkg = params.get("package", params.get("pkg", [""]))[0]
             if not pkg:
@@ -667,6 +669,8 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
         elif path == "/api/storage":
             device_id = params.get("device", [None])[0]
             self.send_json(StorageManager.get_storage_overview(device_id))
+        elif path == "/api/storage/moves":
+            self.send_json({"moves": MoveJobs.all()})
         elif path == "/api/storage/devices":
             self.send_json({"devices": StorageManager.get_devices()})
         elif path == "/api/storage/move-targets":
@@ -999,8 +1003,13 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             pkg = body.get("package", "")
             filename = os.path.basename(str(body.get("filename", "")))
             try:
-                success = SaveBackupManager.restore_backup(pkg, filename)
-                self.send_json({"success": success})
+                self.send_json(SaveBackupManager.restore_backup(pkg, filename))
+            except Exception as e:
+                self.send_json({"error": str(e)}, status=change_error(e))
+        elif path == "/api/installed/backups/delete":
+            try:
+                SaveBackupManager.delete_backup(body.get("package", ""), str(body.get("filename", "")))
+                self.send_json({"success": True})
             except Exception as e:
                 self.send_json({"error": str(e)}, status=change_error(e))
         elif path == "/api/installed/uninstall":
@@ -1140,6 +1149,10 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
         elif path == "/api/updates/app":
             from .manager.guard import installed_games, running_games
             playing = [g["title"] for g in running_games(installed_games())]
+            if MoveJobs.running() and not body.get("force"):
+                self.send_json({"success": False, "error": f"{MoveJobs.running()[0]} is being moved to another drive. "
+                                                           "Update FrameLoad when that is done: updating restarts it."})
+                return
             if playing and not body.get("force"):
                 # The update restarts FrameLoad's service; a game FrameLoad started itself runs inside it.
                 self.send_json({"success": False, "running": playing,
@@ -1165,6 +1178,9 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             pkg = body.get("package", "")
             target_device = body.get("target_device_id", "internal")
             try:
+                if body.get("background") is True:  # the dashboard: it asks /api/storage/moves how far it is
+                    self.start_move([pkg], target_device)
+                    return
                 res = StorageManager.move_game(pkg, target_device)
                 self.send_json(res)
             except Exception as e:
@@ -1173,10 +1189,15 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             packages = body.get("packages", [])
             target_device = body.get("target_device_id", "internal")
             try:
+                if body.get("background") is True:
+                    self.start_move(packages, target_device, str(body.get("device_id") or ""))
+                    return
                 res = StorageManager.batch_move(packages, target_device, str(body.get("device_id") or ""))
                 self.send_json(res)
             except Exception as e:
                 self.send_json({"error": str(e)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+        elif path == "/api/storage/moves/cancel":
+            self.send_json({"success": MoveJobs.cancel(str(body.get("id", "")))})
         elif path == "/api/local/inspect":
             source_path = body.get("source_path") or body.get("apk_path", "")
             try:
@@ -1253,7 +1274,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 res = ModManager.inject_mod(pkg, source_path, mod_name=mod_name, target_subpath=target_subpath)
                 self.send_json(res)
             except Exception as e:
-                self.send_json({"error": str(e)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                self.send_json({"error": str(e)}, status=change_error(e))
         elif path == "/api/installed/mods/delete":
             pkg = body.get("package", "")
             mod_id = body.get("mod_id", "")
@@ -1264,7 +1285,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 ok = ModManager.delete_mod(pkg, mod_id)
                 self.send_json({"success": ok})
             except Exception as e:
-                self.send_json({"error": str(e)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                self.send_json({"error": str(e)}, status=change_error(e))
         elif path == "/api/porting/setup":
             if body.get("package") and InstalledManager.get_game(body["package"]):
                 porting._set_pending(body["package"], True, requested=True)  # ported as soon as the tools are there
@@ -1355,6 +1376,11 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             threading.Thread(target=end_after_uninstall, daemon=True).start()
         else:  # /api/config too: it is only read here, and each setting that can be changed has its own route
             self.send_error(HTTPStatus.NOT_FOUND)
+
+    def start_move(self, packages: Any, target_device: Any, device_id: str = "") -> None:
+        job = MoveJobs.start(packages, str(target_device), device_id)
+        refresh_keep_awake(self.downloader)
+        self.send_json({"success": True, "job": job})
 
     def cancel_updates_of(self, packages: Any) -> None:
         for pkg in packages:
@@ -1732,19 +1758,30 @@ def run_server(host: str = "0.0.0.0", port: int = 5050) -> None:
 
     def look_after_installs() -> None:
         """Puts games right whose card came back under another path: at the start (then old installs are updated),
-        when the drives change, and again while one of them has to wait for its session to end."""
+        when the drives change, and again while one of them has to wait for its session to end. Goes on with what a
+        restart or a card that was pulled out had cut off, and once a minute with what Steam wrote back."""
         from .manager.migrate import migrate_installs
-        drives, waiting = None, []
+        from .system.shortcuts import know_own_pictures
+        drives, waiting, rounds = None, [], 0
         while True:
             try:
                 now = [place["path"] for place in InstalledManager.get_all_anchor_dirs()]
                 first, changed = drives is None, now != drives
                 drives = now
+                if changed:
+                    SaveBackupManager.finish_restores()
+                if first:
+                    know_own_pictures(InstalledManager.list_installed())
                 if changed or waiting:
                     waiting = StorageManager.repair_returned_games()
+                if rounds % 6 == 0:
+                    steam_session.settle()
+                rounds += 1
                 if first:
                     for package, changes in migrate_installs().items():
                         print(f"[FrameLoad] Updated {package}: {'; '.join(changes) or 'nothing to change'}")
+                if changed:
+                    Uninstaller.finish_uninstalls()
             except Exception as e:
                 print(f"[FrameLoad] Could not look after the installed games: {e}")
             time.sleep(10)

@@ -759,6 +759,9 @@
         </div>
       </div>
 
+      <!-- Games that are being moved -->
+      <div id="storage-moves"></div>
+
       <!-- Drives Selector Bar (Matching Steam's horizontal drive pills) -->
       <div id="storage-drives-list" class="storage-drives-list">
         <!-- Rendered dynamically -->
@@ -817,6 +820,17 @@
       <div id="storage-games-list" class="storage-games-list">
         <!-- Rendered dynamically -->
       </div>
+
+      <!-- Save backups -->
+      <div class="storage-games-header" id="storage-backups">
+        <div class="storage-games-title-group">
+          <h3 class="storage-section-title">Save backups</h3>
+          <span id="storage-backups-total" class="storage-count-pill">0 B</span>
+        </div>
+      </div>
+      <p class="storage-backup-note">FrameLoad makes one by itself before it updates or ports a game and before it restores one. It keeps the newest three of each kind
+        per game and deletes the oldest when all of them take more than 10 GB. Yours, and the ones from before uninstalling a game, stay until you delete them.</p>
+      <div id="storage-backups-list" class="storage-backups-list"></div>
 
       <!-- Steam-Style Floating Batch Action Bar -->
       <div id="storage-batch-bar" class="storage-batch-bar">

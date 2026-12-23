@@ -142,7 +142,7 @@ def main() -> None:
     # Move game
     move_parser = subparsers.add_parser("move", help="Move an installed game between internal SSD and MicroSD")
     move_parser.add_argument("package", help="Package name of the game")
-    move_parser.add_argument("target_device", help="Target device ID (e.g. internal, ext_microsd) or mount path")
+    move_parser.add_argument("target_device", help="internal, or a drive's id or folder (frameload storage lists them)")
 
     # Sync
     subparsers.add_parser("sync", help="Synchronize the VR games catalog from mirror")
@@ -237,7 +237,22 @@ def main() -> None:
             print(json.dumps(overview, indent=2))
         elif args.command == "move":
             print_info(f"Moving {args.package} to {args.target_device}...")
-            res = StorageManager.move_game(args.package, args.target_device)
+            # Here, not by the server: a move in a terminal takes hours for a slow card, too.
+            from .system.power import KeepAwake
+            KeepAwake.update("Moving a game")
+            shown = [-1]
+
+            def progress(step: str, written: int, total: int) -> None:
+                percent = written * 100 // (total or 1)
+                if step != "copying":
+                    print_info({"saving": "Writing the rest to the drive...", "checking": "Checking the copy...", "deleting": "Deleting the old copy..."}[step])
+                elif percent >= shown[0] + 5:
+                    shown[0] = percent
+                    print_info(f"{percent}% copied")
+            try:
+                res = StorageManager.move_game(args.package, args.target_device, progress)
+            finally:
+                KeepAwake.update("")
             if res.get("success"):
                 print_ok("Move completed successfully." if res.get("moved") else res.get("message", "Nothing to move."))
                 if res.get("warning"):

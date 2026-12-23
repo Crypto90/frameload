@@ -3,16 +3,23 @@ from __future__ import annotations
 
 import struct
 import zlib
-from typing import Any, Dict
+from typing import Any, Dict, NamedTuple
 
 TYPE_MAP = 0
 TYPE_STRING = 1
 TYPE_INT = 2
 TYPE_END = 8
+RAW_SIZES = {3: 4, 4: 4, 6: 4, 7: 8, 10: 8}  # float, pointer, colour, uint64, int64: kept as they are
 
 
 class VdfError(Exception):
     pass
+
+
+class VdfRaw(NamedTuple):
+    """A value of a type FrameLoad never uses itself."""
+    kind: int
+    data: bytes
 
 
 def shortcut_appid(exe: str, title: str) -> int:
@@ -61,6 +68,12 @@ def vdf_decode(data: bytes) -> Dict[str, Any]:
                 val = struct.unpack_from("<I", data, pos)[0]
                 pos += 4
                 out[key] = val
+            elif kind in RAW_SIZES:
+                end = pos + RAW_SIZES[kind]
+                if end > len(data):
+                    raise VdfError("Malformed VDF: Unexpected EOF reading a value")
+                out[key] = VdfRaw(kind, data[pos:end])
+                pos = end
             else:
                 raise VdfError(f"Unsupported VDF type {kind} at offset {pos - 1}")
         return out
@@ -85,6 +98,10 @@ def vdf_encode(obj: Dict[str, Any]) -> bytes:
             out.append(TYPE_MAP)
             out.extend(key_bytes)
             out.extend(vdf_encode(value))
+        elif isinstance(value, VdfRaw):
+            out.append(value.kind)
+            out.extend(key_bytes)
+            out.extend(value.data)
         elif isinstance(value, str):
             out.append(TYPE_STRING)
             out.extend(key_bytes)

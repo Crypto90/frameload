@@ -59,7 +59,7 @@ class TestSteamVdf(unittest.TestCase):
                 shortcuts.upsert_shortcut(vdf, '"/b/launch.sh"', "Neon\0Drift", "/b")
             with open(vdf, "rb") as f:
                 self.assertEqual(f.read(), before)
-            self.assertEqual(os.listdir(folder), ["shortcuts.vdf"])  # no backup used up, nothing half-written
+            self.assertEqual(sorted(os.listdir(folder)), ["shortcuts.vdf", "shortcuts.vdf.lock"])  # no backup used up, nothing half-written
 
     def test_shortcut_appid(self):
         exe = '"/home/deck/Applications/quest-frame/com.test.app/launch.sh"'

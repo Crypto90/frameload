@@ -16,7 +16,7 @@ except ImportError:  # Python before 3.11
     tomllib = None  # type: ignore[assignment]
 
 from ..config import ANCHOR_DIR, HOME, STEAM_DIR
-from .fsutil import write_text
+from .fsutil import write_file
 
 LEPTON_APPID = "3029110"
 CONTAINERS_CONF = os.path.join(HOME, ".config/containers/containers.conf")
@@ -171,7 +171,7 @@ def _turn_keyring_off() -> List[str]:
     if tomllib:
         tomllib.loads(text)  # podman starts no game with a containers.conf that is not valid
     os.makedirs(os.path.dirname(CONTAINERS_CONF), exist_ok=True)
-    write_text(CONTAINERS_CONF, text)
+    write_file(CONTAINERS_CONF, text.encode("utf-8"))
     return ["podman keyring=false configured"]
 
 

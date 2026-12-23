@@ -237,6 +237,7 @@ document.addEventListener("DOMContentLoaded", () => {
   document.addEventListener("visibilitychange", () => { if (!document.hidden) loadSystemTelemetry(); });
   setInterval(() => checkForUpdates(false), 6 * 3600 * 1000);
   loadSteamStatus();
+  pollMoves();
 });
 
 // --- Tab Switching ---
@@ -1992,10 +1993,11 @@ async function uninstallGame(pkg, keepSaves = true) {
       data = await request(false);
     }
     if (data.success) {
-      showToast("Game uninstalled and removed from Steam library.", "success");
+      showToast(`${name} was uninstalled.`, "success");
       if (data.warning) showToast(data.warning, "warning");
       closeModal();
       loadInstalled();
+      loadSteamStatus();
     } else {
       showToast(data.error || "Failed to uninstall", "error");
     }
@@ -2391,14 +2393,96 @@ function renderAlsoIn(game) {
   if (window.gamepadNav) window.gamepadNav.updateFocusables();
 }
 
-// Games this page is moving. A move takes minutes: until the server has answered, no second one is sent.
+// Moves run on in the server, for hours with a large game and a slow card. The page asks how far they are, also for
+// ones it did not start itself: a move goes on when the dashboard is closed and opened again.
 const movingGames = new Set();
+const watchedMoves = new Set();  // ids of moves that were seen running: what comes of them is told once
+let movesTimer = null;
 
 function updateMoveButton(pkg) {
   const button = document.getElementById("modal-game-move-btn");
   if (!button) return;
+  const move = (state.moves || []).find(m => m.running && m.package === pkg);
   button.disabled = movingGames.has(pkg);
-  button.textContent = button.disabled ? "Moving..." : "Move Drive";
+  button.textContent = !button.disabled ? "Move Drive" : move ? `Moving, ${move.percent}%` : "Moving...";
+}
+
+async function startMove(url, body) {
+  const res = await apiPost(url, { ...body, background: true });
+  if (res.job) watchedMoves.add(res.job.id);
+  pollMoves();
+}
+
+async function pollMoves() {
+  clearTimeout(movesTimer);
+  let moves;
+  try {
+    moves = (await apiGet("/api/storage/moves")).moves || [];
+  } catch (e) {
+    if (movingGames.size) movesTimer = setTimeout(pollMoves, 5000);  // FrameLoad restarts, or the Wi-Fi is away
+    return;
+  }
+  state.moves = moves;
+  const running = moves.filter(m => m.running);
+  movingGames.clear();
+  running.forEach(m => { watchedMoves.add(m.id); m.packages.forEach(pkg => movingGames.add(pkg)); });
+  moves.filter(m => !m.running && watchedMoves.delete(m.id)).forEach(moveFinished);
+
+  const first = running[0];
+  state.activity.move = first ? { label: `Moving ${first.title || "games"}`, percent: first.percent } : null;
+  renderShellStatus();
+  renderMoves();
+  const shown = state.selectedGame;
+  if (shown) updateMoveButton(shown.package || shown.package_name);
+  if (running.length) movesTimer = setTimeout(pollMoves, 2000);
+}
+
+const MOVE_STEPS = { starting: "Getting ready", copying: "Copying", saving: "Writing the rest to the drive", checking: "Checking the copy",
+  deleting: "Deleting the old copy" };
+
+// Storage tab: what is being moved right now.
+function renderMoves() {
+  const box = document.getElementById("storage-moves");
+  if (!box) return;
+  box.innerHTML = (state.moves || []).filter(m => m.running).map(m => `
+    <div class="storage-task">
+      <div class="storage-task-text">
+        <strong>Moving ${escapeHtml(m.title || "games")} to ${escapeHtml(m.target_name)}</strong>
+        <span>${m.packages.length > 1 && m.number ? `Game ${m.number} of ${m.packages.length} · ` : ""}${MOVE_STEPS[m.step] || ""}${
+          m.step === "copying" && m.total ? ` · ${escapeHtml(m.written_formatted)} of ${escapeHtml(m.total_formatted)}` : ""}</span>
+        <span class="storage-task-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${m.percent}"><i style="width:${m.percent}%"></i></span>
+      </div>
+      <button type="button" class="btn-secondary compact" ${m.cancel || m.step === "deleting" ? "disabled" : ""} onclick="cancelMove(${jsArg(m.id)})">${m.cancel ? "Canceling..." : "Cancel"}</button>
+    </div>`).join("");
+  if (window.gamepadNav) window.gamepadNav.updateFocusables();
+}
+
+async function cancelMove(id) {
+  try {
+    await apiPost("/api/storage/moves/cancel", { id });
+  } catch (e) {
+    showToast(e.message, "error");
+  }
+  pollMoves();
+}
+window.cancelMove = cancelMove;
+
+function moveFinished(move) {
+  const result = move.result || {};
+  const title = pkg => ((state.installed || []).find(g => g.package === pkg) || {}).title || pkg;
+  const moved = (result.results || []).filter(r => r.moved);
+  if (moved.length) {
+    showToast(moved.length === 1 ? `${moved[0].title} is now on ${move.target_name}.`
+      : `${moved.length} games are now on ${move.target_name} (${result.total_formatted}).`, "success");
+    moved.filter(r => r.warning).forEach(r => showToast(`${r.title}: ${r.warning}`, "warning"));
+  }
+  if (result.canceled) showToast(`The move was canceled. ${move.title || "The game"} is where it was.`, "info");
+  const errors = result.errors || [];
+  if (errors.length) showToast(`Not moved: ${errors.map(e => `${title(e.package)}: ${e.error}`).join(" ")}`, "error");
+  else if (result.error) showToast(result.error, "error");
+  loadInstalled();
+  loadStorageOverview();
+  loadSteamStatus();
 }
 
 // Game page > Move Drive: the drive dialog lists every other drive with its free space against the
@@ -2439,30 +2523,13 @@ async function moveCurrentModalGame() {
   }
 
   movingGames.add(pkg);
-  showToast(`Moving ${name} to ${target.name}...`, "info");
+  showToast(`Moving ${name} to ${target.name}. The Storage tab shows how far it is.`, "info");
   closeModal();
-
   try {
-    const res = await fetch("/api/storage/move", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ package: pkg, target_device_id: target.id })
-    });
-    const data = await res.json();
-    if (data.success) {
-      showToast(`${name} is now on ${target.name}.`, "success");
-      if (data.warning) showToast(data.warning, "warning");
-      loadInstalled();
-      loadStorageOverview();
-    } else {
-      showToast(data.error || "The game could not be moved.", "error");
-    }
+    await startMove("/api/storage/move", { package: pkg, target_device_id: target.id });
   } catch (err) {
-    showToast(`Error: ${err.message}`, "error");
-  } finally {
     movingGames.delete(pkg);
-    const shown = state.selectedGame;
-    if (shown && (shown.package || shown.package_name) === pkg) updateMoveButton(pkg);
+    showToast(`Error: ${err.message}`, "error");
   }
 }
 window.moveCurrentModalGame = moveCurrentModalGame;
@@ -2479,10 +2546,11 @@ async function backupSaves(pkg) {
     if (data.success && data.complete === false) {
       showToast(data.warning, "warning");  // kept, but files are missing from it
     } else if (data.success) {
-      showToast(`Backup saved: ${data.filename}`, "success");
+      showToast("Backup saved. Storage > Save backups lists it.", "success");
     } else {
       showToast(data.error || "Backup failed", "error");
     }
+    loadSaveBackups();
   } catch (err) {
     showToast(`Error: ${err.message}`, "error");
   }
@@ -2870,6 +2938,7 @@ function setupStorage() {
     searchInput.addEventListener("input", (e) => {
       state.storage.searchQuery = e.target.value.toLowerCase().trim();
       renderStorageGames();
+      renderSaveBackups();
     });
   }
 
@@ -2933,8 +3002,9 @@ async function loadStorageOverview(deviceId = state.storage.activeDeviceId) {
       barGames.title = `Games: ${bd.games_formatted} (${bd.games_percent}%)`;
     }
     if (barSaves) {
-      barSaves.style.width = `${bd.saves_percent || 0}%`;
-      barSaves.title = `Saves & Data: ${bd.saves_formatted} (${bd.saves_percent}%)`;
+      barSaves.style.width = `${(bd.saves_percent || 0) + (bd.backups_percent || 0)}%`;
+      barSaves.title = `Saves & Data: ${bd.saves_formatted} (${bd.saves_percent}%)`
+        + (bd.backups_bytes ? `, save backups: ${bd.backups_formatted} (${bd.backups_percent}%)` : "");
     }
     if (barShaders) {
       const shadersCombinedPct = (bd.shaders_percent || 0) + (bd.cache_percent || 0);
@@ -2954,7 +3024,7 @@ async function loadStorageOverview(deviceId = state.storage.activeDeviceId) {
     const legGames = document.getElementById("leg-games-val");
     if (legGames) legGames.textContent = bd.games_formatted || "0 B";
     const legSaves = document.getElementById("leg-saves-val");
-    if (legSaves) legSaves.textContent = bd.saves_formatted || "0 B";
+    if (legSaves) legSaves.textContent = formatBytes((bd.saves_bytes || 0) + (bd.backups_bytes || 0));
     const legShaders = document.getElementById("leg-shaders-val");
     if (legShaders) legShaders.textContent = bd.shaders_formatted || "0 B";
     const legOther = document.getElementById("leg-other-val");
@@ -2974,12 +3044,97 @@ async function loadStorageOverview(deviceId = state.storage.activeDeviceId) {
 
     // Update Bottom Batch Action Bar
     updateStorageBatchBar();
+    loadSaveBackups();
 
   } catch (err) {
     console.error("Error loading storage overview:", err);
   }
 }
 window.loadStorageOverview = loadStorageOverview;
+
+// Storage > Save backups: every archive on the headset, of uninstalled games too, with what made it.
+async function loadSaveBackups() {
+  if (!document.getElementById("storage-backups-list")) return;
+  try {
+    state.storage.backups = await apiGet("/api/installed/backups");
+  } catch (e) {
+    state.storage.backups = { backups: [], error: e.message };
+  }
+  renderSaveBackups();
+}
+
+const BACKUP_KINDS = { manual: "Made by you or before uninstalling", update: "Before an update", restore: "Before a restore" };
+
+function backupDate(backup) {
+  return new Date(backup.modified * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+}
+
+function renderSaveBackups() {
+  const box = document.getElementById("storage-backups-list");
+  const data = state.storage.backups;
+  if (!box || !data) return;
+  const total = document.getElementById("storage-backups-total");
+  if (total) total.textContent = formatBytes(data.total_bytes || 0);
+  const q = state.storage.searchQuery || "";
+  const wanted = b => !q || b.title.toLowerCase().includes(q) || b.package.toLowerCase().includes(q);
+  const skipped = (data.skipped || []).filter(wanted).map(s => `
+    <p class="storage-backup-note warn">There was no room to back up the saves of ${escapeHtml(s.title)} before its last update (${formatBytes(s.size_bytes)}).
+      Free some space on the internal storage, or make a backup yourself on its page.</p>`).join("");
+  const rows = (data.backups || []).filter(wanted).map(b => `
+    <div class="storage-backup-row">
+      <div class="storage-backup-text">
+        <strong>${escapeHtml(b.title)}</strong>
+        <span>${escapeHtml(backupDate(b))} · ${formatBytes(b.size_bytes)} · ${BACKUP_KINDS[b.kind] || ""}${b.complete ? "" : ' · <em>some files are missing from it</em>'}${
+          b.installed ? "" : " · install the game to restore it"}</span>
+      </div>
+      <div class="storage-backup-actions">
+        ${b.installed ? `<button type="button" class="btn-secondary compact" onclick="restoreSaveBackup(${jsArg(b.package)}, ${jsArg(b.filename)})">Restore</button>` : ""}
+        <button type="button" class="btn-secondary compact danger-text" onclick="deleteSaveBackup(${jsArg(b.package)}, ${jsArg(b.filename)})">Delete</button>
+      </div>
+    </div>`).join("");
+  box.innerHTML = skipped + (rows || `<p class="storage-backup-note">${data.error ? escapeHtml(data.error) : q ? "No save backups match your search."
+    : "No save backups yet. Backup Saves on a game's page makes one."}</p>`);
+  if (window.gamepadNav) window.gamepadNav.updateFocusables();
+}
+
+const restoringSaves = new Set();
+
+async function restoreSaveBackup(pkg, filename) {
+  const backup = ((state.storage.backups || {}).backups || []).find(b => b.filename === filename);
+  if (!backup || restoringSaves.has(pkg)) return;
+  if (!await confirmDialog(`Restore the saves of ${backup.title}?`,
+    `The game goes back to ${backupDate(backup)}. What it saved since then is replaced, and songs and mods that were added since are gone. ` +
+    "FrameLoad backs up the present state first, so you can go back to it here.", { yes: "Restore" })) return;
+  restoringSaves.add(pkg);
+  showToast(`Restoring the saves of ${backup.title}. Do not start it until this is done.`, "info");
+  try {
+    const data = await apiPost("/api/installed/restore", { package: pkg, filename });
+    showToast(`${backup.title} has its saves from ${backupDate(backup)} again.`, "success");
+    if ((data.left_out || []).length) showToast(`Left out, because it leads out of the game's data: ${data.left_out.join(", ")}`, "warning");
+  } catch (e) {
+    showToast(e.message, "error");
+  } finally {
+    restoringSaves.delete(pkg);
+    loadStorageOverview();
+  }
+}
+window.restoreSaveBackup = restoreSaveBackup;
+
+async function deleteSaveBackup(pkg, filename) {
+  const backup = ((state.storage.backups || {}).backups || []).find(b => b.filename === filename);
+  if (!backup) return;
+  const last = state.storage.backups.backups.filter(b => b.package === pkg).length === 1;
+  if (!await confirmDialog("Delete this backup?",
+    `${backup.title}, ${backupDate(backup)}.${last ? ` It is the only one${backup.installed ? "" : ", and the game is not installed: its saves are nowhere else"}.` : ""}`,
+    { yes: "Delete", danger: true })) return;
+  try {
+    await apiPost("/api/installed/backups/delete", { package: pkg, filename });
+  } catch (e) {
+    showToast(e.message, "error");
+  }
+  loadStorageOverview();
+}
+window.deleteSaveBackup = deleteSaveBackup;
 
 // Storage tab drive card icons, by storage.py's device_type.
 const DRIVE_TYPE_ICONS = {
@@ -3249,36 +3404,14 @@ async function executeBatchMove() {
     showToast("These games are already being moved.", "info");
     return;
   }
-  const button = document.getElementById("batch-move-btn");
-  if (button) button.disabled = true;
   packages.forEach(pkg => movingGames.add(pkg));
-  showToast(`Moving ${packages.length} game(s) to destination drive...`, "info");
-
+  showToast(`Moving ${packages.length} ${packages.length === 1 ? "game" : "games"}...`, "info");
   try {
-    const res = await fetch("/api/storage/batch-move", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ packages: packages, target_device_id: targetDeviceId, device_id: state.storage.activeDeviceId })
-    });
-    const data = await res.json();
-    if (data.success) {
-      showToast(`Successfully moved ${data.moved_count} games (${data.total_formatted})!`, "success");
-      state.storage.selectedPackages.clear();
-      loadStorageOverview(targetDeviceId);
-      loadInstalled();
-    } else {
-      const title = pkg => ((state.installed || []).find(g => g.package === pkg) || {}).title || pkg;
-      showToast(data.errors ? `Not moved: ${data.errors.map(e => `${title(e.package)}: ${e.error}`).join(" ")}`
-        : data.error || "The games could not be moved.", "error");
-      loadStorageOverview();
-      loadInstalled();
-    }
-    (data.results || []).filter(r => r.warning).forEach(r => showToast(`${r.title}: ${r.warning}`, "warning"));
+    await startMove("/api/storage/batch-move", { packages, target_device_id: targetDeviceId, device_id: state.storage.activeDeviceId });
+    deselectAllStorageGames();
   } catch (err) {
-    showToast(`Error moving games: ${err.message}`, "error");
-  } finally {
     packages.forEach(pkg => movingGames.delete(pkg));
-    if (button) button.disabled = false;
+    showToast(`Error moving games: ${err.message}`, "error");
   }
 }
 window.executeBatchMove = executeBatchMove;
@@ -3365,6 +3498,7 @@ async function executeBatchUninstall() {
       loadStorageOverview();
       loadInstalled();
       loadSystemTelemetry();
+      loadSteamStatus();
     } else {
       showToast(data.error || "Batch uninstall encountered issues", "error");
     }
@@ -4677,13 +4811,26 @@ async function loadSteamStatus() {
   if (!banner) return;
   try {
     const st = await apiGet("/api/steam/status");
-    const names = st.pending || [];
-    banner.style.display = st.restart_needed ? "block" : "none";
-    if (!st.restart_needed) return;
+    const names = st.pending || [], removed = st.removed || [], damaged = st.damaged_accounts || [];
+    banner.style.display = st.restart_needed || damaged.length ? "block" : "none";
+    if (!st.restart_needed && !damaged.length) return;
+    const count = (n, one, many) => n === 1 ? `1 ${one}` : `${n} ${many}`;
     document.getElementById("steam-banner-title").textContent =
-      names.length === 1 ? "1 new game is not in your Steam library yet" : `${names.length} new games are not in your Steam library yet`;
-    document.getElementById("steam-banner-text").textContent =
-      `${names.join(", ")}. Steam loads new entries when it starts. You can already start them from FrameLoad's library with Launch.`;
+      names.length ? count(names.length, "new game is not in your Steam library yet", "new games are not in your Steam library yet")
+        : removed.length ? count(removed.length, "uninstalled game is still in your Steam library", "uninstalled games are still in your Steam library")
+          : "FrameLoad cannot read Steam's list of games";
+    const texts = [];
+    if (names.length) texts.push(`${names.join(", ")}. Steam loads new entries when it starts. You can already start them from FrameLoad's library with Launch.`);
+    if (removed.length) {
+      texts.push(`${names.length ? "Uninstalled, but still shown by Steam: " : ""}${removed.join(", ")}. ` + (st.can_restart
+        ? "Steam forgets them when you restart it with this button."
+        : "To remove them, quit Steam, wait a minute until FrameLoad has changed its list, then start it again."));
+    }
+    if (damaged.length) {
+      texts.push(`The list of Steam account ${damaged.join(", ")} (shortcuts.vdf) is damaged. FrameLoad leaves it as it is, so games do not appear in that library. ` +
+        "Older copies are beside it: shortcuts.vdf.backup-<date>.");
+    }
+    document.getElementById("steam-banner-text").textContent = texts.join(" ");
     const btn = document.getElementById("steam-restart-btn");
     if (btn) btn.style.display = st.can_restart ? "" : "none";
   } catch (e) {
@@ -4693,7 +4840,7 @@ async function loadSteamStatus() {
 
 async function restartSteam() {
   if (!await confirmDialog("Restart Steam now?",
-    "This closes FrameLoad's window and any running game. Steam comes back by itself with the new games in your library.",
+    "This closes FrameLoad's window and any running game. Steam comes back by itself with your library up to date.",
     { yes: "Restart Steam" })) return;
   try {
     const res = await apiPost("/api/steam/restart", {});
@@ -6263,7 +6410,7 @@ const SKINS = [
   { id: "f", name: "Daylight", note: "Calm and very legible, in a light and a dark version." },
 ];
 const SKIN_VIEWS = {};
-state.activity = { port: null, download: null };
+state.activity = { port: null, move: null, download: null };
 
 function currentSkin() {
   const id = document.documentElement.getAttribute("data-skin");
@@ -6472,8 +6619,8 @@ function renderShellStatus() {
   stat("hint-perf", dev.cpu == null ? "" : `${icon("cpu")}<span>CPU ${dev.cpu}%</span>` +
     (dev.ramUsedGb == null ? "" : `<i class="hint-sep" aria-hidden="true"></i>${icon("memory")}<span>RAM ${dev.ramUsedGb}/${dev.ramTotalGb} GB</span>`),
     dev.cpu == null ? "" : `CPU ${dev.cpu}%` + (dev.ramUsedGb == null ? "" : ` · RAM ${dev.ramUsedGb} of ${dev.ramTotalGb} GB used`));
-  const act = state.activity.port || state.activity.download;
-  const actHtml = act ? `${icon(state.activity.port ? "port" : "download", "act-icon")}<span class="act-label">${escapeHtml(act.label)}</span><span class="act-bar"><i style="width:${act.queued ? 100 : act.percent}%"></i></span><span class="act-pct">${act.queued ? "Waiting" : act.percent + "%"}</span>` : "";
+  const act = state.activity.port || state.activity.move || state.activity.download;
+  const actHtml = act ? `${icon(state.activity.port ? "port" : state.activity.move ? "drive" : "download", "act-icon")}<span class="act-label">${escapeHtml(act.label)}</span><span class="act-bar"><i style="width:${act.queued ? 100 : act.percent}%"></i></span><span class="act-pct">${act.queued ? "Waiting" : act.percent + "%"}</span>` : "";
   ["dock-activity", "hint-activity"].forEach(id => {
     const el = document.getElementById(id);
     if (!el) return;
@@ -6486,7 +6633,7 @@ function renderShellStatus() {
 
 function openActivity() {
   if (state.activity.port) openPortingModal();
-  else goToTab("downloads");
+  else goToTab(state.activity.move ? "storage" : "downloads");
 }
 window.openActivity = openActivity;
 
