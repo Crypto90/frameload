@@ -5,11 +5,13 @@ and automated update checks for installed VR titles via the VRP mirror.
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import glob
 import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tarfile
@@ -311,11 +313,21 @@ class UpdateManager:
     @staticmethod
     def perform_app_update() -> Dict[str, Any]:
         """Performs a 1-click update of FrameLoad and reconfigures shortcuts & systemd."""
+        busy = {"success": False, "error": "FrameLoad is being updated already."}
         if not _updating.acquire(blocking=False):
-            return {"success": False, "error": "FrameLoad is being updated already."}
+            return busy
+        folder = -1
         try:
+            with contextlib.suppress(OSError):  # install.sh in a terminal locks the folder, too
+                folder = os.open(ROOT_DIR, os.O_RDONLY)
+                try:
+                    fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return busy
             return UpdateManager._perform_app_update()
         finally:
+            if folder >= 0:
+                os.close(folder)
             _updating.release()
 
     @staticmethod
@@ -331,6 +343,10 @@ class UpdateManager:
             # 1. Update via git pull. Local edits belong to whoever made them: they are named, never stashed.
             update_log = f"FrameLoad {status['current_version']} is the newest release."
             if status["has_update"]:
+                if shutil.disk_usage(ROOT_DIR).free < 50 * 1024 * 1024:
+                    # git replaces the files one by one: it would stop half-way, and then refuse every other update.
+                    return {"success": False, "error": "The drive is almost full. Nothing was changed. Free at least 50 MB "
+                                                       "under Storage, then update again."}
                 try:
                     res = _git(["pull", "--ff-only", "origin", f"refs/tags/{tag}"])
                 except Exception as e:
@@ -339,10 +355,13 @@ class UpdateManager:
                 if res.returncode != 0:
                     # Nothing was pulled: install.sh and the restart are skipped too.
                     changed = local_changes()
-                    if changed and "would be overwritten" in update_log:
+                    # index.lock: an update that was cut off half-way (an empty battery) left it, and half of its files.
+                    if changed and ("would be overwritten" in update_log or "index.lock" in update_log):
                         names = ", ".join(changed[:8]) + (f" and {len(changed) - 8} more" if len(changed) > 8 else "")
                         error = (f"Local changes in {ROOT_DIR} block the update: {names}. "
-                                 "Commit or undo them, then update again.")
+                                 "Commit or undo them, then update again. If you have not changed them yourself, delete that "
+                                 "folder and run FrameLoad's install command from the README in Desktop Mode: your games, "
+                                 "saves and settings are not in it.")
                     else:
                         reason = "\n".join(line for line in update_log.splitlines()
                                            if line.startswith(("fatal:", "error:"))) or update_log
@@ -372,7 +391,7 @@ class UpdateManager:
 
         # 4. Trigger systemd service restart in background after response is sent (2s delay)
         try:
-            run_sh = os.path.join(ROOT_DIR, "run.sh")
+            run_sh = shlex.quote(os.path.join(ROOT_DIR, "run.sh"))
             # With the systemd service: restart it. Started by run.sh instead: stop and start that way.
             restart_cmd = (
                 "export XDG_RUNTIME_DIR=\"/run/user/$(id -u)\"; "
@@ -380,7 +399,7 @@ class UpdateManager:
                 "sleep 2; "
                 "if systemctl --user is-active --quiet frameload.service; then "
                 "systemctl --user restart frameload.service; "
-                f"else bash '{run_sh}' --kill; bash '{run_sh}' --daemon; fi"
+                f"else bash {run_sh} --kill; bash {run_sh} --daemon; fi"
             )
             subprocess.Popen(
                 ["bash", "-c", restart_cmd],

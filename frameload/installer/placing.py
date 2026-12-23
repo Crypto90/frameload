@@ -138,6 +138,11 @@ def _runs(base: str, appid: Any) -> bool:
     if os.path.isdir(os.path.join(base, "lepton-app")):
         from ..manager.launcher import CONTAINER_PREFIX, GameLauncher
         return bool(appid) and f"{CONTAINER_PREFIX}{appid}" in GameLauncher.running_containers()
+    return program_runs(base)
+
+
+def program_runs(base: str) -> bool:
+    """Whether a Windows or Linux app runs."""
     marks = {os.fsencode(f"STEAM_COMPAT_DATA_PATH={base}/pfx"), os.fsencode(f"XDG_DATA_HOME={base}/data")}
     for path in glob.glob("/proc/[0-9]*/environ"):
         with contextlib.suppress(OSError), open(path, "rb") as f:

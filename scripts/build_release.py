@@ -113,34 +113,20 @@ say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 ok()  { printf '\033[1;32m ✔  %s\033[0m\n' "$*"; }
 err() { printf '\033[1;31m ✖  %s\033[0m\n' "$*" >&2; exit 1; }
 
-TARGET_DIR="${FRAMELOAD_INSTALL_DIR:-$HOME/Applications/FrameLoad}"
-
 say "FrameLoad Standalone Installer (Steam Frame / SteamOS)"
-printf "Target Installation Directory: \033[1;33m%s\033[0m\n" "$TARGET_DIR"
-
-# install.sh names the version that was here before
-FRAMELOAD_PREVIOUS_VERSION="$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' "$TARGET_DIR/frameload/__init__.py" 2>/dev/null || true)"
-export FRAMELOAD_PREVIOUS_VERSION
-
-say "Extracting bundled FrameLoad package files..."
 PAYLOAD_LINE=$(awk '/^__FRAMELOAD_ARCHIVE_BELOW__/ {print NR + 1; exit 0; }' "$0")
 if [[ -z "$PAYLOAD_LINE" ]]; then
     err "Corrupted installer: payload marker not found."
 fi
 
-tail -n +"$PAYLOAD_LINE" "$0" | gzip -t 2>/dev/null || \
+WORK="$(mktemp -d)" && trap 'rm -rf "$WORK"' EXIT || err "No temporary folder could be made. Check the free space on the drive."
+tail -n +"$PAYLOAD_LINE" "$0" > "$WORK/release.tar.gz" && gzip -t "$WORK/release.tar.gz" 2>/dev/null || \
     err "This installer was not downloaded completely. Nothing was changed; download it again."
 
-mkdir -p "$TARGET_DIR"
-tail -n +"$PAYLOAD_LINE" "$0" | tar -xzf - -C "$TARGET_DIR"
-ok "Successfully extracted FrameLoad to $TARGET_DIR"
-
-chmod +x "$TARGET_DIR/install.sh" "$TARGET_DIR/run.sh"
-[[ -f "$TARGET_DIR/uninstall.sh" ]] && chmod +x "$TARGET_DIR/uninstall.sh" || true
-
-say "Configuring system services and Steam library shortcuts..."
-cd "$TARGET_DIR"
-bash "$TARGET_DIR/install.sh"  # says itself what was installed and what runs now
+# install.sh does the rest, as after a download: the files are unpacked beside the installed ones, and only complete ones
+# replace them. It says itself what was installed and what runs now.
+tar -xzf "$WORK/release.tar.gz" -C "$WORK" install.sh
+FRAMELOAD_RELEASE_ARCHIVE="$WORK/release.tar.gz" bash "$WORK/install.sh"
 exit 0
 
 __FRAMELOAD_ARCHIVE_BELOW__

@@ -169,6 +169,20 @@ def running_games(games: List[Dict[str, Any]], proc: str = "/proc") -> List[Dict
     return out
 
 
+def open_apps() -> List[Dict[str, Any]]:
+    """Every installed game and app that runs right now, also what holds no launch lock: Windows and Linux apps, and games
+    with a launcher of FramePort's. For whoever restarts FrameLoad's server: what it started itself ends with it."""
+    from ..installer import placing
+    from .launcher import CONTAINER_PREFIX, GameLauncher
+    games = installed_games()
+    found = running_games(games)
+    others = [game for game in games if game not in found]
+    android = {game["base"] for game in others if os.path.isdir(os.path.join(game["base"], "lepton-app"))}
+    containers = GameLauncher.running_containers() if android else []
+    return found + [game for game in others if (f"{CONTAINER_PREFIX}{game['appid']}" in containers if game["base"] in android
+                                                else placing.program_runs(game["base"]))]
+
+
 def _changed_by(package: Any, held: Dict[int, str]) -> Optional[str]:
     """The process that is changing a game right now: this one, or `frameload` in a terminal."""
     try:

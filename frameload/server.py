@@ -1141,8 +1141,8 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             except Exception as e:
                 self.send_json({"error": str(e)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
         elif path == "/api/updates/app":
-            from .manager.guard import installed_games, running_games
-            playing = [g["title"] for g in running_games(installed_games())]
+            from .manager.guard import open_apps
+            playing = [g["title"] for g in open_apps()]
             if MoveJobs.running() and not body.get("force"):
                 self.send_json({"success": False, "error": f"{MoveJobs.running()[0]} is being moved to another drive. "
                                                            "Update FrameLoad when that is done: updating restarts it."})
