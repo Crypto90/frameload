@@ -6,9 +6,10 @@ import os
 import re
 import subprocess
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from ..config import ANCHOR_DIR
+from ..system import perf
 from ..system.fsutil import GameBusy, game_change
 from ..system.steam_vdf import steam_gameid
 from .installed import InstalledManager
@@ -23,6 +24,8 @@ STOP_LOGCAT = ".stop_logcat.log"  # <base>/.stop_logcat.log: Android's log, take
 STOP_LOGCAT_MAX = 4 * 1024 * 1024
 STOP_THREADS = ".stop_threads.txt"  # <base>/.stop_threads.txt: every thread's backtrace, taken just before a stop
 STOP_THREADS_MAX = 2 * 1024 * 1024
+STOP_FAILED = ("The game could not be stopped. Press Stop again in a few seconds. If that does not help, hold the "
+               "headset's power button and restart it.")
 
 
 class GameLauncher:
@@ -172,8 +175,7 @@ class GameLauncher:
         base = {"package": package_name, "title": title}
         if not dep.get("is_vr", True):
             return {**base, "success": False, "error": f"{title} is a 2D app: it has a window of its own."}
-        appid = dep.get("appid")
-        if not appid or f"{CONTAINER_PREFIX}{appid}" not in GameLauncher.running_containers():
+        if GameLauncher._runs(dep) is False:
             return {**base, "success": False, "running": False, "error": f"{title} is not running."}
         from ..system import steam_ui
         res = steam_ui.show_game()
@@ -221,28 +223,70 @@ class GameLauncher:
         return {"success": False, "error": "FrameLoad's window is not one FrameLoad can close (it was not opened from Steam)."}
 
     @staticmethod
-    def running_containers() -> List[str]:
-        """Names of the Lepton game containers that are running right now."""
+    def running_containers(strict: bool = False) -> List[str]:
+        """Names of the Lepton game containers that are running right now. When podman cannot be asked (it is stuck,
+        its storage is locked) that is none, or with `strict` an OSError."""
         try:
             out = subprocess.run(["podman", "ps", "--format", "{{.Names}}"], capture_output=True, text=True, timeout=15)
-        except (OSError, subprocess.SubprocessError):
+            if out.returncode:
+                raise OSError((out.stderr or "").strip() or f"podman ps ended with {out.returncode}")
+        except (OSError, subprocess.SubprocessError) as e:
+            if strict:
+                raise OSError(f"podman does not answer: {e}") from e
             return []
         return [name for name in out.stdout.split() if name.startswith(CONTAINER_PREFIX)]
 
     @staticmethod
-    def _stop_container(name: str) -> bool:
-        """Ends one game container. A game FrameLoad started itself has no "exit" in Steam, and a
-        hung one ignores a polite request, so this kills it and removes it if it lingers."""
+    def _runs(dep: Dict[str, Any]) -> Optional[bool]:
+        """Whether a game runs: its container, or when podman does not answer its launcher, which holds the game's
+        launch lock until the container is gone. None when neither tells."""
+        name = f"{CONTAINER_PREFIX}{dep.get('appid')}"
+        try:
+            return bool(dep.get("appid")) and name in GameLauncher.running_containers(strict=True)
+        except OSError:
+            return GameLauncher._launcher_runs(dep)
+
+    @staticmethod
+    def _launcher_runs(dep: Dict[str, Any]) -> Optional[bool]:
+        from .guard import running_games
+        base = dep.get("base") or dep.get("anchor") or ""
+        if not base:
+            return None
+        if running_games([{"package": dep.get("package"), "base": base}]):
+            return True
+        try:
+            with open(os.path.join(dep.get("anchor") or base, "launch.sh"), "r", encoding="utf-8", errors="replace") as f:
+                return False if ".launch.lock" in f.read() else None  # FramePort's launchers and old ones take no lock
+        except OSError:
+            return None
+
+    @staticmethod
+    def _stop_container(name: str, dep: Dict[str, Any], podman: bool = True) -> bool:
+        """Ends one game container, True only when it is certainly gone. A game FrameLoad started itself has no "exit"
+        in Steam, and a hung one ignores a polite request, so this kills it and removes it if it lingers. podman:
+        False when it did not answer a moment ago; then, and when it fails, the kernel ends the container."""
+        from .guard import FreezeGuard, kill_cgroup
+        cgroup = FreezeGuard.cgroup_of(dep.get("package"))
+        if not podman and kill_cgroup(cgroup):
+            return True
+        dep = {"appid": name[len(CONTAINER_PREFIX):], **dep}
         try:
             subprocess.run(["podman", "kill", name], capture_output=True, timeout=20)
-            for _ in range(10):
-                if name not in GameLauncher.running_containers():
-                    return True
-                time.sleep(0.5)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        runs = GameLauncher._runs(dep)
+        for _ in range(10):
+            if not runs:
+                break
+            time.sleep(0.5)
+            runs = GameLauncher._runs(dep)
+        if runs is False or kill_cgroup(cgroup):
+            return True
+        try:
             subprocess.run(["podman", "rm", "-f", name], capture_output=True, timeout=30)
         except (OSError, subprocess.SubprocessError):
             return False
-        return name not in GameLauncher.running_containers()
+        return GameLauncher._runs(dep) is False
 
     @staticmethod
     def stop(package_name: str, by: str = "player") -> Dict[str, Any]:
@@ -251,21 +295,25 @@ class GameLauncher:
         dep = InstalledManager.get_game(package_name)
         if not dep:
             return {"success": False, "error": "Game not found"}
-        appid = dep.get("appid")
-        name = f"{CONTAINER_PREFIX}{appid}"
-        if not appid or name not in GameLauncher.running_containers():
+        name = f"{CONTAINER_PREFIX}{dep.get('appid')}"
+        try:
+            runs, podman = bool(dep.get("appid")) and name in GameLauncher.running_containers(strict=True), True
+        except OSError as e:
+            print(f"[FrameLoad] Stopping {package_name}: {e}")
+            runs, podman = GameLauncher._launcher_runs(dep), False
+        if runs is False:
             return {"success": True, "package": package_name, "stopped": False, "message": "It is not running."}
         if by:
             from . import sessions
             sessions.mark_stop(package_name, by)
-        GameLauncher._keep_logcat(name, dep.get("base") or dep.get("anchor") or "")
-        GameLauncher._keep_threads(name, dep.get("base") or dep.get("anchor") or "", package_name)
-        stopped = GameLauncher._stop_container(name)
+        if podman and not perf.memory_tight():  # short of memory the game goes first, without its log
+            GameLauncher._keep_logcat(name, dep.get("base") or dep.get("anchor") or "")
+            GameLauncher._keep_threads(name, dep.get("base") or dep.get("anchor") or "", package_name)
+        stopped = GameLauncher._stop_container(name, dep, podman)
         if not stopped and by:
             from . import sessions
             sessions.clear_stop(package_name)
-        return {"success": stopped, "package": package_name, "stopped": stopped,
-                "error": "" if stopped else "The game's container could not be stopped."}
+        return {"success": stopped, "package": package_name, "stopped": stopped, "error": "" if stopped else STOP_FAILED}
 
     @staticmethod
     def _keep_threads(container: str, base: str, package: str) -> bool:
@@ -325,17 +373,26 @@ class GameLauncher:
     @staticmethod
     def stop_all(by: str = "player") -> Dict[str, Any]:
         """Stops every running Lepton game, whoever started it."""
-        names = GameLauncher.running_containers()
-        if by and names:
-            from . import sessions
-            from .guard import installed_games
-            for game in installed_games():
-                if f"{CONTAINER_PREFIX}{game.get('appid')}" in names:
-                    sessions.mark_stop(game["package"], by)
-        for game in InstalledManager.list_installed():
-            name = f"{CONTAINER_PREFIX}{game.get('appid')}"
-            if name in names:
-                GameLauncher._keep_logcat(name, game.get("base") or game.get("anchor") or "")
-                GameLauncher._keep_threads(name, game.get("base") or game.get("anchor") or "", game.get("package", ""))
-        stopped = [name for name in names if GameLauncher._stop_container(name)]
+        from .guard import installed_games, running_games
+        games = {f"{CONTAINER_PREFIX}{game.get('appid')}": game for game in installed_games()}
+        try:
+            names, podman = GameLauncher.running_containers(strict=True), True
+        except OSError as e:
+            print(f"[FrameLoad] Stopping all games: {e}")
+            running = running_games(list(games.values()))
+            names, podman = [name for name, game in games.items() if game in running], False
+        from . import sessions
+        if by:
+            for name in names:
+                if name in games:
+                    sessions.mark_stop(games[name]["package"], by)
+        if podman and names and not perf.memory_tight():
+            for game in InstalledManager.list_installed():
+                name = f"{CONTAINER_PREFIX}{game.get('appid')}"
+                if name in names:
+                    GameLauncher._keep_logcat(name, game.get("base") or game.get("anchor") or "")
+                    GameLauncher._keep_threads(name, game.get("base") or game.get("anchor") or "", game.get("package", ""))
+        stopped = [name for name in names if GameLauncher._stop_container(name, games.get(name) or {}, podman)]
+        for name in set(names) & set(games) - set(stopped):  # it goes on: how it ends later is not this stop
+            sessions.clear_stop(games[name]["package"])
         return {"success": len(stopped) == len(names), "stopped": len(stopped), "running": len(names)}

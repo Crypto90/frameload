@@ -1,6 +1,6 @@
 """Self-test: checks, on the headset, every assumption FrameLoad makes about the Steam Frame.
 
-`frameload doctor` prints the result; the dashboard shows it under System. Each check reports what
+`frameload doctor` prints the result (ready to post: see format_report); the dashboard shows it under System. Each check reports what
 it found, so a failing one says what to look at instead of leaving a game that silently won't start.
 """
 from __future__ import annotations
@@ -15,6 +15,7 @@ import socket
 from typing import Any, Dict, List
 
 from ..config import ANCHOR_DIR, HOME, STEAM_DIR
+from .privacy import redact
 from .steamos import CONTAINERS_CONF, get_os_release, is_steam_frame, is_steam_running, lepton_status, storage_info
 
 OK, WARN, FAIL, INFO = "ok", "warn", "fail", "info"
@@ -191,6 +192,9 @@ def run_checks() -> Dict[str, Any]:
     return {"state": worst, "on_frame": on_frame, "checks": checks}
 
 
-def format_report(report: Dict[str, Any]) -> str:
+def format_report(report: Dict[str, Any], full: bool = False) -> str:
+    """What `frameload doctor` prints: people post it when they ask for help, so without the home folder, host name
+    and the like (privacy.redact) unless `full`."""
     marks = {OK: "[ ok ]", WARN: "[warn]", FAIL: "[FAIL]", INFO: "[info]"}
-    return "\n".join(f"{marks[c['state']]} {c['name']}: {c['detail']}" for c in report["checks"])
+    text = "\n".join(f"{marks[c['state']]} {c['name']}: {c['detail']}" for c in report["checks"])
+    return text if full else redact(text)

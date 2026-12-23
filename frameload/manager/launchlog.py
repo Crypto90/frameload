@@ -94,11 +94,11 @@ def read_log(package_name: str) -> Dict[str, Any]:
             "severity": "info", "title": "This game has not been started yet",
             "advice": "Start it once from your Steam library or with Launch; its log appears here."}]}
 
-    try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            lines = f.read().splitlines()
-    except OSError as e:
-        raise OSError(f"Could not read the launch log: {e}") from e
+    from . import sessions
+    text = sessions.cut_log(path)  # of a log of hundreds of MB only what matters
+    if text is None:
+        raise OSError(f"Could not read the launch log ({path}).")
+    lines = text.splitlines()
     findings = diagnose(lines) + session_findings(base, dep)
     if len(findings) > 1:  # "nothing known" is only true when nothing else was found
         findings = [f for f in findings if f["title"] != NOTHING_FOUND]
@@ -106,8 +106,8 @@ def read_log(package_name: str) -> Dict[str, Any]:
         "package": package_name,
         "exists": True,
         "modified": os.path.getmtime(path),
-        "lines": [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in lines[-MAX_LINES:]],
-        "truncated": len(lines) > MAX_LINES,
+        "lines": lines[-MAX_LINES:],
+        "truncated": len(lines) > MAX_LINES or os.path.getsize(path) > sessions.LOG_COPY_MAX,
         "findings": findings,
     }
 

@@ -96,6 +96,12 @@ def memory_pressure(proc: str = PROC) -> Optional[Dict[str, float]]:
     return out or None
 
 
+def memory_tight(proc: str = PROC) -> bool:
+    """Whether the headset is short of memory already: then every podman call can take until its time limit."""
+    mem, psi = memory(proc), memory_pressure(proc)
+    return bool(mem and mem["available"] < mem["total"] * 0.08) or bool(psi and psi.get("full", 0.0) >= 5)
+
+
 def _thermal_zones(sys_root: str = SYS) -> list:
     global _zones
     with _lock:
@@ -176,6 +182,23 @@ def app_pids(package: str, proc: str = PROC) -> List[int]:
         if first == package or first.startswith(package + ":"):
             pids.append(int(entry))
     return sorted(pids)
+
+
+def work_done(pids: List[int], proc: str = PROC) -> Tuple[int, float]:
+    """(bytes these processes have read from the drives, seconds their main threads have run) so far: both grow while
+    a game loads, and neither while it hangs. Other threads do not count: sound goes on in a game that hangs."""
+    read, ticks = 0, 0
+    for pid in pids:
+        for line in _read(os.path.join(proc, str(pid), "io")).splitlines():
+            if line.startswith("read_bytes:") and line.split()[-1].isdigit():
+                read += int(line.split()[-1])
+        for path in glob.glob(os.path.join(proc, str(pid), "task", "*", "stat")):
+            thread, _, rest = _read(path).rpartition(") ")
+            tid, _, name = thread.partition(" (")
+            fields = rest.split()
+            if (tid == str(pid) or name in RENAMED_MAIN_THREADS) and len(fields) > 12:
+                ticks += int(fields[11]) + int(fields[12])  # utime, stime
+    return read, ticks / os.sysconf("SC_CLK_TCK")
 
 
 def render_fds(pid: int, proc: str = PROC) -> List[str]:

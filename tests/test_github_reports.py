@@ -22,6 +22,7 @@ from test_sessions import NATIVE_CRASH, PACING, PKG, START_PROC, TOMBSTONE, Sess
 from frameload.config import Config  # noqa: E402
 from frameload.manager import github_reports, sessions  # noqa: E402
 from frameload.server import FrameLoadApiHandler  # noqa: E402
+from frameload.system import privacy  # noqa: E402
 
 TOKEN = "github_pat_" + "A1b2C3d4" * 6
 
@@ -197,6 +198,48 @@ class TestSend(GitHubCase):
         res = github_reports.send(PKG)
         self.assertEqual((res["number"], res["comment"]), (2, False))
         self.assertIn("**Earlier issue:** #1 (closed)", self.github.issues[2]["body"])
+
+    def test_after_a_closed_issue_the_one_somebody_opened_since_gets_the_comment(self):
+        self.crash(ago=30)
+        first = github_reports.send(PKG)
+        self.github.issues[1]["state"] = "closed"
+        self.github.issues[2] = dict(self.github.issues[1], number=2, state="open",  # sent from another headset
+                                     html_url="https://github.com/Crypto90/frameload/issues/2")
+        self.assertIn(first["signature"], self.github.issues[2]["body"])
+        self.crash(ago=10)
+        res = github_reports.send(PKG)
+        self.assertEqual((res["number"], res["comment"]), (2, True))
+        self.assertEqual(len(self.github.issues), 2)
+
+    def test_the_log_of_a_running_game_is_sent_once(self):
+        self.write(".last_played", f"{int(time.time()) - 60}\n")
+        self.write("launch.log", "\n".join([START_PROC, PACING]) + "\n")
+        first = github_reports.send(PKG, source="live")
+        self.write("launch.log", "\n".join([START_PROC, PACING, PACING]) + "\n")  # it goes on writing
+        again = github_reports.send(PKG, source="live")
+        self.assertEqual((again.get("already"), again["number"]), (True, first["number"]))
+        self.assertEqual((len(self.github.issues), self.github.comments), (1, []))
+        # Another problem in it is news, and so is the next start.
+        self.write("launch.log", "\n".join([START_PROC, "App installation failed!"]) + "\n")
+        self.assertEqual(github_reports.send(PKG, source="live")["number"], 2)
+        self.write(".last_played", f"{int(time.time())}\n")
+        self.assertTrue(github_reports.send(PKG, source="live")["comment"])
+
+    def test_nothing_in_an_issue_names_the_player(self):
+        home, host = "/home/marlene", "Wohnzimmer"
+        self.dep.update(title="Test Game of marlene@example.org", version_name="1.40.6.2")
+        self.write(".launch_error", f"Game files missing at {home}/Applications/x (storage not mounted?) on {host}\n")
+        with patch.object(privacy, "HOME", home), patch.object(privacy.socket, "gethostname", return_value=host), \
+                patch.object(privacy.getpass, "getuser", return_value="marlene"):
+            sessions.finalize(PKG)
+            github_reports.send(PKG, note=f"it says {home}/x")
+        issue = self.github.issues[1]
+        self.assertIn("**Cause:** Game files missing at ~/Applications/x", issue["body"])
+        self.assertIn("1.40.6.2", issue["title"])
+        self.assertEqual(issue["body"].count("1.40.6.2"), 2)  # the game's version is no address
+        for text in (issue["body"], issue["title"]):
+            for name in (home, "marlene", host):
+                self.assertNotIn(name.lower(), text.lower())
 
     def test_a_label_github_refuses_does_not_stop_the_report(self):
         self.github.refuse_labels = True
