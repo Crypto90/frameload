@@ -812,6 +812,19 @@ class TestRestart(DownloadCase):
         self.running.resume_task(task.id)
         self.until(lambda: again.status == "completed")
 
+    def test_restarts_without_a_network_do_not_count(self):
+        server = self.serve()
+        server.close()
+        self.patch(Downloader, "_sleep", lambda me, task, seconds: None)
+        task = self.start().add_to_queue(self.app(server.url))
+        for _ in range(downloader_module.MAX_RESTARTS + 2):  # the headset is switched on and off, away from home
+            self.until(lambda: self.running.get_task(task.id).status == "waiting")
+            self.start()
+        self.until(lambda: self.running.get_task(task.id).status == "waiting")
+        self.serve(port=server.port)
+        self.start()
+        self.until(lambda: self.running.get_task(task.id).status == "completed")
+
     def test_the_mirror_never_starts_by_itself(self):
         game = CatalogGame(name="Mirror Game", release_name="Mirror Game", package_name="com.mirror", version_code="1",
                            last_updated="", size_bytes=1000)

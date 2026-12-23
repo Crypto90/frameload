@@ -153,6 +153,19 @@ class TestOldAdapter(unittest.TestCase):
         self.assertEqual(porting.stuck_games("1.4.2"), [])  # once, whatever came of it
         self.assertEqual(len(porting.stuck_games("1.4.3")), 3)
 
+    def test_a_game_whose_files_are_on_a_card_that_is_out_is_judged_once_it_is_back(self):
+        self.game("a.crashes", self.OURS, **self.CRASH)
+        files = os.path.join(self.tmp, "a.crashes")
+        os.rename(files, files + ".out")
+        self.assertEqual(porting.note_old_adapters("1.4.2"), [])
+        self.assertEqual(porting.quest2_games("1.4.2"), [])
+        os.rename(files + ".out", files)
+        apk(os.path.join(files, "lepton-app", "game.apk"), b"Oculus Quest2\0")
+        with zipfile.ZipFile(os.path.join(files, "lepton-app", "game.apk"), "a") as zf:
+            zf.writestr("lib/arm64-v8a/libopenxr_loader_generic.so", self.OURS)
+        self.assertEqual(porting.note_old_adapters("1.4.2"), ["a.crashes"])
+        self.assertEqual([g["package"] for g in porting.quest2_games("1.4.2")], ["a.crashes"])
+
 
 class TestRefreshRate(unittest.TestCase):
     def setUp(self):

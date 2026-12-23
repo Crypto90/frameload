@@ -32,6 +32,7 @@ from frameload.manager.installed import InstalledManager  # noqa: E402
 from frameload.manager.launcher import GameLauncher  # noqa: E402
 from frameload.manager.storage import StorageManager  # noqa: E402
 from frameload.manager.uninstaller import Uninstaller  # noqa: E402
+from frameload.system import steam_session  # noqa: E402
 
 ARM, PC = 0xB7, 0x3E
 SCRIPT = "#!/bin/bash\n"
@@ -121,6 +122,12 @@ class TestZipFiles(ProgramCase):
         self.assertEqual(res["program"], "Old/bin/Old.exe")
         self.assertEqual(read(self.app("win.old", "app", "Old", "data.pak")), b"pak")
 
+        # Some write the folders too, with a \\ at the end.
+        path = pack(os.path.join(self.source, "Dirs.zip"), {"Dirs\\": "", "Dirs\\Dirs.exe": "MZ", "Dirs\\saves\\": ""}, unix=False)
+        self.assertEqual([p["path"] for p in PackageLoader.inspect_source(path)["programs"]], ["Dirs/Dirs.exe"])
+        self.assertEqual(self.install(path)["program"], "Dirs/Dirs.exe")
+        self.assertTrue(os.path.isdir(self.app("win.dirs", "app", "Dirs", "saves")))
+
     def test_nothing_lands_outside_and_the_player_is_told_why(self):
         for name in ("../evil.exe", "a/../../evil.exe", "/evil.exe", "..\\evil.exe", "C:\\evil.exe"):
             path = pack(os.path.join(self.source, "Bad.zip"), {"Good.exe": "MZ", name: "MZ"}, unix=False)
@@ -208,6 +215,16 @@ class TestWhichProgram(ProgramCase):
         with self.assertRaises(FileNotFoundError):
             best(LICENSE="text")
 
+    def test_a_pipe_in_a_folder_is_not_read(self):
+        self.put("Piped", "tool", data=elf(ARM))
+        os.mkfifo(os.path.join(self.source, "Piped", "socket"), 0o755)
+        seen = []
+        look = threading.Thread(target=lambda: seen.append(PackageLoader.inspect_source(os.path.join(self.source, "Piped"))),
+                                daemon=True)
+        look.start()
+        look.join(5)
+        self.assertEqual([p["path"] for p in seen[0]["programs"]] if seen else "it waits for the pipe", ["tool"])
+
     def test_a_program_for_another_processor_is_named_before_and_after_the_install(self):
         path = self.put("Thing.AppImage", data=elf(PC))
         compat = PackageLoader.inspect_source(path)["compat"]
@@ -290,6 +307,23 @@ class TestSameName(ProgramCase):
                 self.install(os.path.join(self.source, "b", name))
             self.assertEqual(self.install(os.path.join(self.source, "b", name), replaces="")["package"], first + "_2")
             self.assertEqual(self.install(os.path.join(self.source, "a", name))["package"], first)
+
+    def test_a_program_on_a_card_that_is_out_keeps_its_id(self):
+        self.patch(steam_session, "STATE_FILE", os.path.join(self.tmp, "steam_shortcuts.json"))
+        on_card = os.path.join(self.libraries[CARD], "win.game")
+        shutil.move(self.app("win.game"), on_card)
+        steam_session.note_written(os.path.join(on_card, "launch.sh"), "Halo")
+        os.rename(self.libraries[CARD], self.libraries[CARD] + ".out")
+        for source in (self.one, self.two):  # what is on the card cannot be compared
+            with self.assertRaisesRegex(programs.SameName, r"Halo \(win\.game\)"):
+                self.install(source)
+        with self.assertRaisesRegex(ValueError, "Halo is on a drive that is not connected"):
+            self.install(self.two, replaces="win.game")
+        self.assertEqual(self.install(self.two, replaces="", title="Doom")["package"], "win.game_2")
+        os.rename(self.libraries[CARD] + ".out", self.libraries[CARD])
+        self.assertEqual({g["package"]: g["title"] for g in InstalledManager.list_installed()},
+                         {"win.game": "Halo", "win.game_2": "Doom"})
+        self.assertEqual(self.install(self.one)["package"], "win.game")
 
     def test_a_new_version_keeps_folder_saves_title_and_tile(self):
         record = self.app("win.game", "deployment.json")
@@ -388,6 +422,17 @@ exec bash "$2"
                     shutil.rmtree(self.app(package))
         self.assertEqual(glob.glob(self.tmp + "/**/HACKED", recursive=True), [])
 
+    def test_a_name_that_is_no_text_still_starts_after_a_move(self):
+        name = os.fsdecode(b"Caf\xe9")
+        self.put("Prog", f"{name}.exe", data='printf ran >"$HOME/real"\n')
+        package = self.install(os.path.join(self.source, "Prog"))["package"]
+        old, new = self.app(package), os.path.join(self.libraries[CARD], package)
+        shutil.move(old, new)
+        StorageManager._point_launcher(InstalledManager.get_game(package), [old])
+        self.libraries[INTERNAL] = self.libraries[CARD]  # where start() looks
+        self.assertEqual(self.start(package).returncode, 0)
+        self.assertEqual(read(os.path.join(self.home, "real")), b"ran")
+
     def test_the_log_the_play_time_and_the_exit_status_are_kept(self):
         exe = self.put("Game.exe", data="echo game speaks; sleep 1.1; exit 3\n")
         self.install(exe)
@@ -465,7 +510,9 @@ exec bash "$2"
         run = subprocess.Popen(["bash", self.app("linux.tool", "launch.sh")], env=self.env)
         self.addCleanup(run.wait)
         self.addCleanup(run.terminate)
-        self.until(lambda: placing.is_running("linux.tool"))
+        log = self.app("linux.tool", "launch.log")
+        self.until(lambda: os.path.isfile(log) and b"up" in read(log))  # the tool itself, not a step of the launcher
+        self.assertTrue(placing.is_running("linux.tool"))
         before = sorted(os.listdir(self.app("linux.tool")))
         for change in (lambda: Uninstaller.uninstall("linux.tool"), lambda: StorageManager.move_game("linux.tool", CARD)):
             with self.assertRaisesRegex(placing.GameRunning, "My Tool is running. Close it, then try again"):

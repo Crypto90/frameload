@@ -2,10 +2,12 @@
 from __future__ import annotations
 import tests  # noqa: F401 - first: a throwaway home folder and no network
 
+import errno
 import json
 import os
 import shutil
 import sys
+import threading
 import time
 import unittest
 import zipfile
@@ -22,6 +24,7 @@ from frameload.installer import placing, porting  # noqa: E402
 from frameload.installer.apk_analysis import inspect_apk  # noqa: E402
 from frameload.installer.package_loader import PackageLoader  # noqa: E402
 from frameload.manager.installed import InstalledManager  # noqa: E402
+from frameload.system.fsutil import GameBusy  # noqa: E402
 
 PKG = "com.studio.parts"
 
@@ -178,6 +181,22 @@ class TestMerging(SplitCase):
         self.assertEqual((original.framebridge, original.xr_runtime, original.version_code), (False, "meta", "7"))
         self.nothing_left()
 
+    def test_no_room_for_the_original_does_not_make_the_install_fail(self):
+        folder = self.app(categories=(INFO, VR), required=True)
+        self.part(os.path.join(folder, "split_config.arm64_v8a.apk"), "config.arm64_v8a", 7, ["lib/arm64-v8a/libOVRPlugin.so"])
+
+        def another_drive_that_fills_up(source, target):
+            write(target, "the first part")
+            raise OSError(errno.ENOSPC, "No space left on device")
+        copy = porting._link_or_copy
+        self.patch(porting, "_link_or_copy", lambda source, target: (
+            another_drive_that_fills_up if "unported.apk" in target else copy)(source, target))
+        res = self.install(folder)
+        self.assertTrue(res["success"] and res["framebridge"])
+        self.assertEqual([name for name in os.listdir(res["anchor"]) if name.startswith("unported")], [])
+        self.assertIn("could not be kept", "\n".join(self.lines))
+        self.nothing_left()
+
     def test_what_framePort_cannot_do_changes_nothing(self):
         self.install(self.app())
         before = read(self.folder("lepton-app", "game.apk", package=PKG))
@@ -226,6 +245,37 @@ class TestUpdateOfAPortedGame(SplitCase):
                 porting.port_installed_game(PKG, self.lines.append)
                 self.assertEqual(InstalledManager.get_game(PKG)["version_code"], str(version))
                 self.assertEqual(read(self.folder("unported.apk", package=PKG)), read(apk))
+
+    def test_an_update_that_ends_while_the_port_gets_ready_stays(self):
+        self.tools()
+        apks = [write_apk(os.path.join(self.tmp, f"{version}.apk"),
+                          manifest(PKG, version_code=version, categories=("android.intent.category.LAUNCHER", VR)),
+                          libs=["libOVRPlugin.so", "libunity.so"]) for version in (1, 2)]
+        self.install(apks[0])
+        put, port_apk, copying = placing.Target.put, porting.port_apk, threading.Event()
+
+        def slow_put(place, files):
+            if threading.current_thread() is update:
+                copying.set()
+                time.sleep(0.2)
+            put(place, files)
+
+        def ready_during_the_update(*args):
+            result = port_apk(*args)
+            update.start()
+            copying.wait(5)
+            return result
+        update = threading.Thread(target=self.install, args=(apks[1],))
+        self.patch(placing, "WAIT", 5.0)
+        self.patch(placing.Target, "put", slow_put)
+        self.patch(porting, "port_apk", ready_during_the_update)
+        with self.assertRaisesRegex(GameBusy, "Port it again"):
+            porting.port_installed_game(PKG, self.lines.append)
+        update.join()
+        self.assertEqual(InstalledManager.get_game(PKG)["version_code"], "2")
+        self.assertEqual(read(self.folder("lepton-app", "game.apk", package=PKG)), read(apks[1]))
+        self.assertFalse(os.path.exists(self.folder("unported.apk", package=PKG)))
+        self.assertEqual(os.listdir(os.path.join(self.tmp, "output_dir")), [])
 
 
 class TestObb(SplitCase):

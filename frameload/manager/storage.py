@@ -875,11 +875,11 @@ class StorageManager:
         launch_script = os.path.join(dep["anchor"], "launch.sh")
         text = ""
         if os.path.isfile(launch_script) and not (lepton and dep.get("installed_by", "frameload") == "frameload"):
-            with open(launch_script, "r", encoding="utf-8") as f:
+            with open(launch_script, "r", encoding="utf-8", errors="surrogateescape") as f:  # as programs.write_launcher
                 text = f.read()
         old = next((q for q in map(shlex.quote, filter(None, places)) if q in text), "")
         if old:
-            with open(launch_script + ".tmp", "w", encoding="utf-8", newline="\n") as f:
+            with open(launch_script + ".tmp", "w", encoding="utf-8", errors="surrogateescape", newline="\n") as f:
                 f.write(text.replace(old, shlex.quote(dep["anchor"])))
             os.chmod(launch_script + ".tmp", 0o755)
             os.replace(launch_script + ".tmp", launch_script)  # one that is running keeps reading the old file
