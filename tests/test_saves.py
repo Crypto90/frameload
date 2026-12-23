@@ -1463,6 +1463,14 @@ class TestRoutes(SavesCase):
         finally:
             conn.close()
 
+    def get(self, path):
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=20)
+        try:
+            conn.request("GET", path)
+            return json.loads(conn.getresponse().read())
+        finally:
+            conn.close()
+
     def test_a_busy_game_answers_409_with_a_message(self):
         self.game(self.internal)
         with fsutil.game_change(PKG, "moved"):
@@ -1476,6 +1484,36 @@ class TestRoutes(SavesCase):
         self.assertTrue(os.path.isfile(self.save_of(self.internal)))
         status, body = self.post("/api/installed/backup", {"package": PKG})
         self.assertEqual((status, body["complete"]), (200, True))
+
+    def test_the_dashboard_starts_a_move_and_asks_how_far_it_is(self):
+        self.game(self.internal)
+        real, go = fsutil.move_tree, threading.Event()
+
+        def slow(src, dst, live, hold, report, ready):
+            report("copying", 5000)
+            go.wait(10)
+            return real(src, dst, live, hold, report, ready)
+        with patch.object(fsutil, "move_tree", slow), patch.object(storage.MoveJobs, "_jobs", {}):
+            status, answer = self.post("/api/storage/move", {"package": PKG, "target_device_id": "ext_SD", "background": True})
+            self.assertEqual((status, answer["job"]["packages"]), (200, [PKG]))
+            for _ in range(100):
+                move = self.get("/api/storage/moves")["moves"][0]
+                if move["step"] == "copying":
+                    break
+                time.sleep(0.05)
+            self.assertEqual((move["title"], move["written"], move["running"]), ("Game", 5000, True))
+            self.assertTrue(0 < move["percent"] < 95)
+            # Updating FrameLoad restarts it, which would end the move.
+            self.assertIn("Game is being moved", self.post("/api/updates/app", {})[1]["error"])
+            self.assertEqual(self.post("/api/storage/moves/cancel", {"id": "x"})[1], {"success": False})
+            self.assertEqual(self.post("/api/storage/batch-move", {"packages": [PKG], "target_device_id": "nowhere", "background": True})[0], 500)
+            go.set()
+            for _ in range(100):
+                move = self.get("/api/storage/moves")["moves"][0]
+                if not move["running"]:
+                    break
+                time.sleep(0.05)
+        self.assertEqual((move["result"]["success"], move["percent"], self.names(self.card())), (True, 100, [PKG]))
 
     def test_the_storage_tab_says_which_drive_it_shows(self):
         folder = self.game(self.internal)

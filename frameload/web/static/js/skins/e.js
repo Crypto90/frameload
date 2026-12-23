@@ -286,8 +286,10 @@
           <span class="e-bar"><s style="width:${percent}%"></s></span>
         </button>`;
       if (port) jobs.push(job("port", "openPortingModal()", port.label, port.queued ? 100 : port.percent, port.queued ? "Waiting" : `${port.percent}%`));
+      const move = ctx.activity && ctx.activity.move;
+      if (move) jobs.push(job("move", "goToTab('storage')", move.label, move.percent, `${move.percent}%`));
       if (dl) jobs.push(job("dl", "goToTab('downloads')", dl.label, dl.percent, `${dl.percent}%`, dl.detail));
-      box.innerHTML = jobs.length ? `<div class="e-jobs">${jobs.join("")}</div>` : '<p class="e-idle">Nothing downloading or porting.</p>';
+      box.innerHTML = jobs.length ? `<div class="e-jobs">${jobs.join("")}</div>` : '<p class="e-idle">Nothing downloading, porting or moving.</p>';
     }
     const dev = document.getElementById("e-dev");
     if (dev) {

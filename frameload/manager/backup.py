@@ -5,7 +5,7 @@ private storage, where most games save) and `external` (shared storage: Android/
 Both are archived. Downloaded game data in external/Android/obb is left out: it is not a save.
 
 Backups FrameLoad takes by itself (before an update and before a restore) also leave out the app's caches, and are
-limited in number and in the room they take (_prune). The ones the player asked for are only ever deleted by the player.
+limited in number and in the room they take (_note_automatic). The ones the player asked for are only ever deleted by the player.
 """
 from __future__ import annotations
 
@@ -127,9 +127,11 @@ class SaveBackupManager:
         return os.path.join(dep.get("base", os.path.join(ANCHOR_DIR, package_name)), "lepton-data")
 
     @staticmethod
-    def backup_saves(package_name: str, anchor: str = "", automatic: bool = False, leave_free: int = 0) -> Dict[str, Any]:
+    def backup_saves(package_name: str, anchor: str = "", automatic: bool = False, leave_free: int = 0,
+                     restoring: bool = False) -> Dict[str, Any]:
         """Creates a tar.gz backup of the game's private and shared data. automatic: one nobody asked for, without the
-        app's caches. leave_free: raises NoRoom at once when the backup could leave less than that.
+        app's caches. leave_free: raises NoRoom at once when the backup could leave less than that. restoring: made by
+        a restore for itself, which has begun.
 
         The archive gets its name only after it was read back to its end; one that was cut off (a full drive)
         is deleted and raises OSError. One that is whole but lacks files is kept: `complete` is False then and
@@ -140,6 +142,8 @@ class SaveBackupManager:
                 # Not the same as "nothing saved": the drive can be out, or the data somewhere else.
                 raise FileNotFoundError(f"There is no save data folder at {data_dir}. If the game is on a drive "
                                         "that is not connected, connect it first.")
+            if not restoring:
+                SaveBackupManager._finish_restore(data_dir)
             folders = [f for f in SAVE_FOLDERS if os.path.isdir(os.path.join(data_dir, f))]
             if not folders:
                 raise NoSaveData(f"No save data found in {data_dir}")
@@ -198,8 +202,9 @@ class SaveBackupManager:
 
     @staticmethod
     def _write_archive(path: str, data_dir: str, folders: List[str], leave_out: List[str]) -> str:
-        """Packs the folders without the paths in leave_out. Returns what went wrong, "" when nothing did; whether the archive is of any use
-        then, only reading it tells (tar's exit status is 2 for a full drive and for one unreadable file)."""
+        """Packs the folders without the paths in leave_out. Returns what went wrong, "" when nothing did; whether the
+        archive is of any use then, only reading it tells (tar's exit status is 2 for a full drive and for one
+        unreadable file)."""
         if fsutil.podman():
             # Inside the container namespace every file is readable, whoever owns it.
             code, out = fsutil.unshare(["tar", "-czf", path, "--anchored", "--no-wildcards",
@@ -424,7 +429,7 @@ class SaveBackupManager:
                                         "connected, connect it first.")
             with SaveBackupManager._held_still(package_name):
                 os.makedirs(data_dir, exist_ok=True)
-                _in_namespace("finish", data_dir)
+                SaveBackupManager._finish_restore(data_dir)
                 try:
                     return SaveBackupManager._restore(package_name, base, data_dir, backup_path)
                 except (OSError, ValueError) as e:
@@ -459,24 +464,39 @@ class SaveBackupManager:
                 old = _in_namespace("swap", backup_path, data_dir, work)
         except BaseException:
             with contextlib.suppress(OSError, ValueError):  # else finish_restores() does it
-                _in_namespace("finish", data_dir)
+                SaveBackupManager._finish_restore(data_dir)
             raise
         fsutil.remove_tree(old)
+        dep = InstalledManager.get_game(package_name) or {}
+        if dep.get("installed_by") == "frameload":  # the game's settings lie among its files, too: today's count
+            from .tuning import TuningManager
+            try:
+                TuningManager.apply_tuning_to_game(package_name)
+            except Exception as e:  # the next start writes them too
+                print(f"[FrameLoad] Could not write the settings of {package_name} after restoring its saves: {e}")
         return {"success": True, "safety_backup": safety, "left_out": what["left_out"]}
 
     @staticmethod
     def _backup_present(package_name: str, base: str, restoring: str) -> str:
         """The backup a restore can be taken back with, "" when the game has nothing yet."""
         try:
-            result = SaveBackupManager.backup_saves(package_name, base, automatic=True)
+            result = SaveBackupManager.backup_saves(package_name, base, automatic=True, restoring=True)
         except NoSaveData:
             return ""
         except OSError as e:
             raise OSError(f"The present saves could not be backed up first ({str(e).rstrip('.')})") from e
         SaveBackupManager._note_automatic(package_name, result, BEFORE_RESTORE, restoring)
-        if not result.get("complete", True):
+        if not result.get("complete", True) and ODD_LINK not in result["warning"]:
             raise OSError(f"The present saves could not be backed up completely first: {result['warning'].rstrip('.')}")
         return result["filename"]
+
+    @staticmethod
+    def _finish_restore(data_dir: str) -> bool:
+        """Undoes what a crash cut off in one game's data. False when there is nothing like that."""
+        if not glob.glob(os.path.join(glob.escape(data_dir), ".restore*~*")):
+            return False
+        _in_namespace("finish", data_dir)
+        return True
 
     @staticmethod
     def finish_restores() -> List[str]:
@@ -489,7 +509,7 @@ class SaveBackupManager:
                 continue
             try:
                 with fsutil.game_change(package, "restored"), SaveBackupManager._held_still(package):
-                    _in_namespace("finish", data_dir)
+                    SaveBackupManager._finish_restore(data_dir)
                 done.append(package)
                 print(f"[FrameLoad] Tidied up a restore of {package}'s saves that was cut off.")
             except (OSError, ValueError, fsutil.GameBusy) as e:

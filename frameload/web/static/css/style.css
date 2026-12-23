@@ -1420,6 +1420,92 @@ input:checked + .slider:before {
   box-shadow: 0 0 16px rgb(var(--accent-rgb) / 0.1);
 }
 
+/* Moves that run, and save backups */
+.storage-task,
+.storage-backup-row {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 12px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+}
+
+.storage-task {
+  border-color: rgb(var(--accent-rgb) / 0.4);
+  margin-bottom: 16px;
+}
+
+.storage-task-text,
+.storage-backup-text {
+  display: grid;
+  gap: 4px;
+  flex: 1 1 260px;
+  min-width: 0;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.storage-task-text strong,
+.storage-backup-text strong {
+  font-size: 0.95rem;
+  color: var(--text-strong);
+}
+
+.storage-backup-text em {
+  font-style: normal;
+  color: var(--accent-amber);
+}
+
+.storage-task-bar {
+  display: block;
+  height: 8px;
+  margin-top: 4px;
+  border-radius: 4px;
+  background: rgb(var(--fg-rgb) / 0.12);
+  overflow: hidden;
+}
+
+.storage-task-bar i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.storage-backups-list {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 96px; /* the batch bar floats over the end of the page */
+}
+
+.storage-backup-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.storage-backup-note {
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+  margin: 0 4px 14px;
+}
+
+.storage-backup-note.warn {
+  color: var(--accent-amber);
+}
+
+.btn-secondary.danger-text {
+  color: var(--accent-danger);
+}
+
+#storage-backups {
+  margin-top: 28px;
+}
+
 .storage-game-left {
   display: flex;
   align-items: center;

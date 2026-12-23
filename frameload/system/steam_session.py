@@ -144,18 +144,18 @@ def titles_of(launch_script: str) -> List[str]:
 def apply_changes(launch_script: str = "") -> bool:
     """Moves and removes the tiles that a Steam which was running at the time wrote back, of one game (its launcher now)
     or of all. Lasting only while Steam is stopped, or until it exits. True when there were any."""
-    from .shortcuts import get_steam_users, has_shortcut, list_of, move_shortcut, unregister_game_from_steam
-    changed = False
+    from .shortcuts import move_shortcut, tiles_there, unregister_game_from_steam
+    changed, there = False, tiles_there()
     for old, entry in _gone(_load()).items():
         new = entry.get("to", "")
-        if launch_script and new != launch_script:
+        if old not in there or (launch_script and new != launch_script):
             continue
         try:
             if new and move_shortcut(old, new, os.path.dirname(new)):
                 note_moved(old, new)
                 changed = True
-            elif not new and not os.path.isfile(old) and any(has_shortcut(list_of(u), old) for u in get_steam_users()):
-                changed = unregister_game_from_steam(old) or changed  # a game that is there again keeps its tile
+            elif not new and not os.path.isfile(old):  # a game that is there again keeps its tile
+                changed = unregister_game_from_steam(old) or changed
         except OSError as e:
             print(f"[FrameLoad] The Steam tile of {old} could not be changed: {e}")
     return changed
@@ -164,13 +164,13 @@ def apply_changes(launch_script: str = "") -> bool:
 def _dead_tiles(started: float) -> List[Dict[str, Any]]:
     """What the running Steam still shows of games that were moved or uninstalled. Forgets the ones it has read a list
     without: from then on only the player could bring such a tile back."""
-    from .shortcuts import get_steam_users, has_shortcut, list_of
-    dead, settled = [], {}
+    from .shortcuts import tiles_there
+    dead, settled, there = [], {}, tiles_there()
     for old, entry in _gone(_load()).items():
         if entry.get("time", 0) > started:
             if entry.get("first", 0) <= started:
                 dead.append(entry)
-        elif any(has_shortcut(list_of(user), old) for user in get_steam_users()):
+        elif old in there:
             dead.append(entry)
         else:
             settled[old] = entry

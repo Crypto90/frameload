@@ -223,6 +223,7 @@ def build(archive: str, data_dir: str, work: str, what: Dict[str, Any], lacks_fi
         os.utime(path, (member.mtime, member.mtime), follow_symlinks=False)
     for unit in what["units"]:
         if lacks_files or unit not in what["own"]:
+            os.makedirs(os.path.dirname(os.path.join(new, unit)), exist_ok=True)
             _add_present(os.path.join(data_dir, unit), os.path.join(new, unit), files)
     for name in caches:
         if os.path.isdir(os.path.dirname(os.path.join(new, name))) and not os.path.lexists(os.path.join(new, name)):

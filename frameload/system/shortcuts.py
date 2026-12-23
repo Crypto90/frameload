@@ -10,7 +10,7 @@ import re
 import shutil
 import threading
 import time
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from ..config import HOME, STEAM_DIR
 from .fsutil import file_lock, write_file, write_json
@@ -66,6 +66,7 @@ def list_of(user: str) -> str:
 
 _lists = threading.RLock()  # one change to a list at a time in this process; file_lock() for the others
 _left_as: Dict[str, bytes] = {}  # what this process wrote last, by list
+_damaged: Dict[str, bytes] = {}  # what was damaged when it was read last: nobody is still writing that
 
 
 def backup_vdf(vdf_path: str) -> None:
@@ -114,7 +115,8 @@ def _read_list(vdf_path: str, tries: int = 5) -> Tuple[bytes, Dict[str, Any]]:
             if data:
                 return data, _parse(data)
         except VdfError:
-            if not left:
+            if not left or _damaged.get(vdf_path) == data:
+                _damaged[vdf_path] = data
                 raise
         if left:
             time.sleep(0.2)
@@ -239,12 +241,13 @@ def upsert_shortcut(
     return change_list(vdf_path, change)
 
 
-def has_shortcut(vdf_path: str, launch_script_path: str) -> bool:
-    """Whether a list has a tile that starts this. False when it cannot be read."""
-    try:
-        return bool(_with_exe(_tiles(_read_list(vdf_path)[1]), f'"{launch_script_path}"'))
-    except (OSError, VdfError):
-        return False
+def tiles_there() -> Set[str]:
+    """What the tiles in every list start. One that cannot be read counts as empty."""
+    found: Set[str] = set()
+    for user in get_steam_users():
+        with contextlib.suppress(OSError, VdfError):
+            found |= {str(_get(v, "Exe")).strip('"') for v in _tiles(_read_list(list_of(user))[1]).values() if isinstance(v, dict)}
+    return found
 
 
 def steam_shortcut_appid(launch_script_path: str, user: Optional[str] = None) -> Optional[int]:
@@ -384,8 +387,9 @@ def install_grid_artwork(user_id: str, appid: int, artwork_dir: str) -> Dict[str
         if any(_sum(old) not in (new, known.get(f"{user_id}/{os.path.basename(old)}")) for old in there):
             continue
         dest = os.path.join(grid_dir, f"{appid}{suffix}{os.path.splitext(src)[1]}")
-        shutil.copy2(src, dest + ".tmp")
-        os.replace(dest + ".tmp", dest)
+        if dest not in there or _sum(dest) != new:
+            shutil.copy2(src, dest + ".tmp")
+            os.replace(dest + ".tmp", dest)
         for old in there:
             if old != dest:
                 with contextlib.suppress(OSError):
@@ -575,9 +579,9 @@ def unregister_game_from_steam(launch_script_path: str, appid: Optional[int] = N
     """Removes a shortcut and its grid artwork from all Steam users. Why an account still has it goes to problems."""
     from . import steam_session
     exes = {f'"{path}"' for path in (launch_script_path, *steam_session.former_scripts(launch_script_path))}
-    any_removed = False
+    any_removed, users = False, get_steam_users()
 
-    for user in get_steam_users():
+    for user in users:
         try:
             gone = _remove_where(list_of(user), lambda entry: _get(entry, "Exe") in exes)
         except (OSError, VdfError) as e:
@@ -586,7 +590,8 @@ def unregister_game_from_steam(launch_script_path: str, appid: Optional[int] = N
             continue
         any_removed = any_removed or bool(gone)
         _remove_pictures(user, [appid or 0, *_ids(gone)])
-    steam_session.note_removed(launch_script_path)
+    if users:
+        steam_session.note_removed(launch_script_path)
     return any_removed
 
 
@@ -609,7 +614,7 @@ def damaged_lists() -> List[str]:
     damaged = []
     for user in get_steam_users():
         try:
-            _read_list(list_of(user), tries=2)
+            _read_list(list_of(user))
         except VdfError:
             damaged.append(user)
         except OSError:

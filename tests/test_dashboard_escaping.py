@@ -121,6 +121,32 @@ class TestNamesStayText(unittest.TestCase):
         self.assertEqual([r["data-package"] for r in rows], [NASTY] * 5)
         self.assertEqual(rows[0]["onclick"], f"toggleStorageGameSelection({json.dumps(NASTY)})")
 
+    def test_save_backups_and_moves(self):
+        drawn = self.draw(self.GAME + """
+          for (const id of ["storage-backups-list", "storage-moves"]) els[id] = element();
+          const backup = extra => Object.assign({ package: nasty, title: nasty, filename: nasty, kind: "manual", complete: false, installed: true, modified: 1790000000, size_bytes: 5 }, extra);
+          state.storage.backups = { backups: [backup({}), backup({ installed: false, kind: nasty })], skipped: [{ package: nasty, title: nasty, size_bytes: 5 }], total_bytes: 10 };
+          renderSaveBackups();
+          drawn.backups = els["storage-backups-list"].innerHTML;
+          state.storage.backups = { backups: [], error: nasty };
+          renderSaveBackups();
+          drawn.backupsError = els["storage-backups-list"].innerHTML;
+          state.moves = [{ id: nasty, title: nasty, target_name: nasty, packages: [nasty, nasty], number: 1, step: "copying", total: 5, percent: 3,
+            written_formatted: nasty, total_formatted: nasty, running: true }, { id: "done", running: false }];
+          renderMoves();
+          drawn.moves = els["storage-moves"].innerHTML;
+          state.activity.move = { label: nasty, percent: 3 };
+          els["dock-activity"] = element();
+          renderShellStatus();
+          drawn.dock = els["dock-activity"].innerHTML;
+        """)
+        for where, html in drawn.items():
+            self.check(html, where)
+        buttons = [attrs["onclick"] for tag, attrs in Attributes(drawn["backups"] + drawn["moves"]).elements if tag == "button"]
+        both = f"({json.dumps(NASTY)}, {json.dumps(NASTY)})"
+        self.assertEqual(buttons, ["restoreSaveBackup" + both, "deleteSaveBackup" + both, "deleteSaveBackup" + both,
+                                   f"cancelMove({json.dumps(NASTY)})"])
+
     def test_mods_songs_and_error_texts(self):
         drawn = self.draw(self.GAME + """
           els["modal-mods-list"] = element();

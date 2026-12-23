@@ -302,7 +302,7 @@
   function status(ctx) {
     const box = document.getElementById("c-status");
     if (!box) return;
-    const act = ctx.activity.port || ctx.activity.download;
+    const act = ctx.activity.port || ctx.activity.move || ctx.activity.download;
     const pct = act ? (act.queued ? 0 : Math.round(act.percent)) : 0;
     const label = act ? `${act.label}${act.queued ? ", waiting" : `, ${pct}%`}` : "";
     const dev = ctx.device;

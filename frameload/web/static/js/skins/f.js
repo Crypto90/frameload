@@ -171,6 +171,9 @@
       }
       jobs.push({ key: "port", action: "openPortingModal()", label: act.port.label, percent: act.port.queued ? 0 : act.port.percent, pct: act.port.queued ? "Waiting" : `${act.port.percent}%`, detail });
     }
+    if (act.move) {
+      jobs.push({ key: "move", action: "goToTab('storage')", label: act.move.label, percent: act.move.percent, pct: `${act.move.percent}%`, detail: "To another drive" });
+    }
     if (act.download) {
       const dl = activeDownload(ctx.state);
       const installed = dl && (ctx.state.installed || []).find(g => g.package === dl.pkg);

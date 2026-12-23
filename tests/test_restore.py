@@ -138,8 +138,7 @@ class TestRestore(RestoreCase):
             self.assertFalse(made["complete"])  # so uninstalling asks before it deletes the original
             self.assertIn(f"leads out of the game's data: {SAVES}/odd -> /etc/passwd).", made["warning"])
             self.put({f"{SAVES}/save.db": "level 9", f"{SAVES}/new.db": "new"})
-            with patch.object(SaveBackupManager, "_backup_present", return_value=""):
-                res = SaveBackupManager.restore_backup(PKG, made["filename"])
+            res = SaveBackupManager.restore_backup(PKG, made["filename"])
             self.assertEqual(res["left_out"], [f"{SAVES}/odd -> /etc/passwd"])
             self.assertEqual(self.state(), {f"{SAVES}/save.db": "level 5"})
             os.symlink("/etc/passwd", os.path.join(self.data, SAVES, "odd"))
@@ -230,7 +229,11 @@ restore_tree.main("swap", archive, data, work)
                                   os.path.join(self.data, ".restore~0123abcd"), str(at)])
             finished = at == 4 and run.returncode == 0
             self.assertTrue(run.returncode == -9 or finished, (at, run))
-            self.assertEqual(SaveBackupManager.finish_restores(), [PKG])
+            if at == 2:  # whoever comes first: an uninstall that keeps the saves must not back up half of them
+                made = SaveBackupManager.backup_saves(PKG)["path"]
+                self.assertIn(f"{SAVES}/save.db", [m.name for m in backup.read_archive(made)])
+            else:
+                self.assertEqual(SaveBackupManager.finish_restores(), [PKG])
             self.assertEqual(self.state(), {f"{SAVES}/save.db": "level 5", f"{SHARED}/song.dat": "song"} if finished else before, at)
             self.assertEqual([n for n in os.listdir(self.data) if n.startswith(".")], [])
         self.assertTrue(finished)
@@ -261,6 +264,18 @@ restore_tree.main("swap", archive, data, work)
                 SaveBackupManager.restore_backup(PKG, name)
             game.kill()
         self.assertEqual(self.state(), {f"{SAVES}/save.db": "level 9"})
+
+    def test_the_settings_of_today_stay(self):
+        dep = json.loads(read(os.path.join(self.folder, "deployment.json")))
+        write(os.path.join(self.folder, "deployment.json"), json.dumps({**dep, "framebridge": True}))
+        conf = os.path.join(self.data, SHARED, "framebridge.conf")  # FrameLoad's, among the game's files
+        self.put({f"{SAVES}/save.db": "level 5"})
+        TuningManager.save_game_tuning(PKG, {"refresh_rate": 80})
+        name = SaveBackupManager.backup_saves(PKG)["filename"]
+        TuningManager.save_game_tuning(PKG, {"refresh_rate": 120})
+        self.assertIn("refresh_rate=120", read(conf))
+        SaveBackupManager.restore_backup(PKG, name)
+        self.assertIn("refresh_rate=120", read(conf))
 
     def test_a_file_that_did_not_change_is_not_copied(self):
         self.put({f"{SHARED}/song.dat": "s" * 100_000, f"{SAVES}/save.db": "level 5"})
