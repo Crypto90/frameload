@@ -1,0 +1,3 @@
+# <patch> <the last FramePort version it is for>, or "-" while FramePort has no fix of its own.
+# FramePort 1.4.1 and later end a waited frame themselves (native/adapter/wait_balance.c).
+wait_balance.patch 1.4.0
