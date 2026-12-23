@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import errno
 import hashlib
 import http.client
 import itertools
+import json
 import os
 import re
 import shutil
@@ -20,7 +22,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from ..config import CACHE_DIR, Config, DATA_DIR, has_own_mirror, mirror_enabled
 from ..installer import placing
 from ..installer.apk_analysis import inspect_apk
-from ..system.fsutil import GameBusy, game_change, is_valid_package
+from ..system.fsutil import GameBusy, game_change, is_valid_package, write_json
 from .extractor import extract_archive, is_7z_name
 from .models import CatalogGame, DownloadTask
 
@@ -37,6 +39,9 @@ def _sha256_file(path: str) -> str:
 
 # A task in one of these states still writes, or will write, the package's install.
 ACTIVE_STATES = ("queued", "downloading", "waiting", "decompressing", "waiting_for_game", "installing", "paused")
+
+LIST_FILE = "downloads.json"  # in DATA_DIR: what is not finished, for the next start (Downloader.restore)
+MAX_RESTARTS = 3  # a download during which FrameLoad was restarted this often goes on only when the player says so
 
 RELEASES_DIR = "releases"  # below DATA_DIR: unpacked mirror releases, each in its own task_folder()
 
@@ -147,6 +152,8 @@ class Downloader:
         self._one_install = threading.Lock()  # the worker's and the installer's: both write Steam's shortcut list
         self._stop_event = threading.Event()
         self._on_complete_hook: Optional[Callable[[DownloadTask], None]] = None
+        self._list_file = ""  # downloads.json; the server alone keeps one (restore)
+        self._remembered: Any = None
         self._start_worker()
 
     @classmethod
@@ -157,6 +164,97 @@ class Downloader:
 
     def set_complete_hook(self, hook: Callable[[DownloadTask], None]) -> None:
         self._on_complete_hook = hook
+
+    def restore(self) -> None:
+        """Brings back what was not finished when FrameLoad ended, and keeps downloads.json up to date from now on.
+
+        Apps from an app source and install links go on by themselves. Games from the VR game mirror are paused, and are
+        gone while it is off. An install that was cut off goes on only when the player says so."""
+        path = os.path.join(DATA_DIR, LIST_FILE)
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+        except (OSError, ValueError):
+            saved = []
+        with self._lock:
+            for entry in saved if isinstance(saved, list) else ():
+                try:
+                    task = self._restored(entry)
+                except Exception as e:  # cut off, or changed by hand
+                    print(f"[FrameLoad] A download could not be restored: {e!r}")
+                    continue
+                if task and task.id not in self.tasks:
+                    self.tasks[task.id] = task
+            self._list_file = path
+            self._remember()
+            self._queued.notify()
+
+    def _restored(self, entry: Dict[str, Any]) -> Optional[DownloadTask]:
+        """A task as downloads.json has it, or None when it is not to come back."""
+        known = {f.name for f in dataclasses.fields(CatalogGame)}
+        game = CatalogGame(**{k: v for k, v in entry["game"].items() if k in known})
+        task = DownloadTask(id=str(entry["id"]), game=game, total_bytes=int(entry["total_bytes"]),
+                            device_id=str(entry["device_id"]), device_chosen=bool(entry["device_chosen"]),
+                            updates=str(entry["updates"]), restarts=int(entry["restarts"]), turn=next(self._turns))
+        status, detail = entry["status"], str(entry["detail"])
+        from_mirror = not game.download_url
+        if status == "ready_to_install":  # with automatic installs off: the files are what the player wanted
+            task.target_apk, task.extracted_path = str(entry["target_apk"]), str(entry["extracted_path"])
+            if not os.path.exists(task.extracted_path):
+                return None
+        elif from_mirror:
+            if not mirror_enabled():
+                return None
+            status, detail = "paused", ""
+        elif status == "installing":
+            if placing.installed_version(game.package_name) == game.version_code:
+                return None  # only the note that it was finished is missing
+            status, detail = "paused", "FrameLoad was restarted during the install. Press Resume to install it."
+        elif status in ("queued", "downloading"):
+            task.restarts += status == "downloading"  # it may be what ends FrameLoad each time
+            status, detail = "queued", "Queued..."
+            if task.restarts > MAX_RESTARTS:
+                status, detail = "paused", "FrameLoad was restarted several times during this download. Press Resume to go on."
+        elif status not in ("paused", "error"):
+            return None
+        task.status, task.status_detail = status, detail
+        task.error_message = detail if status == "error" else ""
+        with contextlib.suppress(OSError):
+            task.downloaded_bytes = os.path.getsize(self._partial(task))
+            task.progress = min(1.0, task.downloaded_bytes / task.total_bytes) if task.total_bytes else 0.0
+        return task
+
+    def _remember(self) -> None:
+        """Writes downloads.json when something in it changed. Called with the lock held, after every change that the
+        next start has to know: what is canceled or installed must not start again."""
+        if not self._list_file:
+            return
+        tasks = []
+        for task in sorted(self.tasks.values(), key=lambda t: t.turn):
+            status = {"decompressing": "downloading", "waiting": "queued", "waiting_for_game": "queued",
+                      "completed": "", "canceled": ""}.get(task.status, task.status)
+            if status:
+                tasks.append({"id": task.id, "status": status, "game": dataclasses.asdict(task.game),
+                              "detail": task.error_message if status == "error" else task.status_detail
+                              if status == "paused" else "", "total_bytes": task.total_bytes, "device_id": task.device_id,
+                              "device_chosen": task.device_chosen, "updates": task.updates, "restarts": task.restarts,
+                              "target_apk": task.target_apk, "extracted_path": task.extracted_path})
+        if tasks == self._remembered:
+            return
+        try:
+            write_json(self._list_file, tasks)
+            self._remembered = tasks
+        except OSError as e:
+            print(f"[FrameLoad] The download list could not be saved: {e}")
+            self._remembered = None
+            with contextlib.suppress(OSError):  # no list is better than one that starts what was canceled
+                os.remove(self._list_file)
+
+    @staticmethod
+    def _partial(task: DownloadTask) -> str:
+        """The file an app is downloaded to. It is named after the checksum the catalog lists, so the bytes of one
+        version are never continued with those of the next."""
+        return os.path.join(task_folder(CACHE_DIR, task.folder), f"{folder_name((task.game.sha256 or '').lower() or task.folder)}.apk")
 
     def _start_worker(self) -> None:
         if self._worker_thread is None or not self._worker_thread.is_alive():
@@ -193,6 +291,7 @@ class Downloader:
                     self._go_on(task, updates)
                 # Asked for now: an app uninstalled meanwhile is wanted again. A link names its app only in the APK.
                 task.updates = updates or _installed(task.updates)
+                self._remember()
                 return task
             other = task if task and task.status in ACTIVE_STATES else self._other_download(game)
             if other:
@@ -215,15 +314,17 @@ class Downloader:
         """Queues a task. One the worker is still busy with, because it has not noticed the pause yet, just
         runs on. Called with the lock held."""
         task.updates = updates
-        task.retries = task.reached = task.ends_at = 0
+        task.retries = task.reached = task.ends_at = task.restarts = 0
         task.error_message = ""
         if task.status == "paused" and task is self._active and not task.stopped:
             task.status = "downloading"
             task.status_detail = "Downloading..."
+            self._remember()
             return
         task.status = "queued"
         task.status_detail = "Queued..."
         task.turn = next(self._turns)
+        self._remember()
         self._queued.notify()
         self._start_worker()
 
@@ -243,6 +344,7 @@ class Downloader:
             task.speed_bps = 0.0
             task.eta_seconds = 0
             task.status_detail = "Canceled"
+            self._remember()
             return True
 
     def _drop_release(self, task: DownloadTask) -> None:
@@ -274,6 +376,7 @@ class Downloader:
             task.speed_bps = 0.0
             task.eta_seconds = 0
             task.status_detail = f"Paused ({task.progress_percent}%)"
+            self._remember()
             return True
 
     def resume_task(self, task_id: str) -> bool:
@@ -304,6 +407,7 @@ class Downloader:
             if task is self._active or task.status == "waiting_for_game":
                 task.status = "canceled"
             del self.tasks[task_id]
+            self._remember()
             return True
 
     def get_all_tasks(self) -> List[Dict]:
@@ -334,6 +438,7 @@ class Downloader:
             task.stopped = False
             task.status = "downloading"
             task.status_detail = "Connecting again..." if task.retries else "Downloading..."
+            self._remember()
             return task
 
     def _run(self, task: DownloadTask) -> None:
@@ -359,6 +464,7 @@ class Downloader:
                 return
             task.status = "error"
             task.error_message = str(error)
+            self._remember()
         print(f"[FrameLoad] Download error for {task.game.name}: {error}")
 
     def _stopped(self, task: DownloadTask) -> bool:
@@ -375,6 +481,7 @@ class Downloader:
                 return False
             task.status = status
             task.status_detail = detail
+            self._remember()
             return True
 
     def _sleep(self, task: DownloadTask, seconds: float) -> None:
@@ -394,7 +501,10 @@ class Downloader:
             raise RuntimeError("The catalog lists this app at an address that is not https; it was not downloaded.")
         game_dir = task_folder(CACHE_DIR, task.folder)
         os.makedirs(game_dir, exist_ok=True)
-        dest_file = os.path.join(game_dir, f"{folder_name(task.folder)}.apk")
+        dest_file = self._partial(task)
+        for name in set(os.listdir(game_dir)) - {os.path.basename(dest_file)}:  # of another version, never finished
+            with contextlib.suppress(OSError):
+                os.remove(os.path.join(game_dir, name))
         expected = (task.game.sha256 or "").lower()
 
         if not (expected and os.path.isfile(dest_file) and _sha256_file(dest_file) == expected):
@@ -452,6 +562,8 @@ class Downloader:
                     if self._was_uninstalled(task) or not self._advance(task, "installing", "Installing..."):
                         return
                     self._on_complete_hook(task)  # sets the final status and detail
+                    with self._lock:
+                        self._remember()  # before the game is let go
         except (GameBusy, OtherInstall) as e:
             with self._lock:
                 if self._stopped(task):
@@ -490,6 +602,7 @@ class Downloader:
                 self._drop_release(task)
                 task.status = "canceled"
                 task.status_detail = "This app is not in the library any more, so its update was not installed."
+                self._remember()
         return True
 
     def _install_waiting(self) -> None:
@@ -786,6 +899,8 @@ class Downloader:
             total = end if whole is None else whole
             if own_address and not task.game.size_bytes and (mode == "wb" or not task.total_bytes):
                 task.total_bytes = total or (0 if chunked else task.total_bytes)  # a link's size is known only now
+                with self._lock:
+                    self._remember()
             if own_address and whole is None and (mode == "ab" or not chunked):
                 # The size of the whole file is missing in this answer. (The last of the chunks would mark the end.)
                 total = max(total or 0, task.total_bytes) or None

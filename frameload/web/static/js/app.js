@@ -1133,7 +1133,8 @@ function downloadState(t) {
     case "completed":
       return { label: "Installed", fill: "completed", percent, detail: "Ready to play" };
     case "paused":
-      return { label: "Paused", fill: "", percent, detail: `${t.downloaded_formatted} of ${t.total_formatted}` };
+      return { label: "Paused", fill: "", percent,  // or why FrameLoad paused it at its start
+        detail: /^FrameLoad /.test(t.status_detail) ? t.status_detail : `${t.downloaded_formatted} of ${t.total_formatted}` };
     case "error":
       return { label: "Failed", fill: "error", percent, detail: t.error_message || "The download failed" };
     case "queued":

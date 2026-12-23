@@ -72,6 +72,12 @@ def installed_places(package: str) -> List[Dict[str, Any]]:
     return places
 
 
+def installed_version(package: str) -> str:
+    """The version code of an installed app, "" when it is not installed."""
+    from ..manager.installed import InstalledManager
+    return str((InstalledManager.get_game(package) or {}).get("version_code") or "")
+
+
 def _is_own_install(place: Dict[str, Any], package: str) -> bool:
     """Whether what a library folder holds of an app was installed there, and is no copy or unfinished move."""
     from ..manager.installed import read_record

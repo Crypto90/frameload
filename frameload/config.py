@@ -57,11 +57,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "last_updated": 0,
     },
     "download": {
-        "max_concurrent": 1,
         "chunk_size_kb": 1024,
         "auto_install_on_download": True,
         "delete_cache_after_install": True,
-        "bandwidth_limit_mbps": 0,
     },
     "game_defaults": {},
     "steam": {
@@ -175,6 +173,8 @@ class Config:
                 saved = self._recover()
             if saved is not None:
                 self._deep_update(self._config, saved, DEFAULT_CONFIG)
+                for key in ("max_concurrent", "bandwidth_limit_mbps"):  # up to v1.6.1, without any effect
+                    self._config["download"].pop(key, None)
             self._saved = copy.deepcopy(self._config)
             self._apply_held()
 

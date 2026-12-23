@@ -4,6 +4,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import http.client
+import json
 import os
 import re
 import shutil
@@ -27,6 +28,7 @@ from frameload.catalog.downloader import Downloader, TryLater, folder_name, task
 from frameload.catalog.models import CatalogGame, DownloadTask
 from frameload.catalog.vrp_mirror import VrpMirror
 from frameload.config import Config
+from frameload.installer import placing
 from frameload.manager import migrate
 from frameload.manager.storage import StorageManager
 from frameload.system import power
@@ -311,6 +313,27 @@ class TestBrokenConnections(DownloadCase):
             self.until(lambda: task.status == "completed")
             self.settle(downloader)  # it still cleans up
             self.assertEqual((len(server.requests), self.installed[0][1] == PAYLOAD), (requests, True))
+
+    def test_a_newer_version_does_not_continue_the_bytes_of_the_one_before(self):
+        self.patch(downloader_module, "RETRY_LATER", (600,))
+        old = self.serve(payload=b"x" * 9_000_000, cuts=[800_000])
+        old.gate.clear()
+        downloader = self.downloader()
+        app = self.app(old.url, sha256="a" * 64)
+        app.size_bytes = 9_000_000
+        task = downloader.add_to_queue(app)
+        self.until(old.half_sent.is_set)
+        self.until(lambda: task.downloaded_bytes)
+        downloader.pause_task(task.id)
+        old.gate.set()
+        self.until(lambda: downloader._active is None)
+        new = self.serve()  # the catalog lists the next version by now
+        newer = self.app(new.url)
+        newer.id = app.id
+        self.assertIs(downloader.add_to_queue(newer), task)
+        self.until(lambda: task.status in ("completed", "error"))
+        self.assertEqual((task.status, new.requests), ("completed", [None]))
+        self.assertTrue(self.installed[0][1] == PAYLOAD)
 
     def test_a_link_whose_file_changed_meanwhile_starts_over(self):
         old = self.serve(payload=b"x" * 500_000, cuts=[100_000])
@@ -650,6 +673,197 @@ class TestQueue(DownloadCase):
         self.assertFalse(downloader.resume_task(failed.id))
 
 
+class TestRestart(DownloadCase):
+    """The list of downloads after a restart of FrameLoad (an update, an empty battery)."""
+
+    def setUp(self):
+        super().setUp()
+        self.running = None
+        self.version = ""
+        self.patch(placing, "installed_version", lambda package: self.version)
+        self.patch(downloader_module, "GAME_CHECK", 0.05)
+
+    def start(self, hook=None):
+        """What run_server does. As with a power cut, the next start finds what is on the drive at this moment: the
+        Downloader from before cannot be ended like that, so it gives up in the old folder."""
+        if self.running:
+            self.running._stop_event.set()
+            after = tempfile.mkdtemp(dir=self.tmp)
+            self.home, before = os.path.join(after, "home", "deck", "share", "frameload"), self.home
+            with self.running._lock:
+                shutil.copytree(before, self.home)
+                for task in self.running.tasks.values():
+                    task.stopped = True
+            self.cache, self.data = (os.path.join(self.home, name) for name in ("cache", "data"))
+            self.patch(downloader_module, "CACHE_DIR", self.cache)
+            self.patch(downloader_module, "DATA_DIR", self.data)
+        self.running = self.downloader(hook)
+        self.running.restore()
+        return self.running
+
+    def listed(self):
+        with open(os.path.join(self.data, "downloads.json"), encoding="utf-8") as f:
+            return {entry["game"]["name"]: entry["status"] for entry in json.load(f)}
+
+    def test_downloads_go_on_where_they_were(self):
+        first, second = self.serve(), self.serve()
+        first.gate.clear()
+        downloader = self.start()
+        one = downloader.add_to_queue(self.app(first.url, "One"), device_id=None)
+        two = downloader.add_to_queue(self.app(second.url, "Two"))
+        three = downloader.add_to_queue(self.app(self.serve().url, "Three"))
+        downloader.pause_task(three.id)
+        self.until(first.half_sent.is_set)
+        self.until(lambda: one.downloaded_bytes)
+        self.assertEqual(self.listed(), {"One": "downloading", "Two": "queued", "Three": "paused"})
+
+        downloader = self.start()
+        first.gate.set()
+        self.assertEqual([t["id"] for t in downloader.get_all_tasks()], [one.id, two.id, three.id])
+        self.until(lambda: len(self.installed) == 2)
+        self.settle(downloader)
+        self.assertEqual([i for i, _ in self.installed], [one.id, two.id])
+        self.assertTrue(all(data == PAYLOAD for _, data in self.installed))
+        self.assertRegex(first.requests[1], r"bytes=\d+-")  # not from its start again
+        self.assertEqual(downloader.get_task(three.id).status, "paused")
+        self.assertEqual(self.listed(), {"Three": "paused"})
+
+        # Nothing that is done or canceled comes back.
+        downloader.cancel_task(three.id)
+        self.assertEqual(self.start().get_all_tasks(), [])
+        self.assertEqual(len(self.installed), 2)
+
+    def test_the_size_and_the_progress_of_a_paused_download_are_known_at_once(self):
+        server = self.serve()
+        server.gate.clear()
+        downloader = self.start()
+        task = downloader.add_to_queue(self.app(server.url, sha256="", source="link"))
+        self.until(server.half_sent.is_set)
+        self.until(lambda: task.downloaded_bytes)
+        downloader.pause_task(task.id)
+        again = self.start().get_task(task.id)
+        server.gate.set()
+        self.assertEqual((again.status, again.total_bytes), ("paused", len(PAYLOAD)))
+        self.assertGreater(again.downloaded_bytes, 0)
+        self.assertGreater(again.progress, 0)
+
+    def test_an_error_stays_and_can_be_retried(self):
+        server = self.serve(answer=404)
+        task = self.start().add_to_queue(self.app(server.url))
+        self.until(lambda: task.status == "error")
+        again = self.start().get_task(task.id)
+        self.assertEqual((again.status, again.error_message), ("error", task.error_message))
+        server.close()
+        self.serve(port=server.port)
+        self.assertTrue(self.running.resume_task(task.id))
+        self.until(lambda: again.status == "completed")
+
+    def test_an_install_that_was_cut_off_is_not_started_again_by_itself(self):
+        def cut_off(task):
+            self.seen.append(task)
+            stop.wait(10)
+            task.status = "canceled"
+        stop, self.seen = threading.Event(), []
+        self.addCleanup(stop.set)
+        server = self.serve()
+        self.start(cut_off).add_to_queue(self.app(server.url))
+        self.until(lambda: self.seen)
+        self.assertEqual(self.listed(), {"App": "installing"})
+
+        self.version = "1"  # it had been finished
+        ended, listed = self.running, self.seen_list(self.seen[0])
+        self.assertEqual(self.start().get_all_tasks(), [])
+        stop.set()  # that program held the game's lock
+        self.until(lambda: ended._active is None)
+        self.version = "0"
+        write(os.path.join(self.data, "downloads.json"), json.dumps(listed))
+        [task] = self.start().tasks.values()
+        self.assertEqual(task.status, "paused")
+        self.assertIn("restarted during the install", task.status_detail)
+        time.sleep(0.1)
+        self.assertEqual(self.installed, [])
+        self.running.resume_task(task.id)
+        self.until(lambda: task.status == "completed")
+        self.assertEqual((len(self.installed), len(server.requests)), (1, 1))  # the file was complete
+
+    def seen_list(self, task):
+        """downloads.json as it was during this task's install."""
+        written = []
+        downloader = Downloader.__new__(Downloader)
+        downloader.tasks, downloader._list_file, downloader._remembered = {task.id: task}, "x", None
+        task.status = "installing"
+        with patch.object(downloader_module, "write_json", lambda path, data: written.append(data)):
+            downloader._remember()
+        return written[0]
+
+    def test_a_download_that_ends_frameload_each_time_is_paused(self):
+        server = self.serve()
+        server.gate.clear()
+        task = self.start().add_to_queue(self.app(server.url))
+        for _ in range(downloader_module.MAX_RESTARTS):
+            self.until(lambda: self.running.get_task(task.id).status == "downloading")
+            self.start()
+        self.until(lambda: self.running.get_task(task.id).status == "downloading")
+        again = self.start().get_task(task.id)
+        self.assertEqual(again.status, "paused")
+        self.assertIn("restarted several times", again.status_detail)
+        server.gate.set()
+        self.running.resume_task(task.id)
+        self.until(lambda: again.status == "completed")
+
+    def test_the_mirror_never_starts_by_itself(self):
+        game = CatalogGame(name="Mirror Game", release_name="Mirror Game", package_name="com.mirror", version_code="1",
+                           last_updated="", size_bytes=1000)
+        self.patch(Downloader, "_execute_download", lambda me, task: self.fail("it started"))
+        self.patch(Downloader, "_failed", lambda me, task, error: self.installed.append(error))
+        for status in ("queued", "downloading", "waiting_for_game", "installing", "paused", "error"):
+            listed = self.seen_list(DownloadTask(id=game.id, game=game))
+            listed[0]["status"] = {"waiting_for_game": "queued"}.get(status, status)
+            for on in (True, False):
+                write(os.path.join(self.data, "downloads.json"), json.dumps(listed))
+                self.patch(downloader_module, "mirror_enabled", lambda: on)
+                tasks = self.start().get_all_tasks()
+                self.assertEqual([t["status"] for t in tasks], ["paused"] if on else [], status)
+                self.assertEqual(self.listed(), {"Mirror Game": "paused"} if on else {})  # and stays away
+        time.sleep(0.05)
+        self.assertEqual(self.installed, [])
+
+    def test_a_release_that_was_only_to_be_unpacked_is_still_listed(self):
+        task = DownloadTask(id=MD5, game=self.app("https://x/y"), extracted_path=self.cache, target_apk="a.apk")
+        listed = self.seen_list(task)
+        listed[0]["status"] = "ready_to_install"
+        write(os.path.join(self.data, "downloads.json"), json.dumps(listed))
+        unpacked = self.cache
+        [again] = self.start().tasks.values()
+        self.assertEqual((again.status, again.extracted_path, again.target_apk), ("ready_to_install", unpacked, "a.apk"))
+        shutil.rmtree(unpacked)
+        self.assertEqual(self.start().get_all_tasks(), [])
+
+    def test_a_broken_list_costs_only_what_is_broken(self):
+        listed = self.seen_list(DownloadTask(id=MD5, game=self.app(self.serve().url)))
+        listed[0]["status"] = "paused"
+        for text in ("", "{", "5", '{"a": 1}', "[1, {}, null]"):
+            write(os.path.join(self.data, "downloads.json"), text)
+            self.assertEqual(self.start().get_all_tasks(), [], text)
+        listed[0]["game"]["from_a_newer_version"] = 1
+        write(os.path.join(self.data, "downloads.json"), json.dumps([{"id": "x"}, *listed]))
+        self.assertEqual([t["status"] for t in self.start().get_all_tasks()], ["paused"])
+
+    def test_on_a_full_drive_nothing_canceled_comes_back(self):
+        downloader = self.start()
+        with downloader._lock:
+            task = downloader.add_to_queue(self.app(self.serve().url))
+            self.assertEqual(self.listed(), {"App": "queued"})
+            with patch.object(downloader_module, "write_json", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+                downloader.cancel_task(task.id)
+        self.assertEqual(self.start().get_all_tasks(), [])
+
+    def test_only_the_server_keeps_the_list(self):
+        self.downloader().add_to_queue(self.app(self.serve().url))  # a command in a terminal
+        self.until(lambda: self.installed)
+        self.assertFalse(os.path.exists(os.path.join(self.data, "downloads.json")))
+
+
 class TestFolders(DownloadCase):
     """A mirror's list names games, ids and files; none of them may decide where FrameLoad writes or deletes."""
 
@@ -703,6 +917,19 @@ class TestFolders(DownloadCase):
                 for path in self.victims:
                     self.assertTrue(os.path.isfile(path), f"{values} deleted {path}")
             self.assertEqual(os.path.exists(self.folders[0]), False)  # cleaned up as before
+
+    def test_a_release_that_failed_leaves_nothing_unpacked(self):
+        def unpack(output_dir="", **kwargs):
+            write(os.path.join(output_dir, "Game", "main.obb"), "half")  # then the drive is full
+            return False
+        for name, hook in (("install", lambda task: setattr(task, "status", "error")), ("unpack", None)):
+            if name == "unpack":
+                self.patch(downloader_module, "extract_archive", unpack)
+                with self.assertRaises(RuntimeError):
+                    self.run_task(self.game())
+            else:
+                self.assertEqual(self.run_task(self.game(), hook).status, "error")
+            self.assertEqual(os.listdir(os.path.join(self.data, "releases")), [], name)
 
     def test_a_mirror_entry_cannot_leave_a_file_for_an_install_link(self):
         """A link's id is made from its address, a mirror entry's from the release name the list gives it."""

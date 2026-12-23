@@ -1675,6 +1675,7 @@ def run_server(host: str = "0.0.0.0", port: int = 5050) -> None:
     # Hook auto-installer into downloader
     downloader = Downloader.get()
     downloader.set_complete_hook(on_download_complete)
+    downloader.restore()
 
     def look_after_installs() -> None:
         """Puts games right whose card came back under another path: at the start (then old installs are updated),
