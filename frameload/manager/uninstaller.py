@@ -1,6 +1,7 @@
 """Uninstallation coordinator for FrameLoad."""
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import signal
@@ -175,7 +176,8 @@ class Uninstaller:
     @staticmethod
     def finish_uninstalls() -> List[str]:
         """Goes on with uninstalls that were cut off by a restart, an empty battery or a card that was pulled out: the
-        game was out of the library already. Returns the packages."""
+        game was out of the library already. Returns the packages. What a move that was cut off had copied goes too: the
+        game itself is whole where it was, and the copy can fill a drive without being shown anywhere."""
         done = []
         for place in InstalledManager.get_all_anchor_dirs():
             for folder, package in fsutil.left_removals(place["path"]):
@@ -188,6 +190,9 @@ class Uninstaller:
                             print(f"[FrameLoad] Deleted what was left of {package}, which was being uninstalled.")
                 except (OSError, fsutil.GameBusy) as e:
                     print(f"[FrameLoad] Could not delete {folder} yet: {e}")
+            for _, package in fsutil.left_removals(place["path"], "moving"):
+                with contextlib.suppress(OSError, fsutil.GameBusy), fsutil.game_change(package, "moved"):
+                    fsutil.remove_left_copies(place["path"], package, "moving")
         return done
 
     @staticmethod

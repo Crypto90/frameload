@@ -23,7 +23,7 @@ from frameload.manager.installed import InstalledManager  # noqa: E402
 from frameload.manager.launcher import GameLauncher  # noqa: E402
 from frameload.manager.storage import StorageManager  # noqa: E402
 from frameload.manager.uninstaller import Uninstaller  # noqa: E402
-from frameload.system import shortcuts, steam_session  # noqa: E402
+from frameload.system import fsutil, shortcuts, steam_session  # noqa: E402
 from frameload.system.steam_vdf import VdfError, shortcut_appid, vdf_decode, vdf_encode  # noqa: E402
 
 DAY = 86400
@@ -503,6 +503,20 @@ class TestTheGamesId(SteamCase):
         self.assertIn("SteamAppId=77\n", read(os.path.join(folder, "launch.sh")))
 
 
+    def test_the_launcher_has_the_id_the_record_has(self):
+        """The game's container is named after the launcher's id: with another one in the record FrameLoad would not see
+        that the game runs."""
+        for i, more in enumerate(({"installed_by": "frameport"}, {"kind": "pcvr"}, {})):
+            pkg = f"com.studio.game{i}"
+            folder = self.game(self.internal, pkg, **more)
+            write(os.path.join(folder, "launch.sh"), f"#!/bin/bash\napp_dir={folder}\nexport SteamAppId=77\nexport X=771\n")
+            self.put([{"appid": 99, "appname": "Game", "Exe": f'"{folder}/launch.sh"'}])
+            StorageManager.move_game(pkg, "ext_SD")
+            launcher = read(os.path.join(self.card(), pkg, "launch.sh"))
+            self.assertEqual((InstalledManager.get_game(pkg)["appid"], "export SteamAppId=99\n" in launcher), (99, True), more)
+            self.assertEqual("export X=771\n" in launcher, bool(more))  # nothing else of it changes
+
+
 class TestAnUninstallThatIsCutOff(SteamCase):
     def test_on_a_full_drive_the_tile_goes_too(self):
         folder = self.game(self.internal)
@@ -537,6 +551,28 @@ class TestAnUninstallThatIsCutOff(SteamCase):
         self.register(folder)
         self.assertEqual(Uninstaller.finish_uninstalls(), [PKG])
         self.assertEqual((self.names(self.internal), self.names()), ([".removing-mine", PKG], ["Game"]))
+
+    def test_what_a_move_left_goes_at_the_start(self):
+        folder = self.game(self.internal)
+        for name in (f".moving-{PKG}~0123abcd", f".moved-{PKG}~0123abcd", f".kept-{PKG}~0123abcd", f".moving-{PKG}"):
+            write(os.path.join(self.card(), name, "lepton-data", "save.dat"))
+        started, done = threading.Event(), threading.Event()
+
+        def move():  # in a terminal, say: what it has copied so far is not a rest
+            with fsutil.game_change(PKG, "moved"):
+                started.set()
+                done.wait(20)
+        t = threading.Thread(target=move)
+        t.start()
+        started.wait(20)
+        Uninstaller.finish_uninstalls()
+        self.assertEqual(len(os.listdir(self.card())), 4)
+        done.set()
+        t.join()
+        Uninstaller.finish_uninstalls()
+        # The rest of the original goes with the next move only: up to v1.6.1 nobody asked the drive for the copy first.
+        self.assertEqual(self.names(self.card()), [f".kept-{PKG}~0123abcd", f".moved-{PKG}~0123abcd", f".moving-{PKG}"])
+        self.assertTrue(os.path.isdir(folder))
 
     def test_files_that_cannot_be_deleted_yet(self):
         self.game(self.internal)

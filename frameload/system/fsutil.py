@@ -319,10 +319,10 @@ def _aside(path: str, mark: str) -> str:
     return os.path.join(folder, f".{mark}-{name}~{uuid.uuid4().hex[:8]}")
 
 
-def left_removals(library: str) -> List[Tuple[str, str]]:
+def left_removals(library: str, mark: str = "removing") -> List[Tuple[str, str]]:
     """(folder, package) of every game an uninstall had taken out of a library folder when it was cut off. Its saves were
-    backed up before that, or the player did not want them."""
-    ours = re.compile(r"\.removing-([^~]+)~[0-9a-f]{8}")
+    backed up before that, or the player did not want them. mark: "moving" for copies that never became the game."""
+    ours = re.compile(rf"\.{mark}-([^~]+)~[0-9a-f]{{8}}")
     try:
         found = [(name, ours.fullmatch(name)) for name in sorted(os.listdir(library))]
     except OSError:
@@ -330,11 +330,11 @@ def left_removals(library: str) -> List[Tuple[str, str]]:
     return [(os.path.join(library, name), match[1]) for name, match in found if match and is_valid_package(match[1])]
 
 
-def remove_left_copies(folder: str, package: str) -> None:
+def remove_left_copies(folder: str, package: str, marks: str = "moving|moved") -> None:
     """Deletes what a move of this game that was cut off (a crash, an empty battery) left in a library folder:
     a copy that never became the game, or the rest of the old folder after the copy had. move_tree() makes
     neither while the other place is incomplete. Call it inside the game's game_change() only."""
-    ours = re.compile(r"\.(moving|moved)-" + re.escape(package) + r"~[0-9a-f]{8}")
+    ours = re.compile(rf"\.({marks})-" + re.escape(package) + r"~[0-9a-f]{8}")
     try:
         names = [n for n in os.listdir(folder) if ours.fullmatch(n)]
     except OSError:
