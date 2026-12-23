@@ -74,7 +74,12 @@ start_daemon_if_needed() {
     # Fallback: start direct background process
     stop_own_server
 
-    nohup /usr/bin/python3 -m frameload.cli serve --host 0.0.0.0 --port "$PORT" > "$LOG_FILE" 2>&1 &
+    # What the runs before it wrote stays: it says why the server stopped (System > FrameLoad Log, applog.py).
+    if [[ "$(stat -c %s "$LOG_FILE" 2>/dev/null || echo 0)" -gt 2000000 ]]; then
+        mv -f "$LOG_FILE" "$LOG_FILE.1" || true
+    fi
+    printf -- '--- FrameLoad starts: %s ---\n' "$(date '+%F %T')" 2>/dev/null >> "$LOG_FILE" || true
+    nohup /usr/bin/python3 -m frameload.cli serve --host 0.0.0.0 --port "$PORT" >> "$LOG_FILE" 2>&1 &
     echo $! > "$PID_FILE"
 
     for _ in {1..12}; do

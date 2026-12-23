@@ -33,11 +33,15 @@ def is_valid_package(value: Any) -> bool:
 def write_json(path: str, data: Any, indent: Optional[int] = 2) -> None:
     """Replaces a JSON file in one step: a full drive or a power cut leaves the old file as it was.
     Raises OSError when it could not be written."""
+    write_text(path, json.dumps(data, indent=indent))
+
+
+def write_text(path: str, text: str) -> None:
+    """write_json for a file that is not JSON."""
     path = os.path.realpath(path)
-    text = json.dumps(data, indent=indent)
     tmp = f"{path}.{os.getpid()}-{threading.get_ident()}.tmp"
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8", newline="") as f:
             f.write(text)
             f.flush()
             os.fsync(f.fileno())

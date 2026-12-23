@@ -2,8 +2,9 @@
 
 The service (frameload.service, install.sh) logs to the user journal; systemd adds its own lines about the unit
 ("Main process exited, code=killed", "Failed with result 'oom-kill'"). A FrameLoad started without the service
-(run.sh --daemon, install.sh's fallback) writes DATA_DIR/server.log instead. The kernel's OOM-killer lines say
-whether the system took memory back from it. Everything passes sessions.redact like a session report.
+(run.sh --daemon, install.sh's fallback) writes FRAMELOAD_DIR/server.log instead, after the lines of earlier runs;
+run.sh renames a large one to server.log.1 at the next start. The kernel's OOM-killer lines say whether the system
+took memory back from it. Everything passes sessions.redact like a session report.
 """
 from __future__ import annotations
 
@@ -12,9 +13,9 @@ import re
 import subprocess
 from typing import Any, Dict, List
 
-from ..config import DATA_DIR
+from ..config import FRAMELOAD_DIR
 
-SERVER_LOG = os.path.join(DATA_DIR, "server.log")
+SERVER_LOG = os.path.join(FRAMELOAD_DIR, "server.log")  # LOG_FILE in run.sh
 MAX_LINES = 600
 MAX_BYTES = 256 * 1024
 # systemd's own lines about the unit: starts, stops and why.
@@ -46,13 +47,16 @@ def journal(lines: int = MAX_LINES) -> List[str]:
 
 
 def server_log(lines: int = MAX_LINES) -> List[str]:
-    try:
-        with open(SERVER_LOG, "rb") as f:
-            f.seek(0, os.SEEK_END)
-            f.seek(max(0, f.tell() - MAX_BYTES))
-            return f.read().decode("utf-8", "replace").splitlines()[-lines:]
-    except OSError:
-        return []
+    found: List[str] = []
+    for path in (SERVER_LOG + ".1", SERVER_LOG):
+        try:
+            with open(path, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                f.seek(max(0, f.tell() - MAX_BYTES))
+                found += f.read().decode("utf-8", "replace").splitlines()
+        except OSError:
+            pass
+    return found[-lines:]
 
 
 def kernel_oom() -> List[str]:
