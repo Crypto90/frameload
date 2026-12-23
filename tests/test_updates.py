@@ -48,7 +48,7 @@ class TestUpdateManager(unittest.TestCase):
     def test_only_a_newer_release_is_an_update(self):
         self.addCleanup(updates._check_cache.update, time=0.0, data=None)
         for is_git in (True, False):  # main moves on between two releases: that is no update
-            with patch("os.path.isdir", return_value=is_git):
+            with patch("os.path.exists", return_value=is_git):
                 res = self.check({"tag_name": "v1.6.2"})
                 self.assertEqual((res["has_update"], res["latest_version"], res["is_git"]), (True, "1.6.2", is_git))
                 for current in ("1.6.2", "1.7.0"):
@@ -151,9 +151,9 @@ class TestUpdateManager(unittest.TestCase):
 
     @patch("subprocess.Popen")
     @patch("subprocess.run")
-    @patch("os.path.isdir")
-    def test_perform_app_update_git(self, mock_isdir, mock_run, mock_popen):
-        mock_isdir.return_value = True  # is_git
+    @patch("os.path.exists")
+    def test_perform_app_update_git(self, mock_exists, mock_run, mock_popen):
+        mock_exists.return_value = True  # is_git
         mock_proc = MagicMock()
         mock_proc.returncode = 0
         mock_proc.stdout = "Already up to date."
@@ -253,6 +253,18 @@ class TestGitInstallUpdate(unittest.TestCase):
             self.assertTrue(UpdateManager.perform_app_update()["success"])
             command = next(c[2] for c in self.calls if c[:2] == ["bash", "-c"])
             self.assertEqual(shlex.split(command).count(os.path.join(updates.ROOT_DIR, "run.sh")), 2, command)
+
+    def test_a_second_working_tree_is_not_overwritten_with_a_release(self):
+        """git worktree keeps .git as a file: an update from a release would replace what is being worked on there."""
+        tree = os.path.join(self.tmp, "tree")
+        self.git(self.app, "worktree", "add", "-q", "--detach", tree)
+        self.write(tree, "run.sh", "echo my own work\n")
+        with patch.object(updates, "ROOT_DIR", tree), patch.object(updates, "_install_release") as release_installed:
+            res = UpdateManager.perform_app_update()
+        release_installed.assert_not_called()
+        self.assertIn("Local changes", res["error"])
+        with open(os.path.join(tree, "run.sh"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "echo my own work\n")
 
     def test_local_changes_block_the_update_and_are_named(self):
         self.write(self.app, "run.sh", "echo my own fix\n")
