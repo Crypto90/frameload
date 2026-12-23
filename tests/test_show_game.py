@@ -577,10 +577,10 @@ class TestDashboardWiring(unittest.TestCase):
             cls.js = f.read()
 
     def test_chip_setting_and_toast(self):
-        for needle in ('id="header-show-game"', 'id="close-on-vr-start"'):
+        for needle in ('id="header-now-playing"', 'id="close-on-vr-start"'):
             self.assertTrue(needle in self.page, needle)
-        # Right beside the Stop chip.
-        self.assertRegex(self.page, r'id="header-show-game"[^\n]*</button>\n\s*<button id="header-stop-game"')
+        # The running game's screen, which has Resume, opens right beside the Stop chip.
+        self.assertRegex(self.page, r'id="header-now-playing"[^\n]*</button>\n\s*<button id="header-stop-game"')
         for needle in ("/api/installed/show-game", "/api/ui/starting", "If you only hear the game, press Resume.",
                        steam_ui.MENU_LEFT_OPEN):
             self.assertTrue(needle in self.js, needle)
@@ -592,7 +592,7 @@ class TestDashboardWiring(unittest.TestCase):
             self.assertTrue(needle in self.page, needle)
         launch = self.js[self.js.index("async function launchGame("):]
         self.assertIn('openPlayOverlay(pkg, { launching: true })', launch[:launch.index("\n}\n")])
-        for needle in ('apiGet("/api/guard")', 'apiGet("/api/system/perf")', "showGame(state.play.pkg)",
+        for needle in ('apiPoll("/api/guard")', 'apiPoll("/api/system/perf")', "showGame(state.play.pkg)",
                        "await stopGame(pkg)"):
             self.assertTrue(needle in self.js, needle)
 

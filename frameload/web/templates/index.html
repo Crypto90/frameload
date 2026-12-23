@@ -57,17 +57,16 @@
       <div id="header-battery" class="telemetry-chip battery">
         <span class="pulse-dot"></span> --%
       </div>
-      <div id="header-storage" class="telemetry-chip clickable" onclick="openStorageTab()" title="Open Steam Storage Manager">
+      <div id="header-storage" class="telemetry-chip clickable" role="button" tabindex="0" onclick="openStorageTab()" title="Open Steam Storage Manager">
         -- GB free
       </div>
       <div id="header-lepton" class="telemetry-chip lepton missing" style="display:none;"></div>
       <button id="header-perf" class="telemetry-chip perf-chip" style="display:none;" onclick="openPerformanceCard()" title="CPU and memory use"></button>
       <a id="header-live" class="telemetry-chip live-chip remote-only" href="/live" target="_blank" rel="noopener" title="Watch and hear what the headset shows"><i aria-hidden="true"></i>Live View</a>
       <button id="header-now-playing" class="telemetry-chip playing-chip" style="display:none;" onclick="openPlayOverlay()" title="Open the running game's screen"></button>
-      <button id="header-show-game" class="telemetry-chip show-chip" style="display:none;" onclick="showRunningGame()" title="Close Steam's menu so the running game is in front"></button>
       <button id="header-stop-game" class="telemetry-chip stop-chip" style="display:none;" onclick="stopRunningGames()" title="Stop the running game"></button>
       <button id="header-porting" class="telemetry-chip porting-chip" style="display:none;" onclick="openPortingModal()" title="Show porting progress"></button>
-      <div id="header-update-alert" class="telemetry-chip update-alert clickable" style="display:none;" onclick="openUpdateModal()" title="FrameLoad Update Available!">
+      <div id="header-update-alert" class="telemetry-chip update-alert clickable" role="button" tabindex="0" style="display:none;" onclick="openUpdateModal()" title="FrameLoad Update Available!">
         Update <strong id="header-update-tag" style="margin-left:4px; color:var(--text-strong);">v1.0.0</strong>
       </div>
       <a href="https://ko-fi.com/K3K314GUP" target="_blank" rel="noopener noreferrer" class="telemetry-chip kofi-chip" title="Support FrameLoad on Ko-fi">
@@ -249,7 +248,8 @@
       <!-- Infinite Progressive Loading Sentinel & Spinner -->
       <div id="catalog-infinite-loader" style="display:none; justify-content:center; align-items:center; gap:12px; margin-top:32px; padding:16px; color:var(--text-muted); font-size:0.9rem;">
         <span class="spinner" style="display:inline-block; width:20px; height:20px; border:2px solid rgb(var(--accent-rgb) / 0.2); border-top-color:var(--accent-cyan); border-radius:50%; animation:spin 0.8s linear infinite;"></span>
-        <span>Loading more titles...</span>
+        <span id="catalog-loader-text" role="status">Loading more titles...</span>
+        <button type="button" id="catalog-loader-retry" class="btn-secondary compact" style="display:none;" onclick="loadMoreCatalog()">Try Again</button>
       </div>
       <div id="catalog-sentinel" style="height:20px; margin-top:20px;"></div>
     </section>
@@ -496,7 +496,7 @@
           <p id="access-address" class="tuning-micro-note" style="margin-bottom:10px;"></p>
           <div id="access-code-box" style="display:none; margin-bottom:12px;">
             <div id="access-code" class="pairing-code"></div>
-            <p class="tuning-micro-note">Enter this code on the other device within five minutes. It works once.</p>
+            <p class="tuning-micro-note">Enter this code on the other device. It works once, for another <strong id="access-code-left"></strong>.</p>
           </div>
           <div id="access-devices" style="margin-bottom:12px;"></div>
           <button id="btn-access-code" class="btn-primary compact" onclick="showPairingCode()">Show Pairing Code</button>
@@ -506,7 +506,7 @@
         <div class="sys-card">
           <h3 style="font-size:1.05rem; color:var(--accent-cyan); margin-bottom:12px;">Starting Games</h3>
           <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:12px; line-height:1.5;">
-            A VR game comes to the front once it shows its first picture. If you only hear it, press <strong>Show</strong> and the game's name in FrameLoad's header or on the game's page.
+            A VR game comes to the front once it shows its first picture. If you only hear it, press <strong>Resume</strong> on the running game's screen (its name in FrameLoad's header opens it) or <strong>Show</strong> on the game's page.
           </p>
           <label class="check-row"><input type="checkbox" id="close-on-vr-start" onchange="setCloseOnVrStart(this.checked)"> <span>Close FrameLoad's window when a VR game shows its first picture</span></label>
           <p class="tuning-micro-note" style="margin-top:6px;">Then nothing of FrameLoad stays in front of the game. Open FrameLoad again from your Steam library: downloads, installs and ports keep running, and Stop still works.</p>
@@ -583,8 +583,8 @@
           </div>
         </div>
 
-        <!-- Steam Frame On-Screen Keyboard Card -->
-        <div class="sys-card">
+        <!-- Steam Frame On-Screen Keyboard Card (hidden on a paired phone or PC: SteamOSK.init) -->
+        <div class="sys-card" id="keyboard-card">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
             <h3 style="font-size:1.05rem; color:var(--accent-cyan); display:flex; align-items:center; gap:8px;">
               Steam Frame Virtual Keyboard
@@ -810,7 +810,7 @@
       <div id="storage-batch-bar" class="storage-batch-bar">
         <div class="batch-bar-left">
           <span class="batch-selected-indicator">
-            Selected: <strong id="batch-selected-count">0</strong> games (<strong id="batch-selected-size">0 B</strong>)
+            Selected: <strong id="batch-selected-count">0</strong> games (<strong id="batch-selected-size">0 B</strong>)<span id="batch-hidden-count"></span>
           </span>
         </div>
         <div class="batch-bar-right">
@@ -914,7 +914,7 @@
 
   <!-- Game Details & Action Modal -->
   <div id="game-modal" class="modal-backdrop">
-    <div class="modal-content">
+    <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="modal-game-title">
       <button id="modal-close-btn" class="modal-close" onclick="closeModal()">&times;</button>
       <!-- Game Cover & Header Banner -->
       <div id="modal-cover-banner" style="position:relative; width:100%; height:160px; border-radius:var(--radius-md); overflow:hidden; margin-bottom:16px; background:rgb(var(--shade-rgb) / 0.4); border:1px solid var(--border-subtle);">
@@ -990,9 +990,9 @@
 
   <!-- Batch Uninstall Confirmation Modal (Steam-Style) -->
   <div id="batch-uninstall-modal" class="modal-backdrop">
-    <div class="modal-content" style="max-width:540px;">
+    <div class="modal-content" style="max-width:540px;" role="dialog" aria-modal="true" aria-labelledby="batch-uninstall-title">
       <button class="modal-close" onclick="closeBatchModal()">&times;</button>
-      <h2 style="font-size:1.35rem; font-weight:800; color:var(--text-strong); margin-bottom:8px; display:flex; align-items:center; gap:10px;">
+      <h2 id="batch-uninstall-title" style="font-size:1.35rem; font-weight:800; color:var(--text-strong); margin-bottom:8px; display:flex; align-items:center; gap:10px;">
         <span style="color:var(--accent-danger);">⚠️</span> Confirm Uninstall
       </h2>
       <p style="font-size:0.9rem; color:var(--text-muted); margin-bottom:14px; line-height:1.5;">
@@ -1020,9 +1020,9 @@
 
   <!-- Cache Clean Modal -->
   <div id="clean-cache-modal" class="modal-backdrop">
-    <div class="modal-content" style="max-width:480px;">
+    <div class="modal-content" style="max-width:480px;" role="dialog" aria-modal="true" aria-labelledby="clean-cache-title">
       <button class="modal-close" onclick="closeCleanCacheModal()">&times;</button>
-      <h2 style="font-size:1.35rem; font-weight:800; color:var(--text-strong); margin-bottom:8px;">
+      <h2 id="clean-cache-title" style="font-size:1.35rem; font-weight:800; color:var(--text-strong); margin-bottom:8px;">
         Clean Download Cache
       </h2>
       <p style="font-size:0.9rem; color:var(--text-muted); margin-bottom:16px;">
@@ -1041,9 +1041,9 @@
 
   <!-- Mirror Manager Modal -->
   <div id="mirror-modal" class="modal-backdrop">
-    <div class="modal-content" style="max-width:600px;">
+    <div class="modal-content" style="max-width:600px;" role="dialog" aria-modal="true" aria-labelledby="mirror-modal-title">
       <button class="modal-close" onclick="closeMirrorModal()">&#x2715;</button>
-      <h2 style="font-size:1.35rem; font-weight:800; color:var(--text-strong); margin-bottom:6px; display:flex; align-items:center; gap:10px;">
+      <h2 id="mirror-modal-title" style="font-size:1.35rem; font-weight:800; color:var(--text-strong); margin-bottom:6px; display:flex; align-items:center; gap:10px;">
         <span style="color:var(--accent-cyan);">📡</span> Mirror Manager
       </h2>
       <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:20px; line-height:1.5;">
@@ -1112,9 +1112,9 @@
 
   <!-- FrameLoad App Update Modal -->
   <div id="update-modal" class="modal-backdrop">
-    <div class="modal-content" style="max-width:540px;">
+    <div class="modal-content" style="max-width:540px;" role="dialog" aria-modal="true" aria-labelledby="update-modal-title">
       <button class="modal-close" onclick="closeUpdateModal()">&times;</button>
-      <h2 style="font-size:1.35rem; font-weight:800; color:var(--text-strong); margin-bottom:6px; display:flex; align-items:center; gap:10px;">
+      <h2 id="update-modal-title" style="font-size:1.35rem; font-weight:800; color:var(--text-strong); margin-bottom:6px; display:flex; align-items:center; gap:10px;">
         FrameLoad Update Available
       </h2>
       <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:16px;">
@@ -1142,9 +1142,9 @@
 
   <!-- Complete App Uninstall Confirmation Modal -->
   <div id="uninstall-app-modal" class="modal-backdrop">
-    <div class="modal-content" style="max-width:520px;">
+    <div class="modal-content" style="max-width:520px;" role="dialog" aria-modal="true" aria-labelledby="uninstall-app-title">
       <button class="modal-close" onclick="closeUninstallAppModal()">&times;</button>
-      <h2 style="font-size:1.35rem; font-weight:800; color:var(--text-strong); margin-bottom:8px; display:flex; align-items:center; gap:10px;">
+      <h2 id="uninstall-app-title" style="font-size:1.35rem; font-weight:800; color:var(--text-strong); margin-bottom:8px; display:flex; align-items:center; gap:10px;">
         <span style="color:var(--accent-danger);">⚠️</span> Completely Uninstall FrameLoad?
       </h2>
       <p style="font-size:0.9rem; color:var(--text-muted); margin-bottom:16px; line-height:1.5;">
@@ -1178,7 +1178,7 @@
 
   <!-- Per-game settings dialog (controls are rendered from /api/tuning/presets) -->
   <div id="tuning-modal" class="modal-backdrop">
-    <div class="modal-content" style="max-width:680px;">
+    <div class="modal-content" style="max-width:680px;" role="dialog" aria-modal="true" aria-labelledby="tuning-modal-title">
       <button class="modal-close" onclick="closeTuningModal()">&times;</button>
 
       <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; margin-bottom:12px;">
@@ -1202,9 +1202,9 @@
 
   <!-- File browser -->
   <div id="files-modal" class="modal-backdrop">
-    <div class="modal-content" style="max-width:640px;">
+    <div class="modal-content" style="max-width:640px;" role="dialog" aria-modal="true" aria-labelledby="files-modal-title">
       <button class="modal-close" onclick="closeFileBrowser()">&times;</button>
-      <h2 style="font-size:1.25rem; font-weight:800; color:var(--text-strong); margin-bottom:6px;">Choose a File or Folder</h2>
+      <h2 id="files-modal-title" style="font-size:1.25rem; font-weight:800; color:var(--text-strong); margin-bottom:6px;">Choose a File or Folder</h2>
       <p id="files-path" style="font-size:0.8rem; color:var(--text-muted); font-family:var(--font-mono, monospace); overflow-wrap:anywhere; margin-bottom:12px;"></p>
       <div id="files-list" class="files-list"></div>
       <div style="display:flex; justify-content:space-between; gap:10px; margin-top:14px;">
@@ -1217,7 +1217,7 @@
   <!-- What happened: how a game's last session ended (manager/sessions.py). Opens by itself after a
        crash or a Freeze Guard stop, before the launch log so that one opens on top of it. -->
   <div id="session-modal" class="modal-backdrop">
-    <div class="modal-content" style="max-width:720px;" role="alertdialog" aria-labelledby="session-title" aria-describedby="session-meta">
+    <div class="modal-content" style="max-width:720px;" role="alertdialog" aria-labelledby="session-title" aria-describedby="session-meta" aria-modal="true">
       <h2 id="session-title" style="font-size:1.25rem; font-weight:800; color:var(--text-strong); margin-bottom:10px;">What Happened</h2>
       <p id="session-meta" class="session-meta"></p>
       <div id="session-findings"></div>
@@ -1236,7 +1236,7 @@
 
   <!-- Launch log -->
   <div id="log-modal" class="modal-backdrop">
-    <div class="modal-content" style="max-width:720px;">
+    <div class="modal-content" style="max-width:720px;" role="dialog" aria-modal="true" aria-labelledby="log-modal-title">
       <button class="modal-close" onclick="closeLogModal()">&times;</button>
       <h2 id="log-modal-title" style="font-size:1.25rem; font-weight:800; color:var(--text-strong); margin-bottom:12px;">Launch Log</h2>
       <div id="log-findings" style="margin-bottom:12px;"></div>
@@ -1252,8 +1252,8 @@
 
   <!-- Confirmation for installs requested by a link -->
   <div id="link-modal" class="modal-backdrop">
-    <div class="modal-content" style="max-width:520px;">
-      <h2 style="font-size:1.25rem; font-weight:800; color:var(--text-strong); margin-bottom:8px;">Install This App?</h2>
+    <div class="modal-content" style="max-width:520px;" role="dialog" aria-modal="true" aria-labelledby="link-modal-title">
+      <h2 id="link-modal-title" style="font-size:1.25rem; font-weight:800; color:var(--text-strong); margin-bottom:8px;">Install This App?</h2>
       <p style="font-size:0.9rem; color:var(--text-muted); margin-bottom:12px; line-height:1.5;">A link asked FrameLoad to install an app. Only continue if you trust where it comes from.</p>
       <div class="compat-notice compat-needs_port" style="margin-bottom:16px;">
         <div class="compat-title" id="link-title"></div>
@@ -1268,7 +1268,7 @@
 
   <!-- Porting / setup progress -->
   <div id="porting-modal" class="modal-backdrop">
-    <div class="modal-content job-dialog" style="max-width:620px;">
+    <div class="modal-content job-dialog" style="max-width:620px;" role="dialog" aria-modal="true" aria-labelledby="porting-modal-title">
       <button class="modal-close" onclick="closePortingModal()" aria-label="Close">&times;</button>
       <div class="job-head">
         <div id="porting-modal-icon" class="job-icon running"></div>
@@ -1294,7 +1294,7 @@
   <!-- Which drive a game goes to: a new install when there is more than one drive (like Steam's
        install dialog), or Move Drive on a game's page. pickDrive() in app.js fills it. -->
   <div id="install-drive-modal" class="modal-backdrop">
-    <div class="modal-content" style="max-width:560px;" role="dialog" aria-labelledby="install-drive-title">
+    <div class="modal-content" style="max-width:560px;" role="dialog" aria-labelledby="install-drive-title" aria-modal="true">
       <h2 id="install-drive-title" style="font-size:1.25rem; font-weight:800; color:var(--text-strong); margin-bottom:6px;">Install</h2>
       <p id="install-drive-size" style="font-size:0.9rem; color:var(--text-muted); margin-bottom:16px;"></p>
       <div id="install-drive-list" class="drive-choices" role="radiogroup" aria-label="Install location"></div>
@@ -1312,7 +1312,7 @@
   <!-- Browse > Sources: where 2D apps come from. Rows come from /api/app-sources (renderAppSourcesList in
        app.js); adding and changing sources works only at the headset itself. -->
   <div id="app-sources-modal" class="modal-backdrop">
-    <div class="modal-content" style="max-width:680px;" role="dialog" aria-labelledby="app-sources-title">
+    <div class="modal-content" style="max-width:680px;" role="dialog" aria-labelledby="app-sources-title" aria-modal="true">
       <button class="modal-close" onclick="closeAppSourcesModal()" aria-label="Close">&times;</button>
       <h2 id="app-sources-title" style="font-size:1.3rem; font-weight:800; color:var(--text-strong); margin-bottom:6px;">App Sources</h2>
       <p style="font-size:0.88rem; color:var(--text-muted); margin-bottom:16px; line-height:1.5; padding-right:48px;">
@@ -1343,7 +1343,7 @@
   </div>
 
   <!-- Store screenshots, large -->
-  <div id="media-viewer" class="modal-backdrop media-viewer" onclick="if (event.target === this) closeMediaViewer()">
+  <div id="media-viewer" class="modal-backdrop media-viewer" role="dialog" aria-modal="true" aria-label="Screenshots" onclick="if (event.target === this) closeMediaViewer()">
     <button class="modal-close" onclick="closeMediaViewer()" aria-label="Close" data-back>&times;</button>
     <button class="media-nav prev" onclick="stepMediaViewer(-1)" aria-label="Previous screenshot">&#8249;</button>
     <img id="media-viewer-img" alt="">
@@ -1353,7 +1353,7 @@
 
   <!-- Yes / no questions. The browser's own dialog is tiny and awkward to hit with a VR pointer. -->
   <div id="confirm-modal" class="modal-backdrop">
-    <div class="modal-content" style="max-width:520px;" role="alertdialog" aria-labelledby="confirm-title">
+    <div class="modal-content" style="max-width:520px;" role="alertdialog" aria-labelledby="confirm-title" aria-modal="true">
       <h2 id="confirm-title" style="font-size:1.25rem; font-weight:800; color:var(--text-strong); margin-bottom:10px;"></h2>
       <p id="confirm-text" style="font-size:0.95rem; color:var(--text-muted); margin-bottom:22px; line-height:1.55;"></p>
       <div style="display:flex; justify-content:flex-end; gap:12px; flex-wrap:wrap;">
@@ -1362,6 +1362,21 @@
       </div>
     </div>
   </div>
+
+  <!-- After FrameLoad updated itself, until the new version answers (waitForRestart in app.js) -->
+  <div id="restart-modal" class="modal-backdrop">
+    <div class="modal-content" style="max-width:520px;" role="alertdialog" aria-modal="true" aria-labelledby="restart-title" aria-describedby="restart-status">
+      <h2 id="restart-title" style="font-size:1.25rem; font-weight:800; color:var(--text-strong); margin-bottom:10px;">Updating FrameLoad</h2>
+      <p id="restart-status" role="status" style="font-size:0.95rem; color:var(--text-muted); margin-bottom:18px; line-height:1.55; overflow-wrap:anywhere;">The new version is installed and FrameLoad starts again. This page opens it by itself in a few seconds.</p>
+      <div id="restart-progress" class="play-progress busy" aria-hidden="true"><span></span></div>
+      <div id="restart-actions" style="display:none; justify-content:flex-end; gap:12px;">
+        <button type="button" class="btn-primary" onclick="location.reload()">Reload Now</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Shown while FrameLoad does not answer (noteAnswer in app.js) -->
+  <div id="connection-banner" role="alert" hidden style="position:fixed; top:0; left:0; right:0; z-index:400; padding:12px 20px; text-align:center; font-weight:700; background:var(--accent-amber); color:var(--bg);">FrameLoad does not answer. Trying again... What this page shows may be out of date.</div>
 
   <!-- Toast Notification Container -->
   <div id="toast-container" class="toast-container"></div>

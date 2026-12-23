@@ -828,7 +828,7 @@ class TestDashboard(unittest.TestCase):
         kind = declaration(self.app, "applyCatalogKind")
         self.assertIn('"catalog-source-select"', kind)
         self.assertIn('isFlat ? "" : "none"', kind)  # hidden for VR games
-        self.assertIn("params.set(\"source\", state.catalog.source)", declaration(self.app, "loadCatalog"))
+        self.assertIn("params.set(\"source\", state.catalog.source)", declaration(self.app, "catalogPage"))
 
     def test_the_empty_catalog_names_the_source_and_its_size(self):
         empty = declaration(self.app, "catalogEmptyMessage")

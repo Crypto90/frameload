@@ -95,7 +95,7 @@
       ${eyebrow(ctx, g)}
       <h2 class="c-title" style="--c-scale:${titleScale(g.title)}">${ctx.esc(g.title || g.package)}</h2>
       <div class="c-meta">${meta(ctx, g)}</div>
-      <div class="c-btns">${buttons(ctx, g)}</div>`;
+      <div class="c-btns" data-nav-key="hero:buttons">${buttons(ctx, g)}</div>`;
   }
 
   // Downloaded artwork is shown as it is. A drawn placeholder is only a blur of the app's icon,
@@ -129,7 +129,7 @@
 
   function tileHtml(ctx, g, on) {
     return `
-      <button type="button" class="c-tile${on ? " on" : ""}${g.is_running ? " running" : ""}" data-pkg="${ctx.esc(g.package)}"
+      <button type="button" class="c-tile${on ? " on" : ""}${g.is_running ? " running" : ""}" data-pkg="${ctx.esc(g.package)}" data-nav-key="tile:${ctx.esc(g.package)}"
         aria-label="${ctx.esc(g.title)}${g.is_running ? ", playing now" : ""}" aria-current="${on ? "true" : "false"}">
         <img src="${ctx.esc(ctx.art(g, "icon"))}" alt="" draggable="false" decoding="async" loading="lazy"
           data-fallback>
@@ -150,9 +150,6 @@
     if (!g) return;
     selected = g.package;
 
-    // Keep the controller where it was when the library is redrawn (a game started or stopped).
-    const nav = window.gamepadNav;
-    const had = nav && nav.focusedElement && ctx.root.contains(nav.focusedElement) ? focusKey(nav.focusedElement) : null;
     const shelfScroll = ($(".c-row", ctx.root) || {}).scrollLeft || 0;
 
     ctx.root.innerHTML = `
@@ -163,10 +160,10 @@
           <div class="c-shelf-head">
             <h2>Your library <span>${ctx.games.length < ctx.state.installed.length ? `${ctx.games.length} of ${ctx.state.installed.length}` : ctx.state.installed.length}</span></h2>
             <div class="c-shelf-tools">
-              <button type="button" class="c-arrow" data-shelf="-1" aria-label="Scroll the shelf left">${ctx.icon("chevron")}</button>
-              <button type="button" class="c-arrow" data-shelf="1" aria-label="Scroll the shelf right">${ctx.icon("chevron")}</button>
+              <button type="button" class="c-arrow" data-shelf="-1" data-nav-key="tool-shelf:left" aria-label="Scroll the shelf left">${ctx.icon("chevron")}</button>
+              <button type="button" class="c-arrow" data-shelf="1" data-nav-key="tool-shelf:right" aria-label="Scroll the shelf right">${ctx.icon("chevron")}</button>
               ${ctx.sortSelect()}
-              <button type="button" class="c-pill" onclick="checkForUpdates(true)">${ctx.icon("update")}<span>Check for updates</span></button>
+              <button type="button" class="c-pill" data-nav-key="tool:updates" onclick="checkForUpdates(true)">${ctx.icon("update")}<span>Check for updates</span></button>
             </div>
           </div>
           <div class="c-row" role="list">${ctx.games.map(x => tileHtml(ctx, x, x.package === g.package)).join("")}</div>
@@ -189,18 +186,6 @@
         if (first) listeners.sizes.observe(first);
       }
     }
-    if (had) {
-      const again = ctx.root.querySelector(had);
-      if (again) nav.setFocus(again);
-    }
-  }
-
-  function focusKey(el) {
-    if (el.dataset && el.dataset.pkg) return `.c-tile[data-pkg="${CSS.escape(el.dataset.pkg)}"]`;
-    if (el.dataset && el.dataset.shelf) return `[data-shelf="${el.dataset.shelf}"]`;
-    if (el.classList.contains("c-play")) return ".c-play";
-    if (el.tagName === "SELECT") return "select";
-    return null;
   }
 
   function syncArrows() {

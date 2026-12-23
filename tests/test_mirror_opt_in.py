@@ -487,10 +487,10 @@ class TestDashboard(unittest.TestCase):
         self.assertIn("data.saved === false", switch)
         self.assertIn("!state.mirrorEnabled", re.search(r"function catalogEmptyMessage\(.*?\n}", script, re.S).group(0))
         self.assertIn("confirmDialog", re.search(r"async function clearMirrorConfig\(.*?\n}", script, re.S).group(0))
-        # confirmDialog's own fallback is the only native dialog
+        # no native dialogs: they are tiny in a headset
         native = [line.strip() for line in script.splitlines()
                   if re.search(r"(?<![\w.])(window\.)?(confirm|alert|prompt)\(", line) and not line.strip().startswith("//")]
-        self.assertEqual(len(native), 1, native)
+        self.assertEqual(native, [])
 
 
 if __name__ == "__main__":

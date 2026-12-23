@@ -108,6 +108,7 @@ class TestStorageTab(unittest.TestCase):
                            ("escapeHtml", "jsArg", "driveIcon", "DRIVE_TYPE_ICONS", "renderStorageDrives"))
         script += f"""
 const els = {{ "storage-drives-list": {{ innerHTML: "" }} }};
+var window = {{}};
 var document = {{ getElementById: (id) => els[id] || null }};
 renderStorageDrives({json.dumps(devices)}, null);
 process.stdout.write(els["storage-drives-list"].innerHTML);
@@ -123,6 +124,9 @@ process.stdout.write(els["storage-drives-list"].innerHTML);
         self.assertNotIn("SSD", html)
         # A drive name with an apostrophe still selects its drive.
         self.assertIn("selectStorageDrive(&quot;ext_Nico&#39;s_SD&quot;)", html)
+        # A controller and the keyboard reach a drive, and find it again after a redraw.
+        self.assertEqual(html.count('role="button" tabindex="0" aria-pressed="false"'), 3)
+        self.assertIn('data-nav-key="drive:ext_Nico&#39;s_SD"', html)
 
 
 class TestGamePage(unittest.TestCase):
@@ -314,6 +318,8 @@ const els = {}, toasts = [], posts = [];
 var window = {}, document = { getElementById: (id) => els[id] = els[id] || element() };
 let answer;
 async function apiPost(url, data) { posts.push([url, data.device_id]); return answer(); }
+function openDialog() {}
+function closeDialog() {}
 function showToast(text, type) { toasts.push([text, type]); }
 async function choose(asDefault, server) {
   answer = server; toasts.length = posts.length = 0;
@@ -326,7 +332,7 @@ async function choose(asDefault, server) {
 (async () => process.stdout.write(JSON.stringify([
   await choose(true, () => ({ success: true })),
   await choose(true, () => { throw new Error("The drive is full, so this was not saved."); }),
-  await choose(true, () => ({ success: false, error: "That drive is not connected." })),
+  await choose(true, () => { throw new Error("That drive is not connected."); }),
   await choose(false, () => { throw new Error("not asked"); }),
 ])))();
 """

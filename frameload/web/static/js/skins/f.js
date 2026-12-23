@@ -280,7 +280,7 @@
       line = [ctx.played(g), total].filter(Boolean).join(" · ");
     }
     return `
-      <article class="f-panel f-now" aria-label="${g.is_running ? "Playing now" : "Last played"}">
+      <article class="f-panel f-now" data-nav-key="now:${ctx.esc(g.package)}" aria-label="${g.is_running ? "Playing now" : "Last played"}">
         <div class="f-now-art">${art(ctx, g)}</div>
         <div class="f-now-info">
           <div class="f-live${g.is_running ? "" : " f-idle"}"><i></i>${g.is_running ? "Playing now" : "Last played"} · ${kindLabel(g)}</div>
@@ -301,7 +301,7 @@
     const act = actionFor(g, ctx);
     const meta = [kindLabel(g), g.last_played ? ctx.ago(g.last_played) : "", ctx.playtime(g.playtime_seconds)].filter(Boolean).join(" · ");
     return `
-      <div class="f-row" tabindex="0" role="button" onclick="openGameModal(${pkg}, 'installed')" onkeydown="if (event.key === 'Enter') this.click()">
+      <div class="f-row" tabindex="0" role="button" aria-label="${ctx.esc(g.title)}" data-nav-key="recent:${ctx.esc(g.package)}" onclick="openGameModal(${pkg}, 'installed')">
         ${iconImg(ctx, g, "f-row-ic")}
         <span class="f-row-txt"><b>${ctx.esc(g.title)}</b><small>${ctx.esc(meta)}</small></span>
         <button type="button" class="f-row-go" aria-label="${ctx.esc(act.label)} ${ctx.esc(g.title)}" title="${ctx.esc(act.label)}" onclick="event.stopPropagation(); ${act.call}(${pkg})">${ctx.icon(act.icon)}</button>
@@ -313,7 +313,7 @@
     const act = actionFor(g, ctx);
     const meta = [kindLabel(g), g.is_external ? "External drive" : "", ctx.played(g)].filter(Boolean).join(" · ");
     return `
-      <div class="game-card f-card" data-package="${ctx.esc(g.package)}" draggable="false" onclick="openGameModal(${pkg}, 'installed')">
+      <div class="game-card f-card" role="button" tabindex="0" aria-label="${ctx.esc(g.title)}" data-package="${ctx.esc(g.package)}" data-nav-key="tile:${ctx.esc(g.package)}" draggable="false" onclick="openGameModal(${pkg}, 'installed')">
         <div class="f-art">${art(ctx, g)}${pillFor(g, ctx, dl, portPkg)}</div>
         <div class="f-body">
           <b title="${ctx.esc(g.title)}">${ctx.esc(g.title)}</b>
@@ -353,7 +353,7 @@
 
     const seg = [["all", "All"], ["vr", "VR games"], ["flat", "2D apps"], ["attention", "Needs attention"]]
       .filter(([k]) => k === "all" || counts[k] || filter === k)
-      .map(([k, label]) => `<button type="button" class="${filter === k ? "on" : ""}" data-filter="${k}" aria-pressed="${filter === k}" onclick="daylightFilter('${k}')">${label}${k === "attention" && counts[k] ? `<b>${counts[k]}</b>` : ""}</button>`).join("");
+      .map(([k, label]) => `<button type="button" class="${filter === k ? "on" : ""}" data-nav-key="tool-filter:${k}" aria-pressed="${filter === k}" onclick="daylightFilter('${k}')">${label}${k === "attention" && counts[k] ? `<b>${counts[k]}</b>` : ""}</button>`).join("");
 
     const heading = searching ? `Results for “${ctx.esc(ctx.query.trim())}”` : "All games and apps";
     const none = {
@@ -366,11 +366,11 @@
         <h2>${heading} <em>${shown.length}</em></h2>
         <div class="f-seg" role="group" aria-label="Show">${seg}</div>
         <label class="f-sort"><span>Sort</span>${ctx.sortSelect()}</label>
-        <button type="button" class="f-iconbtn" onclick="checkForUpdates(true)" title="Check for updates" aria-label="Check for updates">${ctx.icon("port")}</button>
+        <button type="button" class="f-iconbtn" data-nav-key="tool:updates" onclick="checkForUpdates(true)" title="Check for updates" aria-label="Check for updates">${ctx.icon("port")}</button>
       </div>
       <div class="f-grid">
         ${shown.length ? shown.map(g => card(g, ctx, dl, portPkg)).join("") : `
-          <div class="f-none"><p>${none}</p><button type="button" class="btn-secondary compact" onclick="daylightFilter('all')">Show everything</button></div>`}
+          <div class="f-none"><p>${none}</p><button type="button" class="btn-secondary compact" data-nav-key="tool-filter:all" onclick="daylightFilter('all')">Show everything</button></div>`}
       </div>`;
     renderHead(ctx);
   }
@@ -391,15 +391,10 @@
       </div>`;
   }
 
-  // Changing the filter redraws the library; the controller's focus stays on the chosen button.
   window.daylightFilter = function (key) {
     if (!FILTERS[key]) return;
-    const nav = window.gamepadNav;
-    const hadFocus = nav && nav.focusedElement && nav.focusedElement.closest && nav.focusedElement.closest(".f-seg, .f-none");
     filter = key;
-    if (typeof renderInstalledGrid === "function") renderInstalledGrid();
-    const btn = document.querySelector(`.f-seg button[data-filter="${key}"]`);
-    if (btn && hadFocus && nav.setFocus) nav.setFocus(btn);
+    renderInstalledGrid();
   };
 
   // The game page of an installed game leads with the same art as its card: the hero picture

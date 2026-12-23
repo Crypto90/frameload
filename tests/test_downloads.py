@@ -1038,7 +1038,9 @@ class TestDashboard(unittest.TestCase):
         actions = re.search(r"function downloadActions\(.*?\n}", script, re.S).group(0)
         self.assertRegex(actions, r'(?s)"waiting"\) \{.*?resumeDownload.*?pauseDownload.*?cancelDownload.*?\}')
         self.assertIn('if (t.status === "installing") return "";', actions)
-        self.assertIn("data.success", re.search(r"async function cancelDownload\(.*?\n}", script, re.S).group(0))
+        # A "no" (the install has begun) is told, not taken for a cancelled download.
+        self.assertIn("Too late to cancel", re.search(r"function cancelDownload\(.*?\n}", script, re.S).group(0))
+        self.assertIn("err.status === 200) no();", re.search(r"async function changeDownload\(.*?\n}", script, re.S).group(0))
 
 
 if __name__ == "__main__":

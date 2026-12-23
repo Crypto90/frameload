@@ -125,11 +125,13 @@ class TestNamesStayText(unittest.TestCase):
         drawn = self.draw(self.GAME + """
           els["modal-mods-list"] = element();
           els["library-view"] = element();
-          fetch = async () => ({ json: async () => ({ mods: [{ id: "song:" + nasty, name: nasty, type: "custom_song", size_formatted: "1 B" }] }) });
+          const answer = (status, data) => async () => ({ status, ok: status === 200, text: async () => JSON.stringify(data) });
+          fetch = answer(200, { mods: [{ id: "song:" + nasty, name: nasty, type: "custom_song", size_formatted: "1 B" }] });
           console = { error() {} };
+          state.selectedGame = { package: "com.beat.game" };
           done = loadModalMods("com.beat.game").then(async () => {
             drawn.mods = els["modal-mods-list"].innerHTML;
-            fetch = async () => { throw new Error(nasty); };
+            fetch = answer(500, { error: nasty });
             await loadModalMods("com.beat.game");
             drawn.modsError = els["modal-mods-list"].innerHTML;
             await loadInstalled();
