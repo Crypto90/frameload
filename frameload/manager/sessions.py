@@ -435,7 +435,10 @@ def cut_log(path: str) -> Optional[str]:
                 f.readline(LOG_LINE_MAX)  # started inside a line
             budget, kept = LOG_COPY_MAX - LOG_TAIL_BYTES - 64 * 1024, []
             while budget > 0 and f.tell() < tail_from:
-                for line in _lines_to_keep(f.read(min(LOG_BLOCK, tail_from - f.tell())) + f.readline(LOG_LINE_MAX)):
+                block = f.read(min(LOG_BLOCK, tail_from - f.tell())) + f.readline(LOG_LINE_MAX)
+                if not block:
+                    break  # the game was started again meanwhile, which empties its log
+                for line in _lines_to_keep(block):
                     budget -= len(line)
                     if budget < 0:
                         break

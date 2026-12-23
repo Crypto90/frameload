@@ -674,6 +674,22 @@ class TestRecords(SessionCase):
             self.assertTrue(sessions.cut_log(path).endswith("pacing"))
         self.assertIsNone(sessions.cut_log(os.path.join(self.tmp, "nothing")))
 
+    def test_a_long_log_that_is_emptied_while_it_is_read(self):
+        path = self.write("launch.log", "a plain line\n" * 20000)
+        keep = sessions._lines_to_keep
+
+        def started_again(block):
+            open(path, "w").close()  # launch.sh empties the log
+            return keep(block)
+        out = []
+        with patch.object(sessions, "LOG_COPY_MAX", 120000), patch.object(sessions, "LOG_TAIL_BYTES", 20000), \
+                patch.object(sessions, "LOG_BLOCK", 30000), patch.object(sessions, "_lines_to_keep", side_effect=started_again):
+            reader = threading.Thread(target=lambda: out.append(sessions.cut_log(path)), daemon=True)
+            reader.start()
+            reader.join(5)
+            self.assertTrue(out, "cut_log goes on for ever")
+        self.assertTrue(out[0].startswith("a plain line\n"))
+
     def test_a_launcher_that_could_not_start_lepton(self):
         self.write(".launch_error", "Lepton runtime not found on this system.\n")
         record = sessions.finalize(PKG)
