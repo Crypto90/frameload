@@ -44,7 +44,7 @@ SKIPPED = "(skipped)"  # package -> [time, bytes]: no room for the one before it
 NOT_ITS_BACKUP = "That is not a backup of this game"
 ODD_LINK = "a link that leads out of the game's data"
 NEARLY_FULL = 32 * 1024 * 1024
-LEAVE_FREE = 1024 ** 3  # bytes a backup before a change leaves on the internal storage
+LEAVE_FREE = 1024 ** 3  # bytes a backup before a change leaves on the internal storage; a small one is made with less, too
 _index_lock = threading.Lock()
 
 
@@ -156,7 +156,7 @@ class SaveBackupManager:
                            if name.startswith(tuple(f"{f}/" for f in folders))
                            and not name.startswith(tuple(f"{folder}/" for folder in leave_out)))
                 free = shutil.disk_usage(BACKUP_DIR).free
-                if size + leave_free > free:
+                if size > max(free - leave_free, free // 10):
                     raise NoRoom(size, free)
             now = time.time()
             while True:
@@ -306,19 +306,19 @@ class SaveBackupManager:
     @staticmethod
     def _over_the_limit(auto: Dict[str, Any], partial: List[str], stay: Any) -> List[str]:
         """The oldest automatic backups that have to go until the rest takes AUTO_ROOM at most. Of every game the
-        newest one from before a change that lacks nothing stays, and the newest from before a restore."""
+        newest one from before a change stays, and the newest from before a restore: one that lacks nothing if there is
+        any, for a game with a file that cannot be read has no such one."""
         by_age: Dict[str, str] = {}  # file -> when it was made
         for group, names in auto.items():
             if group in (INCOMPLETE, SKIPPED) or not isinstance(names, list):
                 continue
-            newest: Dict[str, str] = {}
+            newest: Dict[str, Any] = {}
             for name in _there(names):
                 match = BACKUP_NAME.fullmatch(name)
                 if match:
                     by_age[name] = match[2]
-                    if name not in partial and match[2] >= by_age.get(newest.get(match[1], ""), ""):
-                        newest[match[1]] = name
-            stay = stay | set(newest.values())
+                    newest[match[1]] = max(newest.get(match[1], ()), (name not in partial, match[2], name))
+            stay = stay | {name for *_, name in newest.values()}
         sizes = {name: os.path.getsize(os.path.join(BACKUP_DIR, name)) for name in by_age}
         total, gone = sum(sizes.values()), []
         for name in sorted(by_age, key=lambda n: by_age[n]):
@@ -365,6 +365,22 @@ class SaveBackupManager:
                     "modified": os.path.getmtime(path),
                 })
         return sorted(results, key=lambda b: (b["modified"], b["filename"]), reverse=True)
+
+    @staticmethod
+    def name_old_backups() -> None:
+        """Up to v1.3.1 a game could have the name of its APK file ("Beat Saber v1.29"), and its backups too. The game has
+        its package's name since (StorageManager._name_old_installs): so do they, or nobody would find them."""
+        for path in glob.glob(os.path.join(glob.escape(BACKUP_DIR), "*.tar.gz")):
+            match = re.fullmatch(r".+(_save_\d{8}_\d{6}\.tar\.gz)", os.path.basename(path), re.S)
+            if not match or BACKUP_NAME.fullmatch(os.path.basename(path)):
+                continue
+            with contextlib.suppress(OSError, DamagedBackup):
+                folders = {m.name.split("/")[3] for m in read_archive(path) if re.match("external/Android/data/.", m.name)}
+                packages = [f for f in folders if fsutil.is_valid_package(f)]
+                new = os.path.join(BACKUP_DIR, packages[0] + match[1]) if len(packages) == 1 else path
+                if not os.path.lexists(new):
+                    os.rename(path, new)
+                    print(f"[FrameLoad] The backup {os.path.basename(path)!r} is {os.path.basename(new)} now.")
 
     @staticmethod
     def skipped() -> List[Dict[str, Any]]:
@@ -474,7 +490,9 @@ class SaveBackupManager:
                 TuningManager.apply_tuning_to_game(package_name)
             except Exception as e:  # the next start writes them too
                 print(f"[FrameLoad] Could not write the settings of {package_name} after restoring its saves: {e}")
-        return {"success": True, "safety_backup": safety, "left_out": what["left_out"]}
+        return {"success": True, "safety_backup": safety, "left_out": what["left_out"],
+                "warning": "" if what["private"] else "This backup only has the game's shared files: FrameLoad up to v1.3.1 "
+                                                      "did not back up private saves. Those stayed as they are."}
 
     @staticmethod
     def _backup_present(package_name: str, base: str, restoring: str) -> str:

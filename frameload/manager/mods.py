@@ -224,7 +224,9 @@ class ModManager:
         else:
             m_type, m_name = "mod", mod_id
 
-        m_name = _safe_name(m_name)
+        m_name = os.path.basename(m_name.rstrip("/"))  # a backslash is part of the name: without it this can be another mod
+        if m_name in ("", ".", ".."):
+            raise ValueError("Invalid mod name")
         if m_type in ("song", "custom_song"):
             target = os.path.join(base_dir, "CustomSongs", m_name)
         else:

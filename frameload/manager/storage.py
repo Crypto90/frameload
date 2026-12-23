@@ -8,6 +8,7 @@ import contextlib
 import glob
 import json
 import os
+import re
 import shlex
 import shutil
 import threading
@@ -755,7 +756,7 @@ class StorageManager:
             free_space = shutil.disk_usage(target_mount).free
             if free_space < game_size + MOVE_HEADROOM:
                 raise OSError(
-                    f"Insufficient disk space on destination. Free: {format_size(free_space)}, Required: {format_size(game_size)}"
+                    f"Insufficient disk space on destination. Free: {format_size(free_space)}, Required: {format_size(game_size + MOVE_HEADROOM)}"
                 )
         except OSError as e:
             if "Insufficient" in str(e):
@@ -829,7 +830,8 @@ class StorageManager:
         # Steam still has the old path, so the game counts as new to it until Steam restarts.
         launch_script = os.path.join(new_anchor, "launch.sh")
         art_dir = os.path.join(new_anchor, "artwork")
-        for place in places:
+        for place in places:  # written down first: what an earlier move the other way noted would undo this one
+            steam_session.note_moved(os.path.join(place, "launch.sh"), launch_script, title)
             move_shortcut(os.path.join(place, "launch.sh"), launch_script, new_anchor)
         steam = register_game_in_steam(
             title=title,
@@ -840,15 +842,18 @@ class StorageManager:
             is_vr=dep.get("is_vr", True),
             appid=dep.get("appid")
         )
-        for place in places:
-            steam_session.note_moved(os.path.join(place, "launch.sh"), launch_script, title)
         # A game whose shortcut was gone got a new one: its launcher has to use that id.
         ids = {u.get("appid") for u in (steam.get("users") or {}).values() if u.get("appid")}
         new_id = {"appid": next(iter(ids))} if len(ids) == 1 and dep.get("appid") not in ids else {}
         with record_lock(dep["package"]):
+            was = dep.get("appid")
             dep = {**StorageManager._saved_since(dep, drive), **new_id}
-            if new_id and dep.get("kind", "quest") in ("quest", "flat"):
+            if new_id and dep.get("kind", "quest") in ("quest", "flat") and TuningManager.writes_launcher(dep):
                 TuningManager.apply_tuning_to_game(dep["package"], dep=dep)
+            elif new_id and os.path.isfile(launch_script):
+                with open(launch_script, "r", encoding="utf-8") as f:
+                    text = f.read()
+                StorageManager._write_launcher(launch_script, re.sub(rf"\bSteamAppId={was}\b", f"SteamAppId={dep['appid']}", text))
             StorageManager._write_record(dep, drive, **new_id)
 
     @staticmethod
@@ -879,13 +884,17 @@ class StorageManager:
                 text = f.read()
         old = next((q for q in map(shlex.quote, filter(None, places)) if q in text), "")
         if old:
-            with open(launch_script + ".tmp", "w", encoding="utf-8", newline="\n") as f:
-                f.write(text.replace(old, shlex.quote(dep["anchor"])))
-            os.chmod(launch_script + ".tmp", 0o755)
-            os.replace(launch_script + ".tmp", launch_script)  # one that is running keeps reading the old file
+            StorageManager._write_launcher(launch_script, text.replace(old, shlex.quote(dep["anchor"])))
         elif lepton:
             from .tuning import TuningManager
             TuningManager.apply_tuning_to_game(dep["package"], dep=dep)  # keeps the game's settings
+
+    @staticmethod
+    def _write_launcher(launch_script: str, text: str) -> None:
+        with open(launch_script + ".tmp", "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        os.chmod(launch_script + ".tmp", 0o755)
+        os.replace(launch_script + ".tmp", launch_script)  # one that is running keeps reading the old file
 
     @staticmethod
     def repair_returned_games() -> List[str]:

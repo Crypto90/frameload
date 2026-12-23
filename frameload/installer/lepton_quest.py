@@ -360,7 +360,7 @@ class LeptonInstaller:
             print(f"[FrameLoad] No artwork for {title}: {e}")
 
         launch_script = os.path.join(anchor, "launch.sh")
-        appid = game_appid(launch_script, title)
+        appid = game_appid(launch_script, title, place.record.get("appid"))
 
         from ..manager.tuning import TuningManager, normalize_settings, record_lock
         apk_size, headset = os.path.getsize(dest_apk), headset_identity(dest_apk)

@@ -144,6 +144,92 @@ class TestRestore(RestoreCase):
             self.assertEqual(self.state(), {f"{SAVES}/save.db": "level 5"})
             os.symlink("/etc/passwd", os.path.join(self.data, SAVES, "odd"))
 
+    def test_a_name_is_taken_as_it_is(self):
+        # Games with Windows paths in them make files called "Saves\\slot1.dat" on Android.
+        names = {f"{SAVES}/Saves\\slot1.dat": "level 5", f"{SAVES}/dir\\x/slot": "5", f"{SAVES}/a": "5", f"{SAVES}/new\nline": "5",
+                 f"{SAVES}/\udcff.bin": "5"}
+        for _ in self.both():
+            self.put(names)
+            os.symlink("/etc/passwd", os.path.join(self.data, SAVES, "a -> b"))  # a link with an arrow in its name
+            name = SaveBackupManager.backup_saves(PKG)["filename"]
+            self.put({n: "level 9" for n in names})
+            self.assertEqual(SaveBackupManager.restore_backup(PKG, name)["left_out"], [f"{SAVES}/a -> b -> /etc/passwd"])
+            self.assertEqual(self.state(), names)
+
+    def test_a_backup_of_only_the_shared_files(self):
+        """Up to v1.3.1 a backup had no private saves, and says nothing about them."""
+        for _ in self.both():
+            self.put({f"{SAVES}/save.db": "level 5", f"{SHARED}/song.dat": "song"})
+            name = f"{PKG}_save_20260101_000000.tar.gz"
+            os.makedirs(self.backups, exist_ok=True)
+            with tarfile.open(os.path.join(self.backups, name), "w:gz") as tar:
+                tar.add(os.path.join(self.data, "external"), arcname="external")
+            self.put({f"{SAVES}/save.db": "level 9", f"{SHARED}/song.dat": "noise", f"{SHARED}/new.dat": "new"})
+            res = SaveBackupManager.restore_backup(PKG, name)
+            self.assertEqual(self.state(), {f"{SAVES}/save.db": "level 9", f"{SHARED}/song.dat": "song"})
+            self.assertIn("did not back up private saves", res["warning"])
+        self.assertEqual(SaveBackupManager.restore_backup(PKG, SaveBackupManager.backup_saves(PKG)["filename"])["warning"], "")
+
+    def test_a_backup_with_the_name_of_an_apk_file(self):
+        """Such a game got its package's name later; its backups from before are found under that one, too."""
+        os.makedirs(self.backups)
+
+        def old(name, *folders):
+            with tarfile.open(os.path.join(self.backups, name), "w:gz") as tar:
+                for folder in folders:
+                    info = tarfile.TarInfo(f"external/Android/data/{folder}/files/save.dat")
+                    info.size = 7
+                    tar.addfile(info, io.BytesIO(b"level 5"))
+        old("My Game v1.2_save_20250101_120000.tar.gz", "My Game v1.2", PKG)
+        kept = {"Two v1_save_20250101_120000.tar.gz": ("com.a.b", "com.c.d"), "None v1_save_20250101_120000.tar.gz": ("None v1",),
+                "My Game v1.2_save_20250101_120001.tar.gz": (PKG,), f"{PKG}_save_20250101_120001.tar.gz": (PKG,), "mine v1.tar.gz": (PKG,)}
+        for name, folders in kept.items():
+            old(name, *folders)
+        write(os.path.join(self.backups, "Cut v1_save_20250101_120000.tar.gz"))
+        SaveBackupManager.name_old_backups()
+        name = f"{PKG}_save_20250101_120000.tar.gz"
+        self.assertEqual(self.archives(), sorted([name, *kept, "Cut v1_save_20250101_120000.tar.gz"]))
+        self.assertIn(name, [b["filename"] for b in SaveBackupManager.list_backups(PKG)])
+        SaveBackupManager.restore_backup(PKG, name)
+        self.assertEqual(self.state()[f"{SHARED}/save.dat"], "level 5")
+
+    def test_whose_the_files_of_such_a_backup_are(self):
+        """They were packed outside of the container namespace, where the owners have other numbers."""
+        ids = [[0, 1000, 1], [1, 100000, 65536]]
+        path = os.path.join(self.tmp, "old.tar.gz")
+
+        def owners(*members):
+            with tarfile.open(path, "w:gz") as tar:
+                for name, uid in members:
+                    info = tarfile.TarInfo(name)
+                    info.uid = info.gid = uid
+                    tar.addfile(info)
+            with patch.object(restore_tree, "_ids_here", return_value=ids), patch.object(restore_tree.os, "geteuid", return_value=0):
+                return [(m.uid, m.gid) for _, m in restore_tree.entries(path)]
+        self.assertEqual(owners(("external", 1000), ("external/a", 110122), ("external/b", 1000), ("external/c", 4242)),
+                         [(0, 0), (10123, 10123), (0, 0), (4242, 4242)])
+        inside = [("internal", 0), ("internal/a", 1000), ("internal/b", 10123)]  # since v1.3.2: as they are
+        self.assertEqual(owners(*inside), [(uid, uid) for _, uid in inside])
+        self.assertEqual(owners(("external", 0), ("external/a", 1000)), [(0, 0), (1000, 1000)])
+        # An owner this headset does not have costs nobody the file.
+        with patch.object(restore_tree.os, "geteuid", return_value=0), \
+                patch.object(restore_tree.os, "chown", side_effect=OSError(22, "Invalid argument")):
+            restore_tree._own(path, 4242, 4242)
+
+    def test_a_second_name_of_a_link_is_a_link(self):
+        def entry(name, kind, target):
+            info = tarfile.TarInfo(name)
+            info.type, info.linkname = kind, target
+            return info
+        path = os.path.join(self.backups, f"{PKG}_save_20260101_000000.tar.gz")
+        os.makedirs(self.backups)
+        with tarfile.open(path, "w:gz") as tar:
+            tar.addfile(entry(f"internal/{PKG}/files/up", tarfile.SYMTYPE, "../../x"))
+            tar.addfile(entry("internal/up", tarfile.LNKTYPE, f"internal/{PKG}/files/up"))
+        for _ in self.both():
+            self.assertEqual(SaveBackupManager.restore_backup(PKG, os.path.basename(path))["left_out"], ["internal/up -> ../../x"])
+            self.assertEqual(self.state(), {f"internal/{PKG}/files/up": "-> ../../x"})
+
     def test_archives_nobody_made_from_a_game_are_refused(self):
         outside = os.path.join(self.tmp, "outside")
         os.makedirs(outside)
@@ -163,6 +249,7 @@ class TestRestore(RestoreCase):
         os.makedirs(self.backups)
         for entries in ([link("internal/x", outside), plain("internal/x/evil")], [link("internal/x", "../../../"), plain("internal/x/evil")],
                         [plain("internal/x/evil"), link("internal/x", "/data/x")], [link("internal/x", "/etc/passwd", tarfile.LNKTYPE)],
+                        [link("internal/x", "/data/x"), link("internal/y", "internal/x", tarfile.LNKTYPE), plain("internal/y/evil")],
                         [plain("internal/../../evil")], [plain("/etc/evil")], [plain("lepton-app/game.apk")]):
             with tarfile.open(path, "w:gz") as tar:
                 for info, data in entries:
@@ -367,9 +454,23 @@ class TestWhatFrameLoadKeeps(RestoreCase):
         self.assertEqual(self.archives(), sorted([*other, manual, *more]))
         self.assertFalse(set(first) & set(self.archives()))
 
+    def test_a_game_whose_backups_all_lack_something_keeps_one(self):
+        two = "com.studio.two"
+        self.game(self.internal, two)
+        self.put({f"{SAVES}/save.db": "level 5", f"{SAVES}/locked": "never readable"})
+        with patch.object(SaveBackupManager, "_write_archive", TestRestore.without_locked):
+            made = [SaveBackupManager.backup_before_change(PKG)["filename"] for _ in range(2)]
+        with patch.object(backup, "AUTO_ROOM", 1):
+            other = SaveBackupManager.backup_before_change(two)["filename"]
+        self.assertEqual(self.archives(), sorted([made[1], other]))
+
     def test_no_room_for_one_is_said(self):
         self.put({f"{SAVES}/save.db": "x" * 1000})
-        with patch("frameload.manager.backup.shutil.disk_usage", return_value=shutil._ntuple_diskusage(9, 1, backup.LEAVE_FREE)):
+        def free(size):
+            return patch("frameload.manager.backup.shutil.disk_usage", return_value=shutil._ntuple_diskusage(9, 1, size))
+        with free(backup.LEAVE_FREE // 2):  # little room, and more than enough for this one
+            self.assertTrue(SaveBackupManager.backup_before_change(PKG)["complete"])
+        with free(5000):
             self.assertIsNone(SaveBackupManager.backup_before_change(PKG))
             self.assertEqual([(s["title"], s["size_bytes"]) for s in SaveBackupManager.skipped()], [("Game", 1000)])
             self.assertTrue(SaveBackupManager.backup_saves(PKG)["complete"])  # by hand it is the player's decision

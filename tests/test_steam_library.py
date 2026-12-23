@@ -23,7 +23,7 @@ from frameload.manager.installed import InstalledManager  # noqa: E402
 from frameload.manager.launcher import GameLauncher  # noqa: E402
 from frameload.manager.storage import StorageManager  # noqa: E402
 from frameload.manager.uninstaller import Uninstaller  # noqa: E402
-from frameload.system import shortcuts, steam_session  # noqa: E402
+from frameload.system import fsutil, shortcuts, steam_session  # noqa: E402
 from frameload.system.steam_vdf import VdfError, shortcut_appid, vdf_decode, vdf_encode  # noqa: E402
 
 DAY = 86400
@@ -369,6 +369,23 @@ class TestSteamWritesItsListBack(SteamCase):
         steam_session.resync_shortcuts()
         self.assertEqual(self.tiles(), [(f"{folder}/launch.sh", ident), ("/opt/mine", 5)])
 
+    def test_a_move_back_that_is_cut_off(self):
+        class Dead(BaseException):
+            pass
+        self.other_drive()
+        for step in (shortcuts, "move_shortcut"), (shortcuts, "register_game_in_steam"), (StorageManager, "_write_record"):
+            folder = self.game(self.internal)
+            self.shortcut(folder)
+            StorageManager.move_game(PKG, "ext_SD")  # Steam still has to read this one
+            with patch.object(*step, side_effect=Dead()), self.assertRaises(Dead):
+                StorageManager.move_game(PKG, "internal")
+            for _ in range(2):  # FrameLoad starts again, and a minute later
+                StorageManager.repair_returned_games()
+                steam_session.settle()
+            self.assertEqual((self.tiles(), InstalledManager.get_game(PKG)["anchor"]),
+                             ([(os.path.join(folder, "launch.sh"), 77)], folder), step[1])
+            shutil.rmtree(folder)
+
     def test_an_uninstalled_game_does_not_come_back(self):
         folder, ident = self.installed()
         Uninstaller.uninstall(PKG)
@@ -468,7 +485,52 @@ class TestSteamWritesItsListBack(SteamCase):
             self.assertIsInstance(entry.get("first", entry.get("time", 0)), (int, float))
 
 
+class TestTheGamesId(SteamCase):
+    def test_an_update_without_a_tile_keeps_it(self):
+        """The account that is used lost the tile (Steam wrote its older list back), another one has it."""
+        from axml_builder import manifest, write_apk
+        from frameload.installer.lepton_quest import LeptonInstaller
+        self.users("123", "456")
+        folder = self.game(self.internal)
+        self.shortcut(folder)
+        os.makedirs(os.path.dirname(self.list("456")))
+        shutil.copy(self.vdf, self.list("456"))
+        self.put([], "123")
+        apk = write_apk(os.path.join(self.tmp, "new.apk"), manifest(PKG, version_code=2), libs=["libmain.so"])
+        with patch.object(shortcuts, "get_active_steam_user", return_value="123"):
+            self.assertEqual(LeptonInstaller.install_quest_game(PKG, "Another Name", apk)["appid"], 77)
+        self.assertEqual([[e["appid"] for e in self.entries(u)] for u in ("123", "456")], [[77], [77]])
+        self.assertIn("SteamAppId=77\n", read(os.path.join(folder, "launch.sh")))
+
+
+    def test_the_launcher_has_the_id_the_record_has(self):
+        """The game's container is named after the launcher's id: with another one in the record FrameLoad would not see
+        that the game runs."""
+        for i, more in enumerate(({"installed_by": "frameport"}, {"kind": "pcvr"}, {})):
+            pkg = f"com.studio.game{i}"
+            folder = self.game(self.internal, pkg, **more)
+            write(os.path.join(folder, "launch.sh"), f"#!/bin/bash\napp_dir={folder}\nexport SteamAppId=77\nexport X=771\n")
+            self.put([{"appid": 99, "appname": "Game", "Exe": f'"{folder}/launch.sh"'}])
+            StorageManager.move_game(pkg, "ext_SD")
+            launcher = read(os.path.join(self.card(), pkg, "launch.sh"))
+            self.assertEqual((InstalledManager.get_game(pkg)["appid"], "export SteamAppId=99\n" in launcher), (99, True), more)
+            self.assertEqual("export X=771\n" in launcher, bool(more))  # nothing else of it changes
+
+
 class TestAnUninstallThatIsCutOff(SteamCase):
+    def test_on_a_full_drive_the_tile_goes_too(self):
+        folder = self.game(self.internal)
+        self.shortcut(folder)
+        real = shortcuts.write_file
+
+        def full(path, data):
+            if any(PKG in name for name in os.listdir(self.internal)):
+                raise OSError(28, "No space left on device")
+            real(path, data)
+        with patch.object(shortcuts, "write_file", full):
+            res = Uninstaller.uninstall(PKG)
+        self.assertEqual((res["success"], res["warning"], res["steam_shortcut_removed"], self.entries()), (True, "", True, []))
+
     def test_it_is_finished_at_the_next_start(self):
         for moment, name in ((0, "frameload.manager.uninstaller.unregister_game_from_steam"),
                              (1, "frameload.system.fsutil.remove_tree")):
@@ -489,6 +551,28 @@ class TestAnUninstallThatIsCutOff(SteamCase):
         self.register(folder)
         self.assertEqual(Uninstaller.finish_uninstalls(), [PKG])
         self.assertEqual((self.names(self.internal), self.names()), ([".removing-mine", PKG], ["Game"]))
+
+    def test_what_a_move_left_goes_at_the_start(self):
+        folder = self.game(self.internal)
+        for name in (f".moving-{PKG}~0123abcd", f".moved-{PKG}~0123abcd", f".kept-{PKG}~0123abcd", f".moving-{PKG}"):
+            write(os.path.join(self.card(), name, "lepton-data", "save.dat"))
+        started, done = threading.Event(), threading.Event()
+
+        def move():  # in a terminal, say: what it has copied so far is not a rest
+            with fsutil.game_change(PKG, "moved"):
+                started.set()
+                done.wait(20)
+        t = threading.Thread(target=move)
+        t.start()
+        started.wait(20)
+        Uninstaller.finish_uninstalls()
+        self.assertEqual(len(os.listdir(self.card())), 4)
+        done.set()
+        t.join()
+        Uninstaller.finish_uninstalls()
+        # The rest of the original goes with the next move only: up to v1.6.1 nobody asked the drive for the copy first.
+        self.assertEqual(self.names(self.card()), [f".kept-{PKG}~0123abcd", f".moved-{PKG}~0123abcd", f".moving-{PKG}"])
+        self.assertTrue(os.path.isdir(folder))
 
     def test_files_that_cannot_be_deleted_yet(self):
         self.game(self.internal)
