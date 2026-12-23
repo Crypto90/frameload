@@ -256,8 +256,7 @@ class GameLauncher:
         base = dep.get("base") or dep.get("anchor") or ""
         if not base:
             return None
-        package = dep.get("package") or os.path.basename(base)
-        return bool(running_games([{"package": package, "base": base}])) or perf.app_runs(package)
+        return bool(running_games([{"package": dep.get("package"), "base": base}])) or perf.app_runs(dep.get("package") or "")
 
     @staticmethod
     def _stop_container(name: str, dep: Dict[str, Any], podman: bool = True) -> bool:
