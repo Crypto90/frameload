@@ -302,7 +302,7 @@ class GameLauncher:
         except GameBusy:
             return {"success": False, "package": package_name, "stopped": False,
                     "error": f"{dep.get('title', package_name)} is not an Android app, so FrameLoad cannot stop it. "
-                             "Close it in its own window, or with Exit in Steam's menu."}
+                             "Close it in its own window or with Exit in Steam's menu. If it hangs, restart the headset."}
         name = f"{CONTAINER_PREFIX}{dep.get('appid')}"
         has_container = bool(dep.get("appid")) and dep.get("kind", "quest") in ("quest", "flat")
         try:

@@ -165,6 +165,23 @@ class TestReleaseScript(unittest.TestCase):
                 self.assertTrue(os.path.isfile(self.external("source", "data", "b")))
                 self.assertTrue(os.path.isfile(os.path.join(self.base, "lepton-app", "obb", "a.obb")))
                 self.assertTrue(os.path.islink(here))
+    def test_obb_files_the_player_keeps_on_another_drive(self):
+        """lepton-app/obb is then a link that the player made: the game cannot change what is in lepton-app."""
+        card = os.path.join(self.tmp, "card", "obb")
+        os.makedirs(card)
+        os.rmdir(os.path.join(self.base, "lepton-app", "obb"))
+        os.symlink(card, os.path.join(self.base, "lepton-app", "obb"))
+        self.write("extra.bin", "levels")
+        self.write(f"{PKG}/main.1.{PKG}.obb", "main")
+        self.write("install.txt", f"adb push {PKG} /sdcard/Android/obb/\nadb push extra.bin /sdcard/Android/obb/{PKG}/extra.bin\n")
+        record = release_script.run(self.release, PKG, self.base)
+        self.assertEqual(record["failed"], [])
+        self.assertEqual(sorted(os.listdir(card)), ["extra.bin", f"main.1.{PKG}.obb"])
+        os.symlink(self.tmp, os.path.join(card, "out"))  # and a link the game made in there still leads nowhere
+        self.write("install.txt", f"adb push extra.bin /sdcard/Android/obb/{PKG}/out/x\n")
+        self.write("extra.bin", "levels")
+        self.assertEqual(len(release_script.run(self.release, PKG, self.base)["failed"]), 1)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "x")))
 
     def test_release_without_script(self):
         self.assertIsNone(release_script.run(self.release, PKG, self.base))

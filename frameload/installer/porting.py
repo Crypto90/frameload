@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -91,18 +92,26 @@ def _lowest_priority() -> None:
 
 
 def _run(cmd: List[str], log: Log, timeout: int) -> Tuple[int, str]:
-    """Runs a command, streaming its output to the log. Returns (exit code, output)."""
+    """Runs a command, streaming its output to the log. Returns (exit code, output). After timeout seconds it is ended
+    with all it started: a Java that hangs would keep its output open, and no other game could be ported any more."""
     log("$ " + " ".join(cmd))
     # Idle disk priority too (ionice -c3: reads only when nothing else does); children inherit both.
     ionice = shutil.which("ionice")
     try:
         proc = subprocess.Popen(([ionice, "-c3"] if ionice else []) + cmd, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, env=_env(), text=True, encoding="utf-8",
-                                errors="replace", preexec_fn=_lowest_priority if os.name == "posix" else None)
+                                errors="replace", preexec_fn=_lowest_priority if os.name == "posix" else None,
+                                start_new_session=True)
     except OSError as e:
         raise PortingError(f"Could not start {cmd[0]}: {e}") from e
+
+    def end() -> None:
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+
     lines: List[str] = []
-    killer = threading.Timer(timeout, proc.kill)
+    killer = threading.Timer(timeout, end)
+    killer.daemon = True
     killer.start()
     try:
         for line in proc.stdout:  # type: ignore[union-attr]
@@ -110,6 +119,9 @@ def _run(cmd: List[str], log: Log, timeout: int) -> Tuple[int, str]:
             lines.append(line)
             log(line)
         code = proc.wait()
+    except BaseException:  # Ctrl-C in a terminal does not reach a session of its own
+        end()
+        raise
     finally:
         killer.cancel()
         if proc.stdout:

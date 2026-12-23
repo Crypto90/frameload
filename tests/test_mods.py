@@ -126,6 +126,18 @@ class TestMods(SavesCase):
         self.assertTrue(ModManager.inject_mod(SABER, self.zip("song.zip", "info.dat"))["success"])
         self.assertEqual([m["name"] for m in ModManager.list_mods(SABER)], ["song"])
         self.assertTrue(ModManager.delete_mod(SABER, "song:song"))
+    def test_data_the_player_keeps_on_another_drive(self):
+        """lepton-data/external is then a link that the player made: a game cannot change what is in lepton-data."""
+        external, card = os.path.join(self.folder, "lepton-data", "external"), os.path.join(self.tmp, "card", "of-saber")
+        os.makedirs(self.files, exist_ok=True)
+        os.makedirs(os.path.dirname(card))
+        os.rename(external, card)
+        os.symlink(card, external)
+        self.assertTrue(ModManager.inject_mod(SABER, self.zip("song.zip", "info.dat"))["success"])
+        self.assertTrue(os.path.isfile(os.path.join(card, "Android", "data", SABER, "files", "CustomSongs", "song", "info.dat")))
+        os.symlink(self.tmp, os.path.join(self.files, "out"))  # the game's own links lead nowhere there either
+        with self.assertRaisesRegex(ValueError, "link that leads out"):
+            ModManager.inject_mod(SABER, self.zip("mod.zip", "a"), target_subpath="out")
 
     def test_not_while_the_game_is_moved(self):
         song = self.zip("song.zip", "info.dat")

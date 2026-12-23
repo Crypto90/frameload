@@ -221,6 +221,26 @@ class TestPorting(LibraryTestCase):
         self.assertIn("not an installed Quest game", current["error"])
 
 
+class TestTimeLimit(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("bash"), "needs bash")
+    def test_what_the_command_started_ends_with_it(self):
+        """FramePort starts Java. One that hangs kept every other game from being ported until FrameLoad was restarted."""
+        lines, begin = [], time.monotonic()
+        code, out = porting._run(["bash", "-c", "sleep 20 & echo $!; wait"], lines.append, 1)
+        self.assertLess(time.monotonic() - begin, 10)
+        self.assertNotEqual(code, 0)
+        for _ in range(50):
+            try:
+                with open(f"/proc/{int(out)}/stat", encoding="utf-8") as f:
+                    if ") Z " in f.read():
+                        break
+            except OSError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("it still runs")
+
+
 class TestInstallWithoutCompiler(unittest.TestCase):
     """SteamOS has no C compiler, and one FramePort dependency has no ready-made ARM64 package."""
 

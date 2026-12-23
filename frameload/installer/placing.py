@@ -34,10 +34,12 @@ Files = List[Tuple[str, str]]  # (from, to) of files, and of folders that have t
 
 
 class GameRunning(GameBusy):
-    """The app is running, so its files stay as they are."""
+    """The app is running, so its files stay as they are. kind: FrameLoad has no Stop for a Windows or Linux app, and one
+    that hangs can have no window either."""
 
-    def __init__(self, title: str, package: str) -> None:
-        super().__init__(f"{title} is running. Close it, then try again. Nothing was changed.")
+    def __init__(self, title: str, package: str, kind: str = "quest") -> None:
+        hangs = "" if kind in ("quest", "flat") else " If you see nothing of it, restart the headset."
+        super().__init__(f"{title} is running. Close it, then try again.{hangs} Nothing was changed.")
         self.title, self.package = title, package
 
 
@@ -129,7 +131,7 @@ def require_closed(dep: Dict[str, Any]) -> None:
     (the program would lose what it has not saved), and its files must not go or move away under it."""
     base = dep.get("base") or dep.get("anchor") or ""
     if dep.get("kind", "quest") not in ("quest", "flat") and _runs(base, dep.get("appid"), dep.get("package")):
-        raise GameRunning(dep.get("title") or dep["package"], dep["package"])
+        raise GameRunning(dep.get("title") or dep["package"], dep["package"], dep["kind"])
 
 
 def _runs(base: str, appid: Any, package: Any) -> bool:
@@ -294,7 +296,7 @@ def launch_lock(place: Target, package: str, text: str = UPDATING, wait: float =
         end = time.monotonic() + wait
         while _is_held(lock) or (place.record and _runs(place.base, place.record.get("appid"), package)):
             if time.monotonic() >= end:
-                raise GameRunning(place.title, package)
+                raise GameRunning(place.title, package, place.record.get("kind", "quest"))
             time.sleep(0.2)
         try:
             _write_lock(lock, text)

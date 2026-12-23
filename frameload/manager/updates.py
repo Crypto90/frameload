@@ -205,7 +205,7 @@ class UpdateManager:
         current_version = __version__
         cur_tuple = parse_version(current_version)
 
-        is_git = os.path.isdir(os.path.join(ROOT_DIR, ".git"))
+        is_git = os.path.exists(os.path.join(ROOT_DIR, ".git"))  # a file in a second working tree (git worktree)
         has_update = False
         latest_tag = f"v{current_version}"
         release_name = f"FrameLoad {latest_tag}"
@@ -332,7 +332,7 @@ class UpdateManager:
 
     @staticmethod
     def _perform_app_update() -> Dict[str, Any]:
-        is_git = os.path.isdir(os.path.join(ROOT_DIR, ".git"))
+        is_git = os.path.exists(os.path.join(ROOT_DIR, ".git"))
         status = UpdateManager.check_app_update(force=True)
         tag = str(status.get("latest_tag", ""))
 
