@@ -82,6 +82,12 @@ class TestMods(SavesCase):
                 self.assertRaisesRegex(OSError, "could not be put into the game's folder"):
             ModManager.inject_mod(SABER, self.zip("two.zip", "info.dat"))
 
+    def test_the_one_that_was_chosen_is_deleted(self):
+        for name in ("Pack\\one", "one"):  # a zip made on Windows can leave such a name
+            write(os.path.join(self.files, "mods", name, "x"))
+        self.assertTrue(ModManager.delete_mod(SABER, "mod:Pack\\one"))
+        self.assertEqual(os.listdir(os.path.join(self.files, "mods")), ["one"])
+
     def test_a_link_the_game_made_leads_nowhere_else(self):
         outside = write(os.path.join(self.tmp, "outside", "mine", "x"))
         os.symlink(os.path.dirname(os.path.dirname(outside)), os.path.join(self.files, "CustomSongs"))

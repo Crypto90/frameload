@@ -151,7 +151,8 @@ def apply_changes(launch_script: str = "") -> bool:
     changed, there = False, tiles_there()
     for old, entry in _gone(_load()).items():
         new = entry.get("to", "")
-        if old not in there or (launch_script and new != launch_script):
+        if old not in there or (launch_script and new != launch_script) or (
+                new and os.path.isfile(old) and not os.path.isfile(new)):  # the game is back where it was
             continue
         try:
             if new and move_shortcut(old, new, os.path.dirname(new)):

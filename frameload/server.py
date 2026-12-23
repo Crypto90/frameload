@@ -1781,10 +1781,10 @@ def run_server(host: str = "0.0.0.0", port: int = 5050) -> None:
                 drives = now
                 if changed:
                     SaveBackupManager.finish_restores()
-                if first:
-                    know_own_pictures(InstalledManager.list_installed())
                 if changed or waiting:
                     waiting = StorageManager.repair_returned_games()
+                if changed:  # a card that was out at the first start can have games from v1.6.1, too
+                    know_own_pictures(InstalledManager.list_installed())
                 if rounds % 6 == 0:
                     steam_session.settle()
                 rounds += 1

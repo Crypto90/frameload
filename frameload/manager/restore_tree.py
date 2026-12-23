@@ -17,6 +17,7 @@ other things use too, files are put back and new ones stay.
 from __future__ import annotations
 
 import contextlib
+import errno
 import gzip
 import json
 import os
@@ -76,10 +77,30 @@ def open_archive(path: str) -> Iterator[Tuple[tarfile.TarFile, tarfile.TarInfo]]
             pass
 
 
+def _ids_here(which: str) -> List[List[int]]:
+    """How the ids of this namespace are numbered outside of it: [here, outside, how many] each. which: uid or gid."""
+    with open(f"/proc/self/{which}_map", encoding="ascii") as f:
+        return [[int(n) for n in line.split()] for line in f]
+
+
+def entries(path: str) -> Iterator[Tuple[tarfile.TarFile, tarfile.TarInfo]]:
+    """open_archive() with owners as this namespace numbers them. FrameLoad up to v1.3.1 packed outside of it, and only
+    the shared storage: such an archive begins with "external", which belongs to the user FrameLoad runs as."""
+    maps: List[List[List[int]]] = []
+    for number, (tar, member) in enumerate(open_archive(path)):
+        if not number and os.geteuid() == 0 and member.name == "external" and member.uid:
+            maps = [_ids_here("uid"), _ids_here("gid")]
+            if maps[0][0][:2] != [0, member.uid]:
+                maps = []
+        if maps:
+            member.uid, member.gid = (next((here + number - out for here, out, count in ids if 0 <= number - out < count), number)
+                                      for number, ids in zip((member.uid, member.gid), maps))
+        yield tar, member
+
+
 def leads_out(name: str, target: str) -> bool:
     """Whether a link leads out of a game's data and Android's folders. FrameLoad writes into some folders of a game, so
     such a link is neither trusted in a backup nor put back."""
-    target = target.replace("\\", "/")
     if target.startswith("/"):
         return target != "/dev/null" and not (posixpath.normpath(target) + "/").startswith(ANDROID)
     return posixpath.normpath(posixpath.join(posixpath.dirname(name), target)).split("/")[0] not in SAVE_FOLDERS
@@ -117,20 +138,22 @@ def _same(tar: tarfile.TarFile, member: tarfile.TarInfo, present: str) -> bool:
 
 def plan(archive: str, data_dir: str, package: str) -> Dict[str, Any]:
     """What a restore will do. Raises DamagedBackup, or ValueError for an archive that is not a game's data."""
-    names: Dict[str, bool] = {}  # name -> whether it is a link
+    names: Dict[str, str] = {}  # name -> where it leads, "" for what is no link
     same: List[str] = []
     needs = 0
-    left_out: List[str] = []
-    for tar, member in open_archive(archive):
-        name = member.name.replace("\\", "/").rstrip("/")
+    left_out: List[Tuple[str, str]] = []
+    for tar, member in entries(archive):
+        name = member.name.rstrip("/")
         parts = name.split("/")
         if name.startswith("/") or ".." in parts or "." in parts or "" in parts or parts[0] not in SAVE_FOLDERS:
             raise ValueError(f"Backup contains an unexpected entry: {member.name}")
-        if member.islnk() and member.linkname.replace("\\", "/").rstrip("/") not in names:
+        if member.islnk() and member.linkname.rstrip("/") not in names:
             raise ValueError(f"Backup contains a link that points outside: {member.name}")
-        names[name] = member.issym()
-        if member.issym() and leads_out(name, member.linkname):
-            left_out.append(f"{name} -> {member.linkname}")
+        # A second name of a link is a link too, and leads somewhere else from its own folder.
+        target = names[member.linkname.rstrip("/")] if member.islnk() else member.linkname if member.issym() else ""
+        names[name] = names.get(name) or target
+        if target and leads_out(name, target):
+            left_out.append((name, target))
         elif member.isreg():
             if _same(tar, member, os.path.join(data_dir, name)):
                 same.append(name)
@@ -140,9 +163,11 @@ def plan(archive: str, data_dir: str, package: str) -> Dict[str, Any]:
         parts = name.split("/")
         if any(names.get("/".join(parts[:i])) for i in range(1, len(parts))):
             raise ValueError(f"Backup contains an entry inside a link: {name}")
-    own = [f"internal/{package}", f"external/Android/data/{package}"]
+    # Up to v1.3.1 a backup had the shared storage alone: it says nothing about the private saves, so those stay.
+    held = {name.split("/")[0] for name in names}
+    own = [unit for unit in (f"internal/{package}", f"external/Android/data/{package}") if unit.split("/")[0] in held]
     units = sorted({unit for unit in map(_unit, names) if unit} | set(own))
-    return {"same": same, "needs": needs, "left_out": left_out, "units": units, "own": own}
+    return {"same": same, "needs": needs, "left_out": left_out, "units": units, "own": own, "private": "internal" in held}
 
 
 def _clone(src: str, dst: str) -> None:
@@ -156,7 +181,11 @@ def _clone(src: str, dst: str) -> None:
 
 def _own(path: str, uid: int, gid: int) -> None:
     if os.geteuid() == 0:  # in the container namespace; anybody else's files are their own anyway
-        os.chown(path, uid, gid, follow_symlinks=False)
+        try:
+            os.chown(path, uid, gid, follow_symlinks=False)
+        except OSError as e:
+            if e.errno != errno.EINVAL:  # an owner this headset does not have: the file itself matters more
+                raise
 
 
 def _copy_folder(src: str, dst: str) -> None:
@@ -186,11 +215,11 @@ def build(archive: str, data_dir: str, work: str, what: Dict[str, Any], lacks_fi
     the game has beside it stays in its own folders too. caches: folders that automatic backups leave out."""
     new = os.path.join(work, "new")
     os.makedirs(new)
-    same, skip = set(what["same"]), {entry.split(" -> ")[0] for entry in what["left_out"]}
+    same, skip = set(what["same"]), {name for name, _ in what["left_out"]}
     folders: List[tarfile.TarInfo] = []
     files: Set[str] = set()
-    for tar, member in open_archive(archive):
-        name = member.name.replace("\\", "/").rstrip("/")
+    for tar, member in entries(archive):
+        name = member.name.rstrip("/")
         path = os.path.join(new, name)
         if name in skip or member.ischr() or member.isblk():
             continue
@@ -207,7 +236,7 @@ def build(archive: str, data_dir: str, work: str, what: Dict[str, Any], lacks_fi
             continue
         if member.islnk():
             with contextlib.suppress(FileNotFoundError):  # one of what is left out
-                _clone(os.path.join(new, member.linkname.replace("\\", "/").rstrip("/")), path)
+                _clone(os.path.join(new, member.linkname.rstrip("/")), path)
             continue
         if member.issym():
             os.symlink(member.linkname, path)
@@ -314,7 +343,8 @@ def main(step: str, *args: str) -> Any:
         os.makedirs(work)
         with open(os.path.join(work, "plan.json"), "w", encoding="utf-8") as f:
             json.dump(what, f)
-        return {"needs": what["needs"], "left_out": what["left_out"]}
+        return {"needs": what["needs"], "left_out": [f"{name} -> {target}" for name, target in what["left_out"]],
+                "private": what["private"]}
     if step == "finish":
         return finish(*args)
     archive, data_dir, work = args[:3]

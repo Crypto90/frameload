@@ -130,13 +130,18 @@ class Uninstaller:
 
         # 4. Unregister from Steam
         steam_removed, problems = [], []
-        for place in former_places(dep):
-            steam_removed.append(unregister_game_from_steam(os.path.join(place, "launch.sh"), appid, problems))
+        launchers = [os.path.join(place, "launch.sh") for place in former_places(dep)]
+        for launch_script in launchers:
+            steam_removed.append(unregister_game_from_steam(launch_script, appid, problems))
 
         # 5. Delete the files (Lepton's containers own some of them)
         if not Uninstaller._delete(aside):
             result["warning"] = (f"Some files of {title} could not be deleted yet: they are in {aside}. FrameLoad tries "
                                  "it again when it starts.")
+        if problems:  # a full drive has room for Steam's list now
+            problems.clear()
+            for launch_script in launchers:
+                steam_removed.append(unregister_game_from_steam(launch_script, appid, problems))
         for place in InstalledManager.get_all_anchor_dirs():
             fsutil.remove_left_copies(place["path"], package_name)
         if linked:

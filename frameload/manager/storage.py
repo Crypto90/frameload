@@ -755,7 +755,7 @@ class StorageManager:
             free_space = shutil.disk_usage(target_mount).free
             if free_space < game_size + MOVE_HEADROOM:
                 raise OSError(
-                    f"Insufficient disk space on destination. Free: {format_size(free_space)}, Required: {format_size(game_size)}"
+                    f"Insufficient disk space on destination. Free: {format_size(free_space)}, Required: {format_size(game_size + MOVE_HEADROOM)}"
                 )
         except OSError as e:
             if "Insufficient" in str(e):
@@ -829,7 +829,8 @@ class StorageManager:
         # Steam still has the old path, so the game counts as new to it until Steam restarts.
         launch_script = os.path.join(new_anchor, "launch.sh")
         art_dir = os.path.join(new_anchor, "artwork")
-        for place in places:
+        for place in places:  # written down first: what an earlier move the other way noted would undo this one
+            steam_session.note_moved(os.path.join(place, "launch.sh"), launch_script, title)
             move_shortcut(os.path.join(place, "launch.sh"), launch_script, new_anchor)
         steam = register_game_in_steam(
             title=title,
@@ -840,8 +841,6 @@ class StorageManager:
             is_vr=dep.get("is_vr", True),
             appid=dep.get("appid")
         )
-        for place in places:
-            steam_session.note_moved(os.path.join(place, "launch.sh"), launch_script, title)
         # A game whose shortcut was gone got a new one: its launcher has to use that id.
         ids = {u.get("appid") for u in (steam.get("users") or {}).values() if u.get("appid")}
         new_id = {"appid": next(iter(ids))} if len(ids) == 1 and dep.get("appid") not in ids else {}

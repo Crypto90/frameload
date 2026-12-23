@@ -369,6 +369,23 @@ class TestSteamWritesItsListBack(SteamCase):
         steam_session.resync_shortcuts()
         self.assertEqual(self.tiles(), [(f"{folder}/launch.sh", ident), ("/opt/mine", 5)])
 
+    def test_a_move_back_that_is_cut_off(self):
+        class Dead(BaseException):
+            pass
+        self.other_drive()
+        for step in (shortcuts, "move_shortcut"), (shortcuts, "register_game_in_steam"), (StorageManager, "_write_record"):
+            folder = self.game(self.internal)
+            self.shortcut(folder)
+            StorageManager.move_game(PKG, "ext_SD")  # Steam still has to read this one
+            with patch.object(*step, side_effect=Dead()), self.assertRaises(Dead):
+                StorageManager.move_game(PKG, "internal")
+            for _ in range(2):  # FrameLoad starts again, and a minute later
+                StorageManager.repair_returned_games()
+                steam_session.settle()
+            self.assertEqual((self.tiles(), InstalledManager.get_game(PKG)["anchor"]),
+                             ([(os.path.join(folder, "launch.sh"), 77)], folder), step[1])
+            shutil.rmtree(folder)
+
     def test_an_uninstalled_game_does_not_come_back(self):
         folder, ident = self.installed()
         Uninstaller.uninstall(PKG)
@@ -468,7 +485,38 @@ class TestSteamWritesItsListBack(SteamCase):
             self.assertIsInstance(entry.get("first", entry.get("time", 0)), (int, float))
 
 
+class TestTheGamesId(SteamCase):
+    def test_an_update_without_a_tile_keeps_it(self):
+        """The account that is used lost the tile (Steam wrote its older list back), another one has it."""
+        from axml_builder import manifest, write_apk
+        from frameload.installer.lepton_quest import LeptonInstaller
+        self.users("123", "456")
+        folder = self.game(self.internal)
+        self.shortcut(folder)
+        os.makedirs(os.path.dirname(self.list("456")))
+        shutil.copy(self.vdf, self.list("456"))
+        self.put([], "123")
+        apk = write_apk(os.path.join(self.tmp, "new.apk"), manifest(PKG, version_code=2), libs=["libmain.so"])
+        with patch.object(shortcuts, "get_active_steam_user", return_value="123"):
+            self.assertEqual(LeptonInstaller.install_quest_game(PKG, "Another Name", apk)["appid"], 77)
+        self.assertEqual([[e["appid"] for e in self.entries(u)] for u in ("123", "456")], [[77], [77]])
+        self.assertIn("SteamAppId=77\n", read(os.path.join(folder, "launch.sh")))
+
+
 class TestAnUninstallThatIsCutOff(SteamCase):
+    def test_on_a_full_drive_the_tile_goes_too(self):
+        folder = self.game(self.internal)
+        self.shortcut(folder)
+        real = shortcuts.write_file
+
+        def full(path, data):
+            if any(PKG in name for name in os.listdir(self.internal)):
+                raise OSError(28, "No space left on device")
+            real(path, data)
+        with patch.object(shortcuts, "write_file", full):
+            res = Uninstaller.uninstall(PKG)
+        self.assertEqual((res["success"], res["warning"], res["steam_shortcut_removed"], self.entries()), (True, "", True, []))
+
     def test_it_is_finished_at_the_next_start(self):
         for moment, name in ((0, "frameload.manager.uninstaller.unregister_game_from_steam"),
                              (1, "frameload.system.fsutil.remove_tree")):

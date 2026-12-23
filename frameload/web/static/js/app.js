@@ -3337,6 +3337,7 @@ async function restoreSaveBackup(pkg, filename) {
     const data = await apiPost("/api/installed/restore", { package: pkg, filename });
     showToast(`${backup.title} has its saves from ${backupDate(backup)} again.`, "success");
     if ((data.left_out || []).length) showToast(`Left out, because it leads out of the game's data: ${data.left_out.join(", ")}`, "warning");
+    if (data.warning) showToast(data.warning, "warning");
   } catch (e) {
     showToast(e.message, "error");
   } finally {
