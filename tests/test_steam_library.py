@@ -574,6 +574,15 @@ class TestAnUninstallThatIsCutOff(SteamCase):
         self.assertEqual(self.names(self.card()), [f".kept-{PKG}~0123abcd", f".moved-{PKG}~0123abcd", f".moving-{PKG}"])
         self.assertTrue(os.path.isdir(folder))
 
+    def test_what_a_move_left_stays_when_the_game_is_gone(self):
+        copy = write(os.path.join(self.card(), f".moving-{PKG}~0123abcd", "lepton-data", "save.dat"), "level 9")
+        Uninstaller.finish_uninstalls()  # the headset was reset before the card came back
+        self.assertEqual(read(copy), "level 9")
+        # Only another copy of the game is here, and the card with the game itself is out.
+        self.game(self.internal, anchor="/run/media/deck/OUT/quest-frame/" + PKG, base="/run/media/deck/OUT/quest-frame/" + PKG)
+        Uninstaller.finish_uninstalls()
+        self.assertEqual(read(copy), "level 9")
+
     def test_files_that_cannot_be_deleted_yet(self):
         self.game(self.internal)
         with patch("frameload.system.fsutil.remove_tree", return_value=False):

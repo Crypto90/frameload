@@ -35,6 +35,9 @@ RESTORING = "FrameLoad was restoring this game's saves at that moment. Start it 
 
 
 AUTO_KEEP = 3  # backups FrameLoad took by itself before a change, per game
+# Seconds in which none of them is counted out: who tries one backup after the other, or installs a broken update again
+# and again, can go back to the state before all of that.
+KEEP_ALL = 7 * 86400
 AUTO_INDEX = os.path.join(BACKUP_DIR, "automatic.json")
 AUTO_ROOM = 10 * 1024 ** 3  # bytes the ones of all games may take together; the newest of each game stays anyway
 # In AUTO_INDEX, beside the backups before a change of each package; no package has such a name:
@@ -253,9 +256,10 @@ class SaveBackupManager:
     @staticmethod
     def backup_before_change(package_name: str, anchor: str = "") -> Optional[Dict[str, Any]]:
         """A backup taken by itself before an update, port or reinstall replaces the game's APK. AUTO_KEEP of
-        these stay per game (backups made by hand are never removed), and a complete one goes only once a new
-        complete one is there; of the ones that lack files the newest AUTO_KEEP stay beside them. A failure is
-        logged and never stops the install. None when there is no backup: the game has no data yet, or it failed."""
+        these stay per game and all of the last days (KEEP_ALL; backups made by hand are never removed), and a complete
+        one goes only once a new complete one is there; of the ones that lack files the newest AUTO_KEEP stay beside
+        them. A failure is logged and never stops the install. None when there is no backup: the game has no data yet,
+        or it failed."""
         try:
             result = SaveBackupManager.backup_saves(package_name, anchor, automatic=True, leave_free=LEAVE_FREE)
         except NoSaveData:
@@ -283,15 +287,14 @@ class SaveBackupManager:
             partial = _there(auto.get(INCOMPLETE))
             names = _there(auto.get(group)) + [result["filename"]]
             mine = [n for n in names if SaveBackupManager._is_of(n, package_name)]  # BEFORE_RESTORE has all games'
-            gone: List[str] = []
+            old = [n for n in mine if n != keep
+                   and not fsutil.is_recent(os.path.getmtime(os.path.join(BACKUP_DIR, n)), KEEP_ALL)]
             if result.get("complete", True):
-                while len(mine) - len(gone) > AUTO_KEEP:
-                    left = [n for n in mine if n not in gone and n != keep]
-                    gone.append(next((n for n in left if n in partial), left[0]))
+                gone = sorted(old, key=lambda n: n not in partial)[:max(0, len(mine) - AUTO_KEEP)]
             else:
                 partial.append(result["filename"])
                 # With a file that can never be read no complete one comes to push them out.
-                gone = [n for n in mine if n in partial and n != keep][:-AUTO_KEEP]
+                gone = [n for n in [n for n in mine if n in partial and n != keep][:-AUTO_KEEP] if n in old]
             auto[group], auto[INCOMPLETE] = [n for n in names if n not in gone], partial
             if isinstance(auto.get(SKIPPED), dict):
                 auto[SKIPPED].pop(package_name, None)

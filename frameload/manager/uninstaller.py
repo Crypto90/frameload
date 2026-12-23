@@ -176,8 +176,8 @@ class Uninstaller:
     @staticmethod
     def finish_uninstalls() -> List[str]:
         """Goes on with uninstalls that were cut off by a restart, an empty battery or a card that was pulled out: the
-        game was out of the library already. Returns the packages. What a move that was cut off had copied goes too: the
-        game itself is whole where it was, and the copy can fill a drive without being shown anywhere."""
+        game was out of the library already. Returns the packages. What a move that was cut off had copied goes too, where
+        the game itself is whole: the copy can fill a drive without being shown anywhere."""
         done = []
         for place in InstalledManager.get_all_anchor_dirs():
             for folder, package in fsutil.left_removals(place["path"]):
@@ -190,9 +190,14 @@ class Uninstaller:
                             print(f"[FrameLoad] Deleted what was left of {package}, which was being uninstalled.")
                 except (OSError, fsutil.GameBusy) as e:
                     print(f"[FrameLoad] Could not delete {folder} yet: {e}")
-            for _, package in fsutil.left_removals(place["path"], "moving"):
+            for folder, package in fsutil.left_removals(place["path"], "moving"):
                 with contextlib.suppress(OSError, fsutil.GameBusy), fsutil.game_change(package, "moved"):
-                    fsutil.remove_left_copies(place["path"], package, "moving")
+                    game = InstalledManager.get_game(package)
+                    if game and not away(game):
+                        fsutil.remove_left_copies(place["path"], package, "moving")
+                    else:  # its drive is out, or lost with the saves: then this is all there is
+                        print(f"[FrameLoad] {folder} is what a move of {package} had copied when it was cut off. It stays, "
+                              "because the game itself is not here.")
         return done
 
     @staticmethod

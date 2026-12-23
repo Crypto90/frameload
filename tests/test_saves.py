@@ -663,6 +663,7 @@ class TestBackup(SavesCase):
         res = SaveBackupManager.backup_saves(PKG)
         self.assertEqual(self.archives(), sorted([res["filename"], f"{PKG}_save_x_save_20260101_000000.tar.gz.part"]))
 
+    @patch.object(backup, "KEEP_ALL", 0)  # the ones of the last days stay in any case
     def test_automatic_backups_never_push_out_the_good_ones(self):
         good = [SaveBackupManager.backup_before_change(PKG)["filename"] for _ in range(3)]
         os.environ["FAKE_TAR"] = "cut"
@@ -681,6 +682,7 @@ class TestBackup(SavesCase):
         newest = SaveBackupManager.backup_before_change(PKG)["filename"]  # the ones that lack files go first
         self.assertEqual(self.archives(), good[1:] + [newest])
 
+    @patch.object(backup, "KEEP_ALL", 0)
     def test_an_index_of_an_older_version(self):
         old = [f"{PKG}_save_2026010{i}_000000.tar.gz" for i in range(1, 4)]
         for name in old:
