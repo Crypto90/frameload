@@ -159,7 +159,7 @@ class TestRedact(unittest.TestCase):
 
     def test_a_long_log_takes_no_time(self):
         lines = ["10-15 12:34:56.123  1234  1250 I Unity: loading asset_%d from /home/marlene/x token" % i for i in range(20000)]
-        blobs = ["A1b2" * 100000, "a." * 100000, "12:" * 100000, "password" * 20000, "1-" * 100000, "/" * 100000]
+        blobs = ["A1b2" * 100000, "a." * 100000, "12:" * 100000, "password" * 20000, "1-" * 100000, "/" * 100000, "token=" * 20000]
         begun = time.perf_counter()
         privacy.redact("\n".join(lines + blobs))
         self.assertLess(time.perf_counter() - begun, 6)

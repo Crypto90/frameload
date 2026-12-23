@@ -1460,8 +1460,10 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length", 0))
             result = file_manager.receive_upload(
-                params.get("session", [""])[0], params.get("name", [""])[0], length, self.rfile)
+                params.get("session", [""])[0], params.get("name", [""])[0], length, self.rfile, self.authorized)
             self.send_json(result)
+        except PermissionError as e:  # the device was removed meanwhile, or the drive cannot be written
+            self.send_json({"error": str(e)}, status=HTTPStatus.FORBIDDEN)
         except ValueError as e:
             self.discard_body()  # refused before any of it was read
             self.send_json({"error": str(e)}, status=HTTPStatus.BAD_REQUEST)

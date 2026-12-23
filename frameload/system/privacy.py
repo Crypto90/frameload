@@ -42,7 +42,7 @@ _RULES: Tuple[Tuple["re.Pattern[str]", str], ...] = tuple((re.compile(p, re.I), 
     (rf"((?:pass(?:word|wd|phrase)|psk|\bpwd(?!{_IS}[/~])|(?:api|secret|private|access)[_-]?key|secret){_IS})"
      rf"{_NOTHING}(?:{_QUOTED}{{3,256}}|[^\s\"'\\&,;(){{}}\[\]]{{3,}})", r"\1<secret>"),
     # "token" is an ordinary word of Android's (token=android.os.BinderProxy@1f): only a value with a digit and no @.
-    (rf"((?:token|ticket|session_?id){_IS})(?=[^\s\"'&,;]*\d)[\w.~+/%|-]{{12,}}=*(?!@)(?![\w.~+/%|-])", r"\1<secret>"),
+    (rf"((?:token|ticket|session_?id){_IS})(?=[^\s\"'&,;]{{0,256}}\d)[\w.~+/%|-]{{12,}}=*(?!@)(?![\w.~+/%|-])", r"\1<secret>"),
     (r"([?&](?:[\w-]{0,32}(?:signature|credential)|sig|auth|key|code)=)[^\s&\"'<]{8,}", r"\1<secret>"),
     (rf"(\be?ssid{_IS})(?:(?<=[\"'])[^\"'\n]{{1,64}}|(?<![\"'])[^\s\"',;<][^,;\n]{{0,31}})", r"\1<wifi>"),
     (r"(\bssid\s+[\"'])[^\"'\n]{1,64}", r"\1<wifi>"),

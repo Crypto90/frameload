@@ -149,6 +149,18 @@ class TestConnections(ServerCase):
         self.assertIn(b" 400 ", conn.recv(100).split(b"\r\n")[0])
         self.assertEqual(os.listdir(os.path.join(self.tmp, "uploads", "abcdef12")), ["a.apk"])
 
+    def test_a_removed_devices_upload_ends(self):
+        self.patch(file_manager, "UPLOAD_DIR", os.path.join(self.tmp, "uploads"))
+        self.patch(file_manager, "RECHECK", 0)
+        conn, half = self.connect("127.0.0.2"), 1024 * 1024
+        conn.sendall(f"POST /api/upload?session=abcdef12&name=a.apk HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: {self.pair()['Cookie']}\r\n"
+                     f"Content-Length: {2 * half}\r\n\r\n".encode() + b"x" * half)
+        self.assertFalse(ended(conn, 0.3))
+        access.revoke()
+        conn.sendall(b"x" * half)
+        self.assertIn(b" 403 ", conn.recv(100).split(b"\r\n")[0])
+        self.assertEqual(os.listdir(os.path.join(self.tmp, "uploads", "abcdef12")), [])
+
     def test_an_unpaired_device_sends_nothing_large(self):
         with patch.object(access, "redeem", return_value=None) as redeem, patch("frameload.server.time.sleep"):
             self.assertEqual(self.request("POST", "/api/pair", body={"code": "1", "label": "x" * 2000}, address="127.0.0.2")[0], 413)
