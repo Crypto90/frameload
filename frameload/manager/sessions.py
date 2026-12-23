@@ -762,8 +762,8 @@ def classify(pkg: str, title: str, lines: Sequence[str], crash: Sequence[str] = 
 
     # Games log such a line about something optional and go on (Unity asks for OpenXR 1.1 first, then for 1.0), so it
     # is why a game did not start only when it never drew, or ended soon and nothing below says why. A 2D app reports
-    # no picture: its time tells.
-    ran = duration >= START_SECONDS and (drew or not is_vr)
+    # no picture: its time tells. With a time that is not known (_length), the player gets no wrong "could not start".
+    ran = (duration >= START_SECONDS or bool(start and end and not duration and end != start)) and (drew or not is_vr)
     failed = [f for f in findings if f["title"] in START_FAILURES]
 
     def start_failed() -> Dict[str, Any]:

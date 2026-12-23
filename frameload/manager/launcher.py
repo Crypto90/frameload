@@ -240,8 +240,7 @@ class GameLauncher:
 
     @staticmethod
     def _runs(dep: Dict[str, Any]) -> Optional[bool]:
-        """Whether a game runs: its container, or when podman does not answer its launcher, which holds the game's
-        launch lock until the container is gone. None when neither tells."""
+        """Whether a game runs: its container, or when podman does not answer launcher_runs()."""
         name = f"{CONTAINER_PREFIX}{dep.get('appid')}"
         try:
             return bool(dep.get("appid")) and name in GameLauncher.running_containers(strict=True)
@@ -250,17 +249,14 @@ class GameLauncher:
 
     @staticmethod
     def launcher_runs(dep: Dict[str, Any]) -> Optional[bool]:
+        """Whether a game runs, without asking podman: its launcher holds the game's launch lock until the container is
+        gone. FramePort's launchers and old ones take no lock: then the game's own processes tell. None when it is not
+        known which game it is."""
         from .guard import running_games
         base = dep.get("base") or dep.get("anchor") or ""
         if not base:
             return None
-        if running_games([{"package": dep.get("package"), "base": base}]):
-            return True
-        try:
-            with open(os.path.join(dep.get("anchor") or base, "launch.sh"), "r", encoding="utf-8", errors="replace") as f:
-                return False if ".launch.lock" in f.read() else None  # FramePort's launchers and old ones take no lock
-        except OSError:
-            return None
+        return bool(running_games([{"package": dep.get("package"), "base": base}])) or perf.app_runs(dep.get("package") or "")
 
     @staticmethod
     def _stop_container(name: str, dep: Dict[str, Any], podman: bool = True) -> bool:
@@ -386,14 +382,13 @@ class GameLauncher:
     @staticmethod
     def stop_all(by: str = "player") -> Dict[str, Any]:
         """Stops every running Lepton game, whoever started it."""
-        from .guard import installed_games, running_games
+        from .guard import installed_games
         games = {f"{CONTAINER_PREFIX}{game.get('appid')}": game for game in installed_games()}
         try:
             names, podman = GameLauncher.running_containers(strict=True), True
         except OSError as e:
             print(f"[FrameLoad] Stopping all games: {e}")
-            running = running_games(list(games.values()))
-            names, podman = [name for name, game in games.items() if game in running], False
+            names, podman = [name for name, game in games.items() if GameLauncher.launcher_runs(game)], False
         from . import sessions
         if by:
             for name in names:

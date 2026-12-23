@@ -95,8 +95,8 @@ class Uninstaller:
             from . import sessions
             sessions.mark_stop(package_name, "frameload", "uninstall", "It was uninstalled.")
             try:
-                subprocess.run(["podman", "kill", f"lepton-steamlaunch-{appid}"], capture_output=True)
-            except OSError:
+                subprocess.run(["podman", "kill", f"lepton-steamlaunch-{appid}"], capture_output=True, timeout=20)
+            except (OSError, subprocess.SubprocessError):  # a podman that hangs must not hold the uninstall up for ever
                 pass
 
         # 2. Back up the saves first when asked. The player was told they are kept, so a backup that
@@ -284,12 +284,13 @@ class Uninstaller:
         if purge_games:
             # Stop any running Lepton game containers
             try:
-                out = subprocess.run(["podman", "ps", "-a", "--format", "{{.Names}}"], capture_output=True, text=True)
+                out = subprocess.run(["podman", "ps", "-a", "--format", "{{.Names}}"], capture_output=True, text=True,
+                                     timeout=30)
                 for line in out.stdout.splitlines():
                     name = line.strip()
                     if name.startswith("lepton-steamlaunch-"):
-                        subprocess.run(["podman", "rm", "-f", name], capture_output=True)
-            except OSError:
+                        subprocess.run(["podman", "rm", "-f", name], capture_output=True, timeout=30)
+            except (OSError, subprocess.SubprocessError):
                 pass
 
             # Uninstall every game, then delete the library folders of all drives except what has to stay

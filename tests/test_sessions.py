@@ -20,7 +20,7 @@ from unittest.mock import patch
 from frameload import __version__
 from frameload.installer import lepton_quest
 from frameload.installer.lepton_quest import LAUNCH_SCRIPT_TEMPLATE, LeptonInstaller
-from frameload.manager import migrate, sessions
+from frameload.manager import compat_reports, migrate, sessions
 from frameload.manager.installed import InstalledManager
 from frameload.manager.launcher import GameLauncher
 from frameload.server import FrameLoadApiHandler
@@ -616,6 +616,10 @@ class TestRecords(SessionCase):
         record = sessions.finalize(PKG)
         self.assertEqual((record["outcome"], record["duration"]), ("quit", 0))
         self.assertEqual(record["cause"], "It closed normally.")
+        self.assertFalse(compat_reports.says_something(record))  # nobody knows how long it ran
+        self.session([START_PROC, PACING], rc=1, length=3 * 365 * 86400, ago=5)  # it drew: it did not fail to start
+        record = sessions.finalize(PKG)
+        self.assertEqual((record["outcome"], record["popup"]), ("quit", False))
 
     def test_a_first_start_with_the_clock_ahead_does_not_silence_every_session(self):
         self.records_since(time.time() + 90 * 86400)

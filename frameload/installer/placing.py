@@ -121,27 +121,26 @@ def runs(dep: Dict[str, Any]) -> bool:
     """is_running for an app whose record is known."""
     from ..manager.guard import running_games
     base = dep.get("base") or dep.get("anchor") or ""
-    return bool(running_games([{"package": dep.get("package"), "base": base}])) or _runs(base, dep.get("appid"))
+    return bool(running_games([{"package": dep.get("package"), "base": base}])) or _runs(base, dep.get("appid"), dep.get("package"))
 
 
 def require_closed(dep: Dict[str, Any]) -> None:
     """Raises GameRunning while an installed Windows or Linux app runs. FrameLoad cannot end one as it ends a container
     (the program would lose what it has not saved), and its files must not go or move away under it."""
     base = dep.get("base") or dep.get("anchor") or ""
-    if dep.get("kind", "quest") not in ("quest", "flat") and _runs(base, dep.get("appid")):
+    if dep.get("kind", "quest") not in ("quest", "flat") and _runs(base, dep.get("appid"), dep.get("package")):
         raise GameRunning(dep.get("title") or dep["package"], dep["package"])
 
 
-def _runs(base: str, appid: Any) -> bool:
+def _runs(base: str, appid: Any, package: Any) -> bool:
     """Whether an app runs that holds no launch lock: its launcher is FramePort's or an old one (then its container
     tells), or it is a Windows or Linux app (then its processes have the folder that launch.sh gave them)."""
     if os.path.isdir(os.path.join(base, "lepton-app")):
         from ..manager.launcher import CONTAINER_PREFIX, GameLauncher
         try:
             return bool(appid) and f"{CONTAINER_PREFIX}{appid}" in GameLauncher.running_containers(strict=True)
-        except OSError:
-            # podman does not answer. A launcher without a lock leaves nobody who knows, so the game stays as it is.
-            return bool(appid) and bool(shutil.which("podman")) and GameLauncher.launcher_runs({"base": base}) is not False
+        except OSError:  # podman does not answer
+            return bool(GameLauncher.launcher_runs({"base": base, "package": package}))
     return program_runs(base)
 
 
@@ -293,7 +292,7 @@ def launch_lock(place: Target, package: str, text: str = UPDATING, wait: float =
             lock = open(os.path.join(place.base, LAUNCH_LOCK), "ab", buffering=0)
     try:
         end = time.monotonic() + wait
-        while _is_held(lock) or (place.record and _runs(place.base, place.record.get("appid"))):
+        while _is_held(lock) or (place.record and _runs(place.base, place.record.get("appid"), package)):
             if time.monotonic() >= end:
                 raise GameRunning(place.title, package)
             time.sleep(0.2)

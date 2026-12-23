@@ -62,7 +62,8 @@ _RULES: Tuple[Tuple["re.Pattern[str]", str], ...] = tuple((re.compile(p, re.I), 
      r"\1<serial>"),
 ))
 
-EMAIL_RE = re.compile(r"(?<![\w.+-])[\w.+-]{1,64}(?:@|%40)(?!\d+\.\d)(?:[\w-]{1,63}\.){1,8}([A-Za-z]{2,24})(?![\w-])")
+# Not a piece of system@framework@boot.oat, how Android writes a path into a file name: a backtrace names such files.
+EMAIL_RE = re.compile(r"(?<![\w.+@-])[\w.+-]{1,64}(?:@|%40)(?!\d+\.\d)(?:[\w-]{1,63}\.){1,8}([A-Za-z]{2,24})(?![\w@-])")
 # aa:bb:cc:dd:ee:ff, with - or _ too, and the eight parts of an EUI-64
 MAC_RE = re.compile(r"(?<![0-9A-Za-z])[0-9A-Fa-f]{2}([:_-])[0-9A-Fa-f]{2}(?:\1[0-9A-Fa-f]{2}){4}"
                     r"(?:\1[0-9A-Fa-f]{2}\1[0-9A-Fa-f]{2})?(?!\1[0-9A-Fa-f]{2}(?![0-9A-Za-z]))(?![0-9A-Za-z])")

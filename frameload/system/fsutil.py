@@ -164,6 +164,27 @@ def podman() -> Optional[str]:
     return shutil.which("podman")
 
 
+PODMAN_ANSWERS = 60  # seconds: podman that takes longer to do nothing hangs, which holds for as long again
+_podman_looked: Tuple[float, bool] = (-1e9, True)
+
+
+def _podman_hangs(exe: str) -> bool:
+    """Whether podman does nothing at all (its storage is locked). A backup or a copy has hours, or no time limit: the
+    game could not be played, updated or uninstalled until FrameLoad is restarted."""
+    global _podman_looked
+    if time.monotonic() - _podman_looked[0] >= PODMAN_ANSWERS:
+        hangs = False
+        try:
+            subprocess.run([exe, "unshare", "true"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=PODMAN_ANSWERS)
+        except subprocess.TimeoutExpired:
+            hangs = True
+        except OSError:
+            pass  # the command itself will say it
+        _podman_looked = (time.monotonic(), hangs)
+    return _podman_looked[1]
+
+
 def unshare(args: List[str], timeout: float = 3600, tick: Optional[Callable[[], None]] = None) -> Tuple[int, str]:
     """Runs a command inside the user's podman namespace. Returns (exit code, output). File names in the output
     that are not UTF-8 come the way os.fsdecode() writes them.
@@ -173,6 +194,8 @@ def unshare(args: List[str], timeout: float = 3600, tick: Optional[Callable[[], 
     exe = podman()
     if not exe:
         return 127, "podman is not available"
+    if (tick or timeout > PODMAN_ANSWERS) and _podman_hangs(exe):
+        return 1, "podman does not answer. Restart the headset, then try again"
     try:
         proc = subprocess.Popen([exe, "unshare"] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 encoding="utf-8", errors="surrogateescape", start_new_session=True)
@@ -242,13 +265,17 @@ def is_in_use(folder: str) -> bool:
         os.close(fd)
 
 
+# What Lepton gives a game's container to write in. The game cannot replace these folders themselves: one that is a link
+# (to a card, for the room there) is the player's.
+GAME_ROOTS = ("lepton-data", "lepton-data/external", "lepton-data/internal", "lepton-app", "lepton-app/obb")
+
+
 def leads_out(path: str, game_folder: str) -> bool:
     """Whether something in a game's data really lies outside of it. A game can make links in its data: they lead
     somewhere in its container, and somewhere else on the headset, where FrameLoad may write and the game may not.
-    game_folder: the one with lepton-data and lepton-app, which are out of the game's reach themselves."""
+    game_folder: the one with lepton-data and lepton-app."""
     real = os.path.realpath(path) + os.sep
-    return not any(real.startswith(os.path.realpath(os.path.join(game_folder, part)) + os.sep)
-                   for part in ("lepton-data", "lepton-app"))
+    return not any(real.startswith(os.path.realpath(os.path.join(game_folder, part)) + os.sep) for part in GAME_ROOTS)
 
 
 def copy_leads_out(source: str, dest: str, game_folder: str) -> str:

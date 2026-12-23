@@ -103,9 +103,10 @@ class TestStopping(SessionCase):
         self.assertEqual(GameLauncher.stop(PKG)["message"], "It is not running.")
         self.assertEqual(GameLauncher.stop_all(), {"success": True, "stopped": 0, "running": 0})
         self.assertEqual(GameLauncher.show(PKG)["error"], "Test Game is not running.")
-        # A launcher of FramePort's takes no lock: then nobody knows, and it says so.
-        self.write("launch.sh", "#!/bin/bash\nlepton start\n")
-        self.assertFalse(GameLauncher.stop(PKG)["success"])
+        # A launcher of FramePort's takes no lock: then the game's own processes tell.
+        with patch.object(launcher.perf, "app_runs", return_value=True):
+            self.assertFalse(GameLauncher.stop(PKG)["success"])
+            self.assertEqual(GameLauncher.stop_all()["running"], 1)
         with patch.dict(self.dep, kind="windows_flat"):  # that has no container: its own processes have told already
             self.assertEqual(GameLauncher.stop(PKG)["message"], "It is not running.")
 

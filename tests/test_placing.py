@@ -346,15 +346,20 @@ class TestRunningGame(LibraryCase):
                 raise OSError("podman does not answer")
             return []
         self.patch(GameLauncher, "running_containers", silent)
-        which = shutil.which
-        self.patch(placing.shutil, "which", lambda name: "/usr/bin/podman" if name == "podman" else which(name))
         self.assertFalse(placing.is_running(PKG))  # FrameLoad's launcher holds a lock while it runs: that tells
-        write(self.folder("launch.sh"), "#!/bin/bash\nlepton start\n")  # FramePort's holds none
+        write(self.folder("launch.sh"), "#!/bin/bash\nlepton start\n")  # FramePort's holds none, the game's process does
+        game = subprocess.Popen(["bash", "-c", f"exec -a {PKG}:unity sleep 60"])
+        self.addCleanup(game.wait)
+        self.addCleanup(game.kill)
+        time.sleep(0.2)
         self.assertTrue(placing.is_running(PKG))
         with self.assertRaises(placing.GameRunning):
             self.install(2)
-        self.patch(placing.shutil, "which", lambda name: None)  # no podman at all, so no game either
-        self.assertFalse(placing.is_running(PKG))
+        game.kill()
+        game.wait()
+        self.install(2)  # a podman that is broken for good must not keep every game of FramePort's as it is
+        StorageManager.move_game(PKG, CARD)
+        self.assertEqual(self.dep(drive=CARD)["version_code"], "2")
 
     def test_a_running_windows_or_linux_app_stays(self):
         script = write(os.path.join(self.tmp, "runner.sh"), "#!/bin/sh\n")

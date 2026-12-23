@@ -150,6 +150,22 @@ class TestReleaseScript(unittest.TestCase):
         with open(kept, encoding="utf-8") as f:
             self.assertEqual((f.read(), os.stat(kept).st_mode & 0o777, sorted(os.listdir(outside))), ("mine", 0o600, ["kept"]))
 
+    def test_what_the_player_keeps_on_a_card(self):
+        """Lepton gives these folders to the game's container, so only the player can have made links of them."""
+        for name in ("lepton-app/obb", "lepton-data/external", "lepton-data", ""):
+            with self.subTest(name):
+                self.setUp()
+                here, card = os.path.join(self.base, name).rstrip("/"), os.path.join(self.tmp, "card")
+                shutil.move(here, card)
+                os.symlink(card, here)
+                self.write(f"{PKG}/a.obb", "obb")
+                self.write("data/b", "b")
+                self.write("install.txt", f"adb shell mkdir /sdcard/source\nadb push data /sdcard/source/\nadb push {PKG} /sdcard/Android/obb/")
+                self.assertEqual(release_script.run(self.release, PKG, self.base)["failed"], [])
+                self.assertTrue(os.path.isfile(self.external("source", "data", "b")))
+                self.assertTrue(os.path.isfile(os.path.join(self.base, "lepton-app", "obb", "a.obb")))
+                self.assertTrue(os.path.islink(here))
+
     def test_release_without_script(self):
         self.assertIsNone(release_script.run(self.release, PKG, self.base))
 

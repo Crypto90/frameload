@@ -250,6 +250,16 @@ class TestInstallAndApply(TuningTestCase):
         with open(mine, encoding="utf-8") as f:
             self.assertEqual(f.read(), "mine\n")
 
+    def test_settings_reach_a_game_whose_shared_files_are_on_a_card(self):
+        pkg = "com.studio.oncard"
+        self.install(pkg, libs=["libframe_settings.so"])
+        here, card = os.path.join(self.anchor_root, pkg, "lepton-data", "external"), os.path.join(self.anchor_root, "card")
+        os.rename(here, card)
+        os.symlink(card, here)
+        TuningManager.save_game_tuning(pkg, {"scale": 1.3})
+        with open(os.path.join(card, "Android", "data", pkg, "files", "framebridge.conf"), encoding="utf-8") as f:
+            self.assertIn("scale=1.30", f.read())
+
     def test_game_requiring_hands_gets_them_automatically(self):
         pkg = "com.studio.handsonly"
         res = self.install(pkg, libs=["libframe_settings.so"], features={"oculus.software.handtracking": True})
