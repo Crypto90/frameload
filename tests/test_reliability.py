@@ -3,6 +3,7 @@ from __future__ import annotations
 import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import errno
+import fcntl
 import hashlib
 import http.client
 import io
@@ -896,6 +897,17 @@ class TestUpdater(TempCase):
         with updates._updating:
             res = updates.UpdateManager.perform_app_update()
         self.assertIn("being updated already", res["error"])
+        # And beside install.sh in a terminal, which would clear away the files this one is about to put in place.
+        _, root = self.updating({}, sums=b"nothing\n")
+        before = self.files(root)
+        terminal = os.open(root, os.O_RDONLY)
+        fcntl.flock(terminal, fcntl.LOCK_EX)
+        res, _ = self.updating(self.NEW)
+        self.assertIn("being updated already", res["error"])
+        self.assertEqual(self.files(root), before)
+        os.close(terminal)
+        for _ in range(2):  # the lock goes with the update
+            self.assertTrue(self.updating(self.NEW)[0]["success"])
 
     def test_update_check_is_cached(self):
         updates._check_cache.update(time=0.0, data=None)

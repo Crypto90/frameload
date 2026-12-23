@@ -4,6 +4,7 @@ import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -246,6 +247,13 @@ class TestGitInstallUpdate(unittest.TestCase):
         return (any(c[0] == "bash" and "--no-restart" in c for c in self.calls),
                 any(c[:2] == ["bash", "-c"] for c in self.calls))
 
+    def test_the_restart_works_in_any_folder(self):
+        with patch.object(updates, "ROOT_DIR", os.path.join(self.tmp, "Bob's $HOME games")):
+            os.rename(self.app, updates.ROOT_DIR)
+            self.assertTrue(UpdateManager.perform_app_update()["success"])
+            command = next(c[2] for c in self.calls if c[:2] == ["bash", "-c"])
+            self.assertEqual(shlex.split(command).count(os.path.join(updates.ROOT_DIR, "run.sh")), 2, command)
+
     def test_local_changes_block_the_update_and_are_named(self):
         self.write(self.app, "run.sh", "echo my own fix\n")
         res = UpdateManager.perform_app_update()
@@ -263,6 +271,22 @@ class TestGitInstallUpdate(unittest.TestCase):
         self.assertTrue(res["success"], res)
         self.assertEqual(self.read_run_sh(), "echo v2")  # the release, not what main holds by now
         self.assertEqual(self.ran(), (True, True))
+
+    def test_a_pull_that_was_cut_off_says_how_to_go_on(self):
+        self.write(self.app, "run.sh", "echo v")  # git was writing the file
+        self.write(os.path.join(self.app, ".git"), "index.lock", "")
+        res = UpdateManager.perform_app_update()
+        self.assertFalse(res["success"])
+        self.assertIn("run.sh", res["error"])
+        self.assertIn("delete that folder and run FrameLoad's install command", res["error"])
+
+    def test_nothing_is_pulled_onto_a_drive_that_is_almost_full(self):
+        """git would stop half-way, with some new files, some old ones and some cut off."""
+        with patch.object(updates.shutil, "disk_usage", return_value=MagicMock(free=3_000_000)):
+            res = UpdateManager.perform_app_update()
+        self.assertFalse(res["success"])
+        self.assertIn("almost full. Nothing was changed.", res["error"])
+        self.assertEqual((self.git(self.app, "rev-parse", "HEAD"), self.ran()), (self.old_head, (False, False)))
 
     def test_a_shallow_clone_gets_the_release_too(self):
         """install.sh clones with --depth 1."""

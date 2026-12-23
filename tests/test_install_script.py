@@ -490,6 +490,23 @@ class TestOneLineInstaller(ScriptCase):
         self.assertEqual(sorted(os.listdir(self.app)), ["frameload", *SCRIPTS])
         self.assertEqual(self.running()[0], "1.0.1")
 
+    def test_one_update_at_a_time(self):
+        self.write("home/no-systemd", "")  # run.sh starts the server: it must not keep the lock
+        self.release("1.0.1")
+        self.one_liner()
+        self.release("1.0.2")
+        self.write(os.path.join(self.app, ".frameload-update.abc123", "new", "run.sh"), "the dashboard's updater put it here")
+        folder = os.open(self.app, os.O_RDONLY)  # and it locks the folder (manager/updates.py)
+        fcntl.flock(folder, fcntl.LOCK_EX)
+        code, out = self.one_liner()
+        self.assertNoSuccess(code, out)
+        self.assertIn("is being updated already", out)
+        self.assertTrue(os.path.exists(os.path.join(self.app, ".frameload-update.abc123", "new", "run.sh")))
+        os.close(folder)
+        for _ in range(2):
+            code, out = self.one_liner()
+            self.assertEqual((code, self.running()[0]), (0, "1.0.2"), out)
+
 
 @unittest.skipUnless(shutil.which("git"), "needs git")
 class TestGitInstall(ScriptCase):
@@ -566,6 +583,7 @@ class TestGitInstall(ScriptCase):
         self.assertNoSuccess(code, out)
         self.assertIn("would be overwritten by merge", out)
         self.assertIn("FrameLoad was not updated", out)
+        self.assertIn(f"delete the folder {self.app} and run this again", out)
         self.assertEqual(self.read(self.app, "notes.txt"), "my own change")
         self.assertEqual(self.git("stash", "list", cwd=self.app), "")
         self.assertEqual(self.git("rev-parse", "--short", "HEAD", cwd=self.app), self.first)
@@ -577,6 +595,28 @@ class TestGitInstall(ScriptCase):
         self.assertNoSuccess(code, out)
         self.assertIn("origin.git", out)
         self.assertEqual(self.running(), before)
+
+    def test_nothing_is_pulled_onto_a_drive_that_is_almost_full(self):
+        """git would stop half-way, with some new files, some old ones and some cut off."""
+        self.publish("1.0.1")
+        self.write("stubs/df", "#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\n"
+                               "echo '/dev/nvme0n1p8 900000 896000 4000 100% /home'\n", 0o755)
+        code, out = self.one_liner()
+        self.assertNoSuccess(code, out)
+        self.assertIn("almost full. Nothing was changed.", out)
+        self.assertEqual(self.git("rev-parse", "--short", "HEAD", cwd=self.app), self.first)
+        self.assertEqual(self.running()[0], "1.0.0")
+
+    def test_the_file_of_a_release_updates_with_git_too(self):
+        """frameload-installer.sh over it would leave files that git takes for changes made by hand, and refuse every update."""
+        build = load_build_release()
+        with patch.object(build, "DIST_DIR", self.www), contextlib.redirect_stdout(io.StringIO()):
+            installer = build.create_self_extracting_installer(self.release("1.0.1"))
+        second = self.publish("1.0.1")
+        code, out = self.run_bash(installer)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"Updated the files from FrameLoad 1.0.0 ({self.first}) to 1.0.1 ({second})", out)
+        self.assertEqual(self.git("status", "--porcelain", cwd=self.app), "")
 
 
 class TestWhatRunsAfterwards(ScriptCase):
@@ -862,6 +902,28 @@ class TestReleaseInstaller(ScriptCase):
         self.assertNoSuccess(code, out)
         self.assertIn("not downloaded completely", out)
         self.assertIn('"1.0.0"', self.read(self.app, "frameload", "__init__.py"))
+
+    def test_a_full_drive_changes_nothing(self):
+        self.program(self.app, "1.0.0", files={"frameload/gone.py": ""})
+        path = self.installer("1.0.1")
+        files = {name: self.read(self.app, name) for name in PROGRAM}
+        self.write("stubs/tar", f"""#!/bin/bash
+# The drive fills up while the program is unpacked: half of it is there, one file is cut off.
+{shutil.which("tar")} "$@" || exit
+[[ "$*" == *" install.sh" ]] && exit
+rm -f "${{@: -1}}"/run.sh; : > "${{@: -1}}/frameload/cli.py"; echo "tar: No space left on device" >&2; exit 2
+""", 0o755)
+        code, out = self.run_bash(path)
+        self.assertNoSuccess(code, out)
+        self.assertIn("Nothing was changed. Check the free space on the drive", out)
+        self.assertEqual({name: self.read(self.app, name) for name in PROGRAM}, files)
+        self.assertEqual(sorted(os.listdir(self.app)), ["frameload", *SCRIPTS])
+
+        os.remove(os.path.join(self.tmp, "stubs", "tar"))
+        code, out = self.run_bash(path)  # room again: the new program, without files of the old one
+        self.assertEqual(code, 0, out)
+        self.assertIn('"1.0.1"', self.read(self.app, "frameload", "__init__.py"))
+        self.assertFalse(os.path.exists(os.path.join(self.app, "frameload", "gone.py")))
 
 
 class TestKill(ScriptCase):

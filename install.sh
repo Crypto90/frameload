@@ -62,10 +62,15 @@ put_back() {
     done
 }
 
-# Downloads the latest release into $WORK/new, checked against the release's SHA256SUMS.
+# Downloads the latest release into $WORK/new, checked against the release's SHA256SUMS. frameload-installer.sh brings its
+# release along, in $FRAMELOAD_RELEASE_ARCHIVE.
 # $1: "new" for a first install. Only then FrameLoad's main branch will do when no release can be had.
 download_release() {
     local line name space="free space on the drive, then run this again."
+    if [[ -n "${FRAMELOAD_RELEASE_ARCHIVE:-}" ]]; then
+        tar -xzf "$FRAMELOAD_RELEASE_ARCHIVE" -C "$WORK/new" || fail "The release could not be unpacked. Nothing was changed. Check the $space"
+        return
+    fi
     line="$(curl -fsSL "$REPO_URL/releases/latest/download/SHA256SUMS" || true)"
     line="$(grep -m1 -E '^[0-9a-f]{64} [ *]frameload-v[^ /]+-standalone\.tar\.gz$' <<< "$line" || true)"
     name="${line:66}"
@@ -91,7 +96,7 @@ install_files() {
         fail "FrameLoad cannot write to $target. Check the free space on the drive."
     trap 'rm -rf "$WORK"' EXIT
 
-    if [[ "$2" != "new" ]]; then
+    if [[ "$2" != "new" || -n "${FRAMELOAD_RELEASE_ARCHIVE:-}" ]]; then
         download_release update
     elif ! which git >/dev/null 2>&1 || ! git clone --depth 1 "$REPO_URL.git" "$WORK/new" 2>/dev/null; then
         say "Fetching latest FrameLoad release archive from GitHub..."
@@ -128,33 +133,49 @@ install_files() {
 if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/frameload/cli.py" ]]; then
     APP_TARGET="${FRAMELOAD_INSTALL_DIR:-$HOME/Applications/FrameLoad}"
     mkdir -p "$APP_TARGET"
+    # One at a time: the dashboard's updater (manager/updates.py) locks the folder, too. 8<&- keeps the lock from curl, git
+    # and the server: it must not outlast this script.
+    exec 8< "$APP_TARGET"
+    flock -n 8 || fail "FrameLoad is being updated already. Wait until that is done, then run this again."
     # An update that was cut off (empty battery, kill)
     put_back "$APP_TARGET" || fail "The last update was cut off, and its files could not be put back into $APP_TARGET."
     rm -rf "$APP_TARGET"/.frameload-update.??????
     BEFORE="$(describe "$APP_TARGET")"
 
     if [[ -e "$APP_TARGET/.git" ]]; then
-        say "Updating FrameLoad ${BEFORE:+$BEFORE }in $APP_TARGET with git..."
+        say "Updating FrameLoad ${BEFORE:+$BEFORE }in $APP_TARGET with git${FRAMELOAD_RELEASE_ARCHIVE:+, as it was installed}..."
+        # git replaces the files one by one. On a full drive it stops half-way, and then refuses every other update.
+        FREE_KB="$(df -Pk "$APP_TARGET" 2>/dev/null | awk 'NR == 2 {print $4}' || true)"
+        if [[ "$FREE_KB" =~ ^[0-9]+$ ]] && (( FREE_KB < 51200 )); then
+            fail "The drive is almost full. Nothing was changed. Free at least 50 MB, then run this again."
+        fi
         # Files changed by hand are never stashed or overwritten: git refuses, and its message says which.
-        if ! OUTPUT="$(git -C "$APP_TARGET" pull --ff-only origin main 2>&1)"; then
+        if ! OUTPUT="$(git -C "$APP_TARGET" pull --ff-only origin main 2>&1 8<&-)"; then
             printf '%s\n' "$OUTPUT" >&2
-            fail "FrameLoad was not updated, see git's message above. Your files in $APP_TARGET are as they were."
+            err "FrameLoad was not updated, see git's message above."
+            fail "If it names files that you have not changed yourself, delete the folder $APP_TARGET and run this again. Your games, saves and settings are not in it."
         fi
         [[ -f "$APP_TARGET/frameload/cli.py" ]] || \
             fail "Program files are missing in $APP_TARGET. 'git -C \"$APP_TARGET\" status' lists them, 'git -C \"$APP_TARGET\" checkout -- .' brings them back."
     elif is_frameload "$APP_TARGET"; then
-        say "Updating FrameLoad ${BEFORE:+$BEFORE }in $APP_TARGET to the latest release..."
-        install_files "$APP_TARGET" update
+        if [[ -n "${FRAMELOAD_RELEASE_ARCHIVE:-}" ]]; then
+            say "Replacing FrameLoad ${BEFORE:+$BEFORE }in $APP_TARGET..."
+        else
+            say "Updating FrameLoad ${BEFORE:+$BEFORE }in $APP_TARGET to the latest release..."
+        fi
+        install_files "$APP_TARGET" update 8<&-
     elif [[ -n "$(ls -A "$APP_TARGET")" ]]; then
         fail "$APP_TARGET holds other files, but no FrameLoad. Nothing was changed. Move them away, or give an empty folder with FRAMELOAD_INSTALL_DIR."
     else
         say "Bootstrapping FrameLoad into $APP_TARGET..."
-        install_files "$APP_TARGET" new
+        install_files "$APP_TARGET" new 8<&-
     fi
 
     AFTER="$(describe "$APP_TARGET")"
     if [[ -z "$BEFORE" ]]; then
         ok "Downloaded FrameLoad $AFTER"
+    elif [[ "$BEFORE" == "$AFTER" && -n "${FRAMELOAD_RELEASE_ARCHIVE:-}" ]]; then
+        ok "FrameLoad $AFTER was installed already"
     elif [[ "$BEFORE" == "$AFTER" ]]; then
         ok "FrameLoad $AFTER is the newest version"
     else
@@ -164,6 +185,8 @@ if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/frameload/cli.py" ]]; then
     chmod +x "$APP_TARGET/install.sh" "$APP_TARGET/run.sh"
     cd "$APP_TARGET"
     export FRAMELOAD_PREVIOUS_VERSION="$BEFORE"
+    unset FRAMELOAD_RELEASE_ARCHIVE
+    exec 8<&-
     exec bash "$APP_TARGET/install.sh" "$@" < /dev/null  # the rest of a piped script is not its input
 fi
 
