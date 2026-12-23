@@ -723,6 +723,25 @@ class TestFreezeGuard(Case):
         self.assertTrue(events[0]["stopped"])
         self.assertEqual(calls, ["kill", "ps"])  # no log, no thread dump, no question first
 
+    def test_a_podman_that_hangs_does_not_keep_the_guard_from_looking(self):
+        waits, threads = threading.Event(), []
+
+        def beside(target, *args, **kwargs):
+            threads.append(threading.Thread(target=target, args=args, kwargs=kwargs, daemon=True))
+            threads[-1].start()
+        with patch.object(FreezeGuard, "run_async", side_effect=beside), \
+                patch.object(guard, "apply_memory_limit", side_effect=lambda name, total: (waits.wait(20), "")[1]) as limit:
+            self.ticks(1000, 1020)
+            self.assertEqual(limit.call_count, 1)  # and it is not asked again meanwhile
+            self.assertEqual(FreezeGuard.sessions["com.game.a"]["limit"], "")  # still waiting for podman
+            self.write("proc/meminfo", "MemTotal: 16000000 kB\nMemAvailable: 100000 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")
+            self.ticks(1022, 1022)
+            self.assertEqual(self.stopped, ["com.game.a"])
+            waits.set()
+            for thread in threads:
+                thread.join(5)
+        self.assertEqual(FreezeGuard.sessions["com.game.a"]["limit"], "applied")
+
     def test_only_a_containers_own_cgroup_is_killed(self):
         self.make_cgroup(scope="app-steam.scope")  # podman without cgroups: the game is in Steam's
         self.assertFalse(guard.kill_cgroup(self.cgroup))

@@ -525,6 +525,17 @@ class FreezeGuard:
         samples.append((now, ns))
 
     @staticmethod
+    def _limit(name: str, session: Dict[str, Any], total: int) -> None:
+        """Limits a game's memory (not with total 0) and looks up its cgroup. Beside the tick: podman can take half a minute
+        when memory is short, and that is when the guard has to look."""
+        try:
+            if total:
+                session["limit"] = apply_memory_limit(name, total) or "applied"
+            session["cgroup"] = container_cgroup(name)
+        finally:
+            session["limiting"] = False
+
+    @staticmethod
     def _wait_again(session: Dict[str, Any], now: float) -> None:
         """Nothing could be drawn until now: the wait for a new picture starts again."""
         for clock in ("last_frame", "gpu_active_at"):
@@ -769,13 +780,9 @@ class FreezeGuard:
             # Lepton creates the container a few seconds into the launch: keep trying for a minute.
             limit = cfg["memory_limit"] and session["limit"] != "applied"
             if mem and (limit or not session.get("cgroup")) and 4 < now - session["started"] < 75 \
-                    and now - session["limit_at"] >= 5:
-                session["limit_at"] = now
-                name = f"{CONTAINER_PREFIX}{game['appid']}"
-                if limit:
-                    error = apply_memory_limit(name, mem["total"])
-                    session["limit"] = "applied" if not error else error
-                session["cgroup"] = container_cgroup(name)
+                    and now - session["limit_at"] >= 5 and not session.get("limiting"):
+                session["limit_at"], session["limiting"] = now, True
+                cls.run_async(cls._limit, f"{CONTAINER_PREFIX}{game['appid']}", session, mem["total"] if limit else 0)
             if session.get("cgroup"):
                 kills = _cgroup_value(session["cgroup"], "memory.events", "oom_kill")
                 if kills is not None:
