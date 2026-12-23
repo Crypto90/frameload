@@ -699,6 +699,28 @@ class TestWebsite(unittest.TestCase):
         self.assertIn(left.encode(), self.call("/api/v1/compat.php?packages=" + left)[1])
         self.assertIn("Not on the list for lack of room", self.admin())
 
+    def test_tens_of_thousands_of_made_up_games_leave_the_list_standing(self):
+        self.start(options=("-d", "memory_limit=128M"))
+        self.call("/")
+        now = int(time.time())
+        db = sqlite3.connect(os.path.join(self.data, "frameload.sqlite"))
+        games = [(f"org.junk{n}.game", f"Junk {n}") for n in range(40000)] + [("org.liked.game", "Liked"), ("org.approved.game", "A")]
+        db.executemany(f"INSERT INTO games (package, title, updated_at) VALUES (?, ?, {now})", games)
+        db.execute("UPDATE games SET state = 'approved' WHERE package = 'org.approved.game'")
+        db.executemany("INSERT INTO reports (package, version_code, install_hash, ip_hash, session_end, outcome, rating, "
+                       f"duration, drew, created_at) VALUES (?, '3', ?, 'i', {now}, 'quit', 'working', 600, 1, {now - 90000})",
+                       [(package, h) for package, _ in games[:40000] for h in "abc"] + [("org.liked.game", h) for h in "abcd"])
+        db.execute("UPDATE meta SET value = 'x' WHERE key = 'list_version'")
+        db.commit()
+        db.close()
+        status, answer = self.call("/api/v1/compat.php")
+        self.assertEqual(status, 200)
+        listed = json.loads(answer)["games"]
+        self.assertLessEqual({TEAM, "org.liked.game", "org.approved.game"}, set(listed))
+        self.assertLessEqual(len(listed), 5000)
+        for path in ("/", "/sitemap.php", "/game.php?package=org.junk39999.game"):
+            self.assertEqual(self.call(path)[0], 200, path)
+
     def test_the_hourly_limits_know_a_connection_not_an_address(self):
         self.config("'reports_per_hour_per_ip' => 3, 'icon_uploads_per_hour_per_ip' => 2, 'trusted_proxies' => ['127.0.0.1']")
         self.start()

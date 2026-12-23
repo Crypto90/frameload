@@ -533,7 +533,9 @@ class TestApi(MirrorCase):
         for path, body in (("/api/mirrors/enabled", {"enabled": False}), ("/api/mirrors/clear", {})):
             for key, task in tasks.items():
                 task.status = before[key]
-            with patch.object(downloader, "tasks", tasks):
+            # Without the worker of an earlier test, which would take the queued one.
+            with patch.object(downloader, "_next_task", side_effect=lambda: time.sleep(0.05)), \
+                    patch.object(downloader, "tasks", tasks):
                 answer = self.call("POST", path, body)[1]
             self.assertEqual(answer["canceled_downloads"], 3)
             self.assertEqual([tasks[t].status for t in ("m1", "m2", "m3", "m4", "a1")],

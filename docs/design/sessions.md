@@ -11,7 +11,7 @@ Whether it drew comes from the guard or from a FrameBridge line in launch.log or
 
 Copy Log uses `navigator.clipboard` in a secure context, else a selection of a hidden `div.copy-buffer` and `execCommand("copy")` inside the click: never a text field (the Steam keyboard opens on focus).
 
-`report_text` goes through `system/privacy.redact` (the only one: every log or report that leaves the headset uses it, also the GitHub issue's own lines, FrameLoad's log and `frameload doctor`; `keep=` protects the game's version; a new pattern needs a sample in tests/test_privacy.py, and one of what must stay) and stays under 60,000 characters. A long launch.log is only read through `sessions.cut_log`.
+`report_text` goes through `system/privacy.redact` (the only one: every log or report that leaves the headset uses it, also the GitHub issue's own lines, FrameLoad's log and `frameload doctor`; `keep=` protects the game's version; a new pattern needs a sample in tests/test_privacy.py, and one of what must stay) and stays under 60,000 characters. A long launch.log is only read through `sessions.cut_log` (the next start empties the file, also while it is read).
 
 A session that cannot be judged gets a short record (`outcome: unknown`), so it is never tried every 30 s; when not even that can be written, after 30 s, 5 min, 1 h. Its end can come from the guard (`source: guard`) when the launcher could not note it. Times more than an hour ahead of the clock count as wrong; `/api/sessions/save` writes the full one to `~/Downloads` and is headset-only.
 

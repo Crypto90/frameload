@@ -160,15 +160,15 @@ class TestRedact(unittest.TestCase):
     def test_a_long_log_takes_no_time(self):
         lines = ["10-15 12:34:56.123  1234  1250 I Unity: loading asset_%d from /home/marlene/x token" % i for i in range(20000)]
         blobs = ["A1b2" * 100000, "a." * 100000, "12:" * 100000, "password" * 20000, "1-" * 100000, "/" * 100000, "token=" * 20000]
-        begun = time.perf_counter()
+        begun = time.process_time()  # its own work: the machine can be busy with other tests
         privacy.redact("\n".join(lines + blobs))
-        self.assertLess(time.perf_counter() - begun, 6)
+        self.assertLess(time.process_time() - begun, 6)
 
     def test_a_line_without_spaces_takes_no_time_either(self):
         for piece in ("token=", "session_id:", "password=", "serial=", "android_id=", "a.b@", "ab:", "/home/", "eyJaaaaaaaaaa."):
-            begun = time.perf_counter()
+            begun = time.process_time()
             privacy.redact(piece * (100_000 // len(piece)))  # what a game writes is not ours
-            self.assertLess(time.perf_counter() - begun, 3, piece)
+            self.assertLess(time.process_time() - begun, 3, piece)
 
     def test_it_is_the_one_every_report_uses(self):
         self.assertIs(sessions.redact, privacy.redact)

@@ -235,6 +235,28 @@ class TestCompatReports(unittest.TestCase):
             self.assertEqual(len(self.sent), 2)
             self.assertFalse(os.path.exists(compat_reports.UNSENT_FILE))
 
+    def test_sharing_goes_off_on_a_full_drive_too(self):
+        compat_reports.save_settings({"share": True})
+        compat_reports._write_unsent([{"package": PKG, "session_end": int(time.time())}])
+        held = {}
+        self.config.hold = lambda section, **values: held.update({section: values}) or self.config.raw[section].update(values)
+        full = compat_reports.SettingsNotSaved("The drive is full")
+        with patch.object(type(self.config), "__setitem__", side_effect=full):
+            with self.assertRaisesRegex(compat_reports.SettingsNotSaved, "no longer shared.*after a restart"):
+                compat_reports.save_settings({"share": False})
+            self.assertEqual(held, {"compat": {"share": False}})
+            self.assertFalse(compat_reports.settings()["share"])
+            self.assertFalse(os.path.exists(compat_reports.UNSENT_FILE))
+            with self.assertRaisesRegex(compat_reports.SettingsNotSaved, "The drive is full"):
+                compat_reports.save_settings({"share": True})  # switching it on needs the drive
+
+    def test_an_answer_that_is_not_the_sites(self):
+        compat_reports.save_settings({"share": True})
+        with patch.object(compat_reports, "_urlopen", return_value=FakeResponse(b"[]")), \
+                patch("frameload.manager.tuning.TuningManager.effective_settings", return_value={}):
+            self.assertIsNone(compat_reports.send(record(), {"package": PKG}))
+        self.assertEqual(len(compat_reports._unsent()), 1)
+
     def test_a_report_does_not_fetch_the_list_again(self):
         compat_reports.save_settings({"share": True})
         dep = self.write_art("full")

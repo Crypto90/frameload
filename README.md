@@ -164,7 +164,7 @@ curl -fsSL https://raw.githubusercontent.com/Crypto90/frameload/main/install.sh 
 
 This puts FrameLoad in `~/Applications/FrameLoad` and sets it up. It makes a git checkout when git is available, and otherwise downloads the latest release. Run it again to update or repair FrameLoad (see [Updating](#-updating)).
 
-**Or with the release installer.** It needs no git. Run it as a file, not through a pipe:
+**Or with the release installer.** It needs no git (a FrameLoad that was installed with git it updates with git). Run it as a file, not through a pipe:
 
 ```bash
 curl -fsSLO https://github.com/Crypto90/frameload/releases/latest/download/frameload-installer.sh
@@ -211,12 +211,12 @@ FrameLoad opens exactly one window, and closing that window closes it. The servi
 
 FrameLoad checks GitHub at most every six hours; **Check for Updates** under System → FrameLoad Updates checks right away. When a new version is out, an **Update** chip appears in the header and a banner on top.
 
-To install it, press **Review & Update** in the banner (or the **Update** chip) and then **Update and Restart**, or press **Update Now** under System → FrameLoad Updates. The page opens the new version as soon as it answers. While a game runs or is being moved to another drive, FrameLoad does not update, because that restarts it. Your games, settings and save backups are not touched.
+To install it, press **Review & Update** in the banner (or the **Update** chip) and then **Update and Restart**, or press **Update Now** under System → FrameLoad Updates. The page opens the new version as soon as it answers. While a game or app runs, or a game is being moved to another drive, FrameLoad does not update, because that restarts it. Your games, settings and save backups are not touched.
 
-- **A git install** pulls the new release's tag with `git pull`. If files you changed in the FrameLoad folder are in the way, the update stops and names them; nothing is stashed or overwritten.
+- **A git install** pulls the new release's tag with `git pull`. It needs 50 MB of free space. If files you changed in the FrameLoad folder are in the way, the update stops and names them; nothing is stashed or overwritten. If it names files you never changed, delete the folder `~/Applications/FrameLoad` and install again: your games, saves and settings are not in it.
 - **A release install** downloads the new release, checks it against the release's `SHA256SUMS` and puts it together beside the installed files. Only a complete one takes their place; if anything fails, the installed version stays as it was. Your own files in the FrameLoad folder stay.
 
-**From a terminal**, run the command from [Install](#-install) again. It updates a git install with `git pull` from `main`, which can be ahead of the latest release, and any other with the latest release. `frameload-installer.sh`, or `git pull` followed by `bash ~/Applications/FrameLoad/install.sh`, do the same. If a game is running, the new version is installed but the old one keeps running until you close the game and run `bash ~/Applications/FrameLoad/install.sh`, or restart the headset.
+**From a terminal**, run the command from [Install](#-install) again. It updates a git install with `git pull` from `main`, which can be ahead of the latest release, and any other with the latest release. `frameload-installer.sh`, or `git pull` followed by `bash ~/Applications/FrameLoad/install.sh`, do the same. If a game or app is running, or a game is being moved to another drive, the new version is installed but the old one keeps running until that is done and you run `bash ~/Applications/FrameLoad/install.sh`, or restart the headset.
 
 ---
 
@@ -402,7 +402,7 @@ FrameLoad opens a **What happened** window when a game:
 
 It names the cause in plain words (for example "It crashed (SIGSEGV) in thread RenderThread, inside the headset's graphics driver (libgallium_dri.so)") and shows the log lines that say so. The window waits until no other dialog is open and no game is running, and it comes back later if FrameLoad was closed at the time. Normal quits, Steam's Exit game and your own **Stop** are recorded without a window.
 
-- **Copy Log** copies a report for a bug report or a forum post: what happened, the game and FrameLoad versions, SteamOS, Lepton, memory, the crash backtrace and the end of the log. What FrameLoad recognises as personal is removed: your home folder, user and host name, network, hardware and e-mail addresses, Steam and other account ids, serial numbers, Wi-Fi names, tokens and passwords. It knows patterns, so something a game writes in a form of its own can remain: look through the text before you post it.
+- **Copy Log** copies a report for a bug report or a forum post: what happened, the game and FrameLoad versions, SteamOS, Lepton, memory, the crash backtrace and the end of the log. What FrameLoad recognises as personal is removed: your home folder, user and host name, network, hardware and e-mail addresses, account names, Steam and other account ids, serial numbers, Wi-Fi names, tokens and passwords. It knows patterns, so something a game writes in a form of its own can remain: look through the text before you post it.
 - **Save Log** saves the full report: on the headset to `~/Downloads`, on a phone or PC as a download.
 - **Open Launch Log** shows the log of that session. FrameLoad keeps a copy, because the next start erases it.
 - **Send to GitHub** (only once a token is set, see below) turns the report into a GitHub issue with one press.
@@ -476,9 +476,9 @@ The folders are made writable for the container. Whether a game loads them is up
 **Backup Saves** on a game's page writes `~/.local/share/frameload/backups/<package>_save_<date>_<time>.tar.gz`. It holds the app's private storage (`internal/`), where most games save, and its shared storage (`external/`, without OBB files).
 - **Every backup is read back to its end** before it counts. One that could not be finished, for example on a full drive, is deleted and reported. One that lacks files is kept, and the message names the first of them.
 - **Before uninstalling:** the dashboard makes a backup first; the Storage tab's batch uninstall asks whether to make one. A game whose backup fails, or whose save folder is missing (its card is out, say), stays installed until you choose to uninstall it without a backup. A game that has not saved anything yet is uninstalled without one. Windows and Linux apps keep their data in their own folder, which backups do not cover, so they are only uninstalled after that question.
-- **Before an update, a port or a restore** FrameLoad makes one by itself, without the app's caches. It keeps the newest three of each kind per game, and deletes the oldest when all of them take more than 10 GB (the newest of each game stays). When less than 1 GB would stay free on the internal storage, it skips the one before an update and says so in the Storage tab. Backups you made, and the ones from uninstalling, stay until you delete them.
-- **Storage → Save backups → Restore** puts the game's own folders back to exactly the state of the backup: files made since then are gone, songs and mods included. Other shared folders only get back what the backup has. The game must be closed and installed. The present state is backed up first; when that or anything else fails, nothing changes.
-- **To restore by hand,** make sure the game is stopped, move its present private saves aside (a newer file left beside an older one can spoil a save) and unpack the backup:
+- **Before an update, a port or a restore** FrameLoad makes one by itself, without the app's caches. It keeps the newest three of each kind per game, and deletes the oldest when all of them take more than 10 GB (the newest of each game stays). When less than 1 GB would stay free on the internal storage, it skips the one before an update, unless the saves are small, and says so in the Storage tab. Backups you made, and the ones from uninstalling, stay until you delete them.
+- **Storage → Save backups → Restore** puts the game's own folders back to exactly the state of the backup: files made since then are gone, songs and mods included. Other shared folders only get back what the backup has. The game must be closed and installed. The present state is backed up first; when that or anything else fails, nothing changes. A backup made by FrameLoad v1.3.1 or older only has the shared storage: the private saves stay as they are then, and FrameLoad says so.
+- **To restore by hand,** make sure the game is stopped, move its present private saves aside (a newer file left beside an older one can spoil a save) and unpack the backup (one from v1.3.1 or older has no `internal/` folder: skip the first command then):
 
 ```bash
 podman unshare mv <game folder>/lepton-data/internal/<package> <game folder>/lepton-data/old-saves

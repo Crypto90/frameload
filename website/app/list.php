@@ -7,6 +7,7 @@ const CACHE_DIR = DATA_DIR . '/cache';
 const LIST_KEEP_SECONDS = 300;
 const LIST_FORMAT = 1;            // raise it with the fields of games_with_status() or list_entry()
 const LIST_MAX_BYTES = 3500000;   // no released FrameLoad reads more than 4 MB of compat.php
+const LIST_MAX_GAMES = 5000;      // more would not fit into PHP's memory, and then nobody got the list
 const LIST_MAX_VERSIONS = 20;     // version codes named for a game, the ones most headsets played
 
 /** What is kept so far is served no more. */
@@ -117,8 +118,19 @@ function list_with_room(array $games): array
     return $games;
 }
 
+/** null when all games fit into the list, else which: the team's and approved ones, then those with the most headsets. */
+function most_reported(PDO $pdo): ?array
+{
+    if ($pdo->query('SELECT COUNT(*) FROM games WHERE ' . IS_LISTED)->fetchColumn() <= LIST_MAX_GAMES) {
+        return null;
+    }
+    return $pdo->query('SELECT package FROM games LEFT JOIN (SELECT package AS p, COUNT(DISTINCT install_hash) AS headsets
+        FROM reports GROUP BY package) ON p = package WHERE ' . IS_LISTED . "
+        ORDER BY curated_status IS NULL, state != 'approved', headsets DESC LIMIT " . LIST_MAX_GAMES)->fetchAll(PDO::FETCH_COLUMN);
+}
+
 /** The games on the list by title, as games_with_status() has them, for the home page, the sitemap and compat.php. */
 function list_games(): array
 {
-    return json_decode(kept('games.json', fn() => to_json(list_with_room(games_with_status()))), true);
+    return json_decode(kept('games.json', fn() => to_json(list_with_room(games_with_status(most_reported(db()))))), true);
 }
