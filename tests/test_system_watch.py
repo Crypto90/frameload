@@ -680,7 +680,6 @@ class TestFreezeGuard(Case):
             self.assertEqual(json.load(f)["kind"], "memory")
 
     def test_a_memory_emergency_without_a_known_cgroup_goes_to_podman_at_once(self):
-        from frameload.manager.launcher import GameLauncher
         calls = []
 
         def podman(cmd, **kwargs):
@@ -880,8 +879,8 @@ class TestHeadsetState(Case):
             with patch.object(guard, "_hmd_log", guard.HmdLog()):  # FrameLoad starts in the middle of a session
                 log("something else happens\n" * 100_000)
                 self.assertEqual(guard.hmd_state(), "Active")
-            os.remove(os.path.join(steam, "logs", "vrserver.txt"))  # SteamVR starts again
-            self.write("steam/logs/vrserver.txt", "starting\n")
+            # SteamVR starts again: a new file, longer than the old one before anybody looks.
+            self.write("steam/logs/vrserver.txt", "Fri Oct 16 2026 09:00:00.1 - starting\n" + "something else happens\n" * 300_000)
             self.assertIsNone(guard.hmd_state())
             log("[CCVTrackedHmdDriver] in StateActive\n")
             self.assertEqual(guard.hmd_state(), "Active")

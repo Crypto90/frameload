@@ -1044,7 +1044,10 @@ def _store(pkg: str, dep: Dict[str, Any], session: Dict[str, Any], guard_state: 
     print(f"[FrameLoad] Session of {pkg}: {record['outcome']} ({record['headline']})")
     if not quiet and not interrupted:
         from . import compat_reports
-        compat_reports.report(record, dep)  # only when the player shares compatibility reports
+        try:
+            compat_reports.report(record, dep)  # only when the player shares compatibility reports
+        except Exception as e:  # the session is recorded all the same
+            print(f"[FrameLoad] Could not send the compatibility report of {pkg}: {e}")
     return record
 
 

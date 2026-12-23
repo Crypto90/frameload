@@ -296,24 +296,25 @@ class HmdLog:
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        self.file: Optional[Tuple[int, int]] = None  # (device, inode): SteamVR begins a new file at every start
+        self.head = b""  # its first bytes, with the time SteamVR started: it begins a new file every time
         self.pos = 0
         self.state: Optional[str] = None
 
     def read(self, path: str) -> Optional[str]:
         with self.lock, open(path, "rb") as f:
-            st = os.fstat(f.fileno())
-            if self.file != (st.st_dev, st.st_ino) or st.st_size < self.pos:
-                self.file, self.pos, self.state = (st.st_dev, st.st_ino), 0, None
+            head, size = f.read(200), f.seek(0, 2)
+            if not self.head or not head.startswith(self.head) or size < self.pos:
+                self.pos, self.state = 0, None
+            self.head = head
             # Backwards from the end to the last look: the newest line decides, and a first look can be at many MB.
-            first, end, rest = max(self.pos, st.st_size - HMD_LOG_MAX), st.st_size, b""
+            first, end, rest = max(self.pos, size - HMD_LOG_MAX), size, b""
             if first > self.pos:
                 self.state = None  # what is skipped may have changed it
             while end > first:
                 start = max(first, end - HMD_LOG_BLOCK)
                 f.seek(start)
                 data = f.read(end - start) + rest
-                if end == st.st_size:
+                if end == size:
                     self.pos = start + data.rfind(b"\n") + 1 if b"\n" in data else first  # a line not yet whole: again
                 states = HMD_STATE_RE.findall(data)
                 if states:
