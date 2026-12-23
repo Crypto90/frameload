@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Reports leave out more personal data:** user and account names, all kinds of addresses, account ids, serial numbers, Wi-Fi names, sign-in tokens, cookies and passwords. This is for Copy Log, Send to GitHub and `frameload doctor` (`--full` prints everything).
 
 ### Added
-- **Save backups you can restore.** Storage lists all of them with their size, to restore or delete. Restoring gives exactly the state of the backup, after the present saves were backed up; if anything goes wrong, nothing changes. Backups from v1.3.1 and older hold no private saves, so the present ones stay. Automatic backups take at most 10 GB together, and the Storage tab says when there was no room for one.
+- **Save backups you can restore.** Storage lists all of them with their size, to restore or delete. Restoring gives exactly the state of the backup, after the present saves were backed up; if anything goes wrong, nothing changes. Backups from v1.3.1 and older hold no private saves, so the present ones stay. Automatic backups of the last 7 days all stay, so trying out several backups does not cost the state from before; together they take at most 10 GB, and the Storage tab says when there was no room for one.
 - **Apps that come in several parts** (.xapk, .apks, split APKs) are put together on the headset with the porting tools. Without the tools FrameLoad says so, instead of installing half an app and calling it ready.
 - **Moving a game shows how far it is** and can be canceled. It goes on when you close FrameLoad, keeps the headset awake and has no time limit any more.
 - Windows and Linux apps have a Launch Log, which says which Proton was used and how the program ended, and a play time. Install an app again to get this.
@@ -31,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A FrameLoad installed with git is offered releases only**, no longer every change on the way to one. The install command in a terminal still brings the newest state. An update needs 50 MB of free space, so it is no longer left half done on a full drive.
 - **What you set for a game in Steam stays:** its name, pictures, icon, categories, launch options and hiding it survive updates, ports, moves and Restart Steam Now. A moved game keeps its tile with its play time, and uninstalled games do not come back as dead tiles.
 - **After an update, the OBB files of the version before are deleted**, once the new version is completely in place. Games you have are cleaned once, where it is certain which files are old.
-- **Freeze Guard ends a game at once when the headset runs out of memory**; it used to copy the game's logs first. A game that loads a big level for a long time gets up to two minutes instead of being taken for a frozen one.
+- **Freeze Guard ends a game at once when the headset runs out of memory**; it used to copy the game's logs first, and did not look while it waited for podman. A game that loads a big level for a long time gets up to two minutes instead of being taken for a frozen one.
 - **Automatic quality learns from its mistakes.** It does not go back to a resolution at which a game hung, crashed or was too slow, one slow evening no longer holds a game at 72 Hz, it settles when it has to go below 1.0x, and a resolution you set for all games under System is left alone.
 - **Games that FramePort installed keep FramePort's launcher** when you change settings in FrameLoad. Their settings say which of them work.
 - **Unreal games that crash with FrameLoad's older loading-screen fix are ported again by themselves** with FramePort's newer one. Other games ported with it have a Port Again button on their page.
@@ -44,7 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A ported game no longer falls back to its old version.** After an update, porting took the APK of the version before. If a game kept coming back with its old version, update it once more. A game you update while it is being ported keeps its new version, too.
 - **Windows and Linux programs install completely.** A ZIP is unpacked, an .exe brings the folder it needs, and the game starts instead of a runtime installer beside it. The form shows which program will start and lets you choose. Another program of the same name no longer replaces the installed one: FrameLoad asks whether it is a new version, also when the first one is on a card that is not connected.
 - **A game cannot be started while it is being moved**, and the original is deleted only once the copy is completely on the drive and holds every file, private saves included.
-- **Stop is honest.** It no longer says that a game was stopped, or was not running, when FrameLoad could not find out, and a running game keeps its Stop button when podman does not answer.
+- **Stop is honest.** It no longer says that a game was stopped, or was not running, when FrameLoad could not find out, and a running game keeps its Stop button when podman does not answer. When podman hangs, the library still appears after a few seconds, and updates, save backups and uninstalls no longer wait for ever.
+- A port that hangs ends at its time limit, so that other games can be ported again.
 - **Freeze Guard no longer stops a game shortly after you put the headset back on**, or one that sets up its graphics anew while it runs.
 - **Storage: Uninstall Selected and Move Selected always act on the drive whose games are shown**, also while another drive is still being read or does not answer.
 - Update All never installs an older version, or another app with the same title.
@@ -55,11 +56,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Live View no longer stands still when the browser does not allow sound, starts anew when the headset's picture got stuck, and two people can watch with different saved qualities.
 - Port & Play starts the game also when the connection to FrameLoad was lost for a moment, and a port that ended with a restart of FrameLoad is no longer shown as running for ever.
 - Install File forgets the last file: another one gets its own name and 2D setting. Files that are not Android apps are refused, and an APK that cannot be checked is no longer called ready.
-- Storage lists what an interrupted install or uninstall left behind. An uninstall that was cut off is finished at the next start. What a move that was cut off had copied is deleted at the next start instead of filling the drive unseen. Clean Cache no longer deletes a bundle that is just being installed.
+- Storage lists what an interrupted install or uninstall left behind. An uninstall that was cut off is finished at the next start. What a move that was cut off had copied is deleted at the next start instead of filling the drive unseen, unless the game itself is not there. Clean Cache no longer deletes a bundle that is just being installed.
 - A graphics hang of another program is no longer blamed on your game. An Unreal game that reached its memory limit now says so in What Happened.
 - Games installed by v1.2 and v1.3 show their real version again. A game that could not be brought up to date for a new FrameLoad is tried again at the next start.
 - Mods can be added to and deleted from folders the game made itself.
 - An update you just installed is no longer offered again, and an install link is asked about again when the answer did not reach FrameLoad.
+- Browse shows all titles on a large window. It could stop after the first 40 when the headset was busy.
 - Uploads keep their names in every language and their file type.
 - Opening FrameLoad right after the headset has started no longer starts a second server beside its service. FrameLoad works from a folder with spaces in its name. System > FrameLoad Log works without systemd.
 - Other devices with many open connections can no longer make the dashboard unreachable on the headset.

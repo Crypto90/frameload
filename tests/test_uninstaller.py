@@ -203,8 +203,9 @@ class TestUninstallKeepsSaves(unittest.TestCase):
             return MagicMock(returncode=0, stdout="", stderr="")
         with patch("frameload.manager.uninstaller.subprocess.run", side_effect=run):
             with open(launcher, "w", encoding="utf-8") as f:
-                f.write("#!/bin/bash\nlepton start\n")  # FramePort's takes no lock: nobody knows whether the game runs
-            res = Uninstaller.uninstall(pkg)
+                f.write("#!/bin/bash\nlepton start\n")  # FramePort's takes no lock: the game's own process tells
+            with patch("frameload.system.perf.app_runs", side_effect=lambda package: package == pkg):
+                res = Uninstaller.uninstall(pkg)
             self.assertFalse(res["success"])
             self.assertIn("Restart the headset", res["error"])
             self.assertTrue(os.path.isfile(launcher))

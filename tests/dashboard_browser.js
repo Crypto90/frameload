@@ -564,16 +564,17 @@ const checks = {
       assert.match(await page.innerText("#modal-actions"), /Port Again/i);
       assert.equal(started, 0);
       if (look !== "a") continue;
-      await page.evaluate((pkg) => {  // the same game in Browse, and just downloaded
+      // The same game in Browse, and just downloaded. Read at once: the page asks for its real downloads again and again.
+      const labels = await page.evaluate((pkg) => {
+        const of = (where) => Array.from(document.querySelectorAll(where)).map((b) => b.textContent);
         closeModal();
         Object.assign(state.catalog.items[0], { package_name: pkg, is_installed: true });
         renderCatalogGrid();
         state.downloads = [{ id: "g", status: "completed", game: { name: "Gamma Golf", package_name: pkg } }];
         renderDownloadsTab();
+        return [of("#catalog-grid .game-card:first-child .card-btn"), of("#downloads-list button")];
       }, GAMMA);
-      const labels = (where) => page.evaluate((w) => Array.from(document.querySelectorAll(w)).map((b) => b.textContent), where);
-      assert.deepEqual(await labels("#catalog-grid .game-card:first-child .card-btn"), ["Why?"]);
-      assert.deepEqual(await labels("#downloads-list button"), ["Why?", "Dismiss"]);
+      assert.deepEqual(labels, [["Why?"], ["Why?", "Dismiss"]]);
       await page.evaluate(() => openGameModal(state.catalog.items[0].id, "catalog"));
       assert.equal(await page.innerText("#modal-actions"), "REINSTALL");
       assert.equal(started, 0);
