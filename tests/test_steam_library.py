@@ -502,7 +502,6 @@ class TestTheGamesId(SteamCase):
         self.assertEqual([[e["appid"] for e in self.entries(u)] for u in ("123", "456")], [[77], [77]])
         self.assertIn("SteamAppId=77\n", read(os.path.join(folder, "launch.sh")))
 
-
     def test_the_launcher_has_the_id_the_record_has(self):
         """The game's container is named after the launcher's id: with another one in the record FrameLoad would not see
         that the game runs."""
@@ -515,6 +514,16 @@ class TestTheGamesId(SteamCase):
             launcher = read(os.path.join(self.card(), pkg, "launch.sh"))
             self.assertEqual((InstalledManager.get_game(pkg)["appid"], "export SteamAppId=99\n" in launcher), (99, True), more)
             self.assertEqual("export X=771\n" in launcher, bool(more))  # nothing else of it changes
+        for i, (line, stays, appid) in enumerate((('export SteamAppId="77"', 'export SteamAppId="99"', 99),
+                                                  ("id=77; export SteamAppId=$id", "id=77; export SteamAppId=$id", 77),
+                                                  ("export SteamAppId=99", "export SteamAppId=99", 99))):
+            pkg = f"com.studio.port{i}"
+            folder = self.game(self.internal, pkg, installed_by="frameport")
+            write(os.path.join(folder, "launch.sh"), f"#!/bin/bash\napp_dir={folder}\n{line}\n")
+            self.put([{"appid": 99, "appname": "Game", "Exe": f'"{folder}/launch.sh"'}])
+            StorageManager.move_game(pkg, "ext_SD")
+            self.assertEqual((InstalledManager.get_game(pkg)["appid"], read(os.path.join(self.card(), pkg, "launch.sh")).splitlines()[2]),
+                             (appid, stays))
 
 
 class TestAnUninstallThatIsCutOff(SteamCase):

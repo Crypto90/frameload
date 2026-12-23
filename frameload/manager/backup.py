@@ -287,8 +287,7 @@ class SaveBackupManager:
             partial = _there(auto.get(INCOMPLETE))
             names = _there(auto.get(group)) + [result["filename"]]
             mine = [n for n in names if SaveBackupManager._is_of(n, package_name)]  # BEFORE_RESTORE has all games'
-            old = [n for n in mine if n != keep
-                   and not fsutil.is_recent(os.path.getmtime(os.path.join(BACKUP_DIR, n)), KEEP_ALL)]
+            old = [n for n in mine if n != keep and time.time() - os.path.getmtime(os.path.join(BACKUP_DIR, n)) >= KEEP_ALL]
             if result.get("complete", True):
                 gone = sorted(old, key=lambda n: n not in partial)[:max(0, len(mine) - AUTO_KEEP)]
             else:

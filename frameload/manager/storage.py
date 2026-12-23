@@ -853,7 +853,12 @@ class StorageManager:
             elif new_id and os.path.isfile(launch_script):
                 with open(launch_script, "r", encoding="utf-8", errors="surrogateescape") as f:
                     text = f.read()
-                StorageManager._write_launcher(launch_script, re.sub(rf"\bSteamAppId={was}\b", f"SteamAppId={dep['appid']}", text))
+                has = r"""\b(SteamAppId=["']?){}\b"""
+                text = re.sub(has.format(was), rf"\g<1>{dep['appid']}", text)
+                if was and not re.search(has.format(dep["appid"]), text):
+                    new_id = {}  # it gets its id some other way, and names the container with it: the record stays right
+                else:
+                    StorageManager._write_launcher(launch_script, text)
             StorageManager._write_record(dep, drive, **new_id)
 
     @staticmethod
