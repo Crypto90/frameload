@@ -3,6 +3,7 @@ from __future__ import annotations
 import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import os
+import shutil
 import stat
 import sys
 import unittest
@@ -90,6 +91,27 @@ class TestMods(SavesCase):
             with self.assertRaisesRegex(ValueError, "link that leads out"):
                 call()
         self.assertEqual((os.listdir(os.path.join(self.tmp, "outside")), read(outside)), (["mine"], "x"))
+
+    def test_no_link_in_the_way_is_followed(self):
+        """In place of the folder all mods are in, and deeper than the one a mod goes to."""
+        mine = write(os.path.join(self.tmp, "outside", "mods", "mine", "info.dat"), "mine")
+        outside = os.path.join(self.tmp, "outside")
+        shutil.rmtree(self.files, ignore_errors=True)
+        os.symlink(outside, self.files)
+        for call in (lambda: ModManager.inject_mod(SABER, self.zip("song.zip", "info.dat"), target_subpath="mods/mine"),
+                     lambda: ModManager.delete_mod(SABER, "mod:mine")):
+            with self.assertRaisesRegex(ValueError, "link that leads out"):
+                call()
+        os.remove(self.files)
+        os.makedirs(os.path.join(self.files, "mods", "pack"))
+        for link, target in (("data", os.path.join(outside, "mods", "mine")), ("data2", os.path.join(outside, "new"))):
+            os.symlink(target, os.path.join(self.files, "mods", "pack", link))
+            with self.assertRaisesRegex(ValueError, "link that leads out"):
+                ModManager.inject_mod(SABER, self.zip("pack.zip", f"{link}/info.dat" if link == "data" else link), target_subpath="mods/pack")
+        self.assertEqual((read(mine), os.listdir(outside), os.listdir(os.path.dirname(mine))), ("mine", ["mods"], ["info.dat"]))
+        os.symlink(os.path.join(self.files, "elsewhere"), os.path.join(self.files, "mods", "inside"))  # leads to its own data
+        os.mkdir(os.path.join(self.files, "elsewhere"))
+        self.assertTrue(ModManager.inject_mod(SABER, self.zip("in.zip", "a"), target_subpath="mods/inside")["success"])
 
     def test_not_while_the_game_is_moved(self):
         song = self.zip("song.zip", "info.dat")

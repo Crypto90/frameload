@@ -235,6 +235,21 @@ class TestInstallAndApply(TuningTestCase):
         self.assertNotIn("FDM_DEBUG", self.read(pkg, "launch.sh"))
         self.assertFalse(os.path.exists(os.path.join(self.anchor_root, pkg, "lepton-app", FLATSCREEN_MARKER)))
 
+    def test_a_link_in_place_of_the_games_own_conf_is_not_followed(self):
+        pkg = "com.studio.linked"
+        self.install(pkg, libs=["libframe_settings.so"])
+        TuningManager.save_game_tuning(pkg, {"scale": 1.3})
+        inside = os.path.join(self.anchor_root, pkg, "lepton-data", "external", "Android", "data", pkg, "files", "framebridge.conf")
+        mine = os.path.join(self.anchor_root, "mine")
+        with open(mine, "w", encoding="utf-8") as f:
+            f.write("mine\n")
+        os.remove(inside)
+        os.symlink(mine, inside)
+        TuningManager.save_game_tuning(pkg, {"scale": 1.4})
+        self.assertEqual(self.conf(pkg)["scale"], "1.40")  # the one the game cannot reach
+        with open(mine, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "mine\n")
+
     def test_game_requiring_hands_gets_them_automatically(self):
         pkg = "com.studio.handsonly"
         res = self.install(pkg, libs=["libframe_settings.so"], features={"oculus.software.handtracking": True})
