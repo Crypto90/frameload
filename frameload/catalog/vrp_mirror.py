@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from ..config import Config, DATA_DIR, MIRROR_OFF, SettingsNotSaved, has_own_mirror, mirror_enabled
 from ..system.fsutil import is_valid_package
+from .app_sources import UnsafeAddressError, check_public_host, parse_repo_url
 from .extractor import extract_archive, is_inside
 from .models import CatalogGame
 from . import vrsrc as _vrsrc
@@ -187,12 +188,21 @@ class VrpMirror:
 
     def apply_mirror_config(self, config_data: dict) -> dict:
         """Apply a vrp-public.json config dict (baseUri + password). Applying one turns the mirror on.
-        Accepts base64-encoded passwords (VRP/vrSrc format) or plain text."""
-        base_uri = config_data.get("baseUri", "").strip().rstrip("/")
-        raw_pw = config_data.get("password", "").strip()
-
-        if not base_uri:
+        Accepts base64-encoded passwords (VRP/vrSrc format) or plain text. The address follows the same rule as the
+        one of an added app source; a config that was applied before that rule stays as it is."""
+        base_uri = config_data.get("baseUri") if isinstance(config_data, dict) else None
+        if not isinstance(base_uri, str) or not base_uri.strip():
             return {"success": False, "error": "Missing baseUri in config"}
+        raw_pw = str(config_data.get("password") or "").strip()
+        try:
+            base_uri = parse_repo_url(base_uri)[0]
+            check_public_host(base_uri)
+        except UnsafeAddressError:
+            return {"success": False, "error": "The address in this config (baseUri) belongs to this headset or the local "
+                                               "network. Only a mirror on the internet can be used."}
+        except ValueError:
+            return {"success": False, "error": "The address in this config (baseUri) has to start with https:// and belong "
+                                               "to a server on the internet that can be found."}
 
         with self._lock:
             with Config.lock:

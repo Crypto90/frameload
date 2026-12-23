@@ -165,8 +165,8 @@ class Uninstaller:
         """Completely and cleanly uninstalls the FrameLoad application and removes all traces.
 
         stop_service_last: set when this runs inside FrameLoad's own service (the dashboard). Stopping the
-        service ends every process in it, this one included, so the service is only disabled at first and
-        stopped as the very last step.
+        service ends every process in it, this one included, so the service is only disabled here. The caller
+        stops it with stop_own_service() when it has passed the summary on.
         """
         summary: Dict[str, Any] = {
             "success": True,
@@ -204,7 +204,7 @@ class Uninstaller:
                 subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True, timeout=5)
                 subprocess.run(["systemctl", "--user", "reset-failed"], capture_output=True, timeout=5)
                 summary["service_file_removed"] = True
-            except OSError as e:
+            except (OSError, subprocess.SubprocessError) as e:
                 summary["details"].append(f"remove service file: {e}")
 
         # 2. Remove desktop launcher
@@ -308,12 +308,15 @@ class Uninstaller:
                 except OSError as e:
                     summary["details"].append(f"remove app_dir: {e}")
 
-        if stop_service_last:
-            try:
-                subprocess.run(["systemctl", "--user", "stop", "--no-block", "frameload.service"], capture_output=True, timeout=10)
-            except Exception as e:
-                summary["details"].append(f"systemctl stop: {e}")
         return summary
+
+    @staticmethod
+    def stop_own_service() -> None:
+        """Ends FrameLoad's service from inside of it, this process included."""
+        try:
+            subprocess.run(["systemctl", "--user", "stop", "--no-block", "frameload.service"], capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"[FrameLoad] systemctl stop: {e}")
 
     @staticmethod
     def _uninstall_library(place: Dict[str, Any], places: List[Dict[str, Any]], keep_saves: bool,

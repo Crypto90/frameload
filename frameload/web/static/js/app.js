@@ -39,7 +39,7 @@ const state = {
 // --- API Helpers ---
 async function apiError(res) {
   const text = await res.text();
-  if (res.status === 401) { location.reload(); }
+  if (res.status === 401 && !state.uninstalling) { location.reload(); }
   if (res.status === 403 && /refused/i.test(text)) showHostRefused();
   try {
     return new Error(JSON.parse(text).error || text || `HTTP ${res.status}`);
@@ -2098,7 +2098,7 @@ async function fixKeyring() {
   try {
     const res = await fetch("/api/system/fix_keyring", { method: "POST" });
     const data = await res.json();
-    showToast("Podman keyring fix applied!", "success");
+    showToast(data.success ? "Podman keyring fix applied!" : data.error, data.success ? "success" : "error");
   } catch (err) {
     showToast("Error applying keyring fix", "error");
   }
@@ -3633,6 +3633,7 @@ async function executeUninstallApp() {
     btn.textContent = "Uninstalling & Cleaning...";
   }
 
+  state.uninstalling = true;  // it forgets the paired devices too: this one still gets to see how it went
   try {
     const res = await fetch("/api/system/uninstall-app", {
       method: "POST",
@@ -3645,13 +3646,18 @@ async function executeUninstallApp() {
     });
     const data = await res.json();
     if (data.success) {
+      const details = (data.summary && data.summary.details) || [];  // what was kept, and what did not work
       document.body.innerHTML = `
         <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:100vh; background:var(--bg); color:var(--text-strong); font-family:var(--font-ui); text-align:center; padding:24px;">
           <div style="font-size:3.5rem; margin-bottom:16px;">✨</div>
           <h1 style="color:var(--ok); font-size:2rem; font-weight:800; margin-bottom:14px;">FrameLoad Successfully Uninstalled</h1>
           <p style="color:var(--text-muted); max-width:520px; line-height:1.6; margin-bottom:24px; font-size:1rem;">
-            FrameLoad's background service, desktop entry, its own Steam shortcut and its data are being removed. Installed games keep their Steam shortcuts unless you chose to delete them; a game whose save backup failed stays installed.
+            FrameLoad's background service, desktop entry, its own Steam shortcut and its data are removed. Installed games keep their Steam shortcuts unless you chose to delete them.
           </p>
+          ${details.length ? `<div style="max-width:620px; text-align:left; margin-bottom:20px; color:var(--text); font-size:0.9rem; line-height:1.6;">
+            <strong>Please note:</strong>
+            <ul style="margin:6px 0 0 20px; overflow-wrap:anywhere;">${details.map(line => `<li>${escapeHtml(line)}</li>`).join("")}</ul>
+          </div>` : ""}
           <div style="background:rgb(var(--fg-rgb) / 0.04); border:1px solid rgb(var(--fg-rgb) / 0.1); border-radius:12px; padding:16px 24px; color:var(--text); font-size:0.9rem; margin-bottom:20px;">
             ${keepBackups ? "Save game backups were kept in <code>~/.local/share/frameload/backups</code>." : "All data and caches were removed."}
           </div>
@@ -3659,6 +3665,7 @@ async function executeUninstallApp() {
         </div>
       `;
     } else {
+      state.uninstalling = false;
       showToast(data.error || "Uninstall failed", "error");
       if (btn) {
         btn.disabled = false;
@@ -3666,13 +3673,13 @@ async function executeUninstallApp() {
       }
     }
   } catch (err) {
-    // Daemon exited normally as part of uninstallation
+    // No answer: the server ended first, or removing many games took longer than the browser waits.
     document.body.innerHTML = `
       <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:100vh; background:var(--bg); color:var(--text-strong); font-family:var(--font-ui); text-align:center; padding:24px;">
         <div style="font-size:3.5rem; margin-bottom:16px;">✨</div>
-        <h1 style="color:var(--ok); font-size:2rem; font-weight:800; margin-bottom:14px;">FrameLoad Successfully Uninstalled</h1>
+        <h1 style="color:var(--text-strong); font-size:2rem; font-weight:800; margin-bottom:14px;">FrameLoad Is Being Uninstalled</h1>
         <p style="color:var(--text-muted); max-width:520px; line-height:1.6; margin-bottom:24px; font-size:1rem;">
-          FrameLoad's background service has stopped and is removing its files.
+          The connection to FrameLoad ended before it could say whether everything was removed. If FrameLoad is still in your Steam library in a few minutes, start it and uninstall it again.
         </p>
         <p style="color:var(--text-dim); font-size:0.85rem;">You may now safely close this browser tab.</p>
       </div>
@@ -3698,7 +3705,11 @@ async function loadMirrorStatus() {
 
     state.mirrorEnabled = data.enabled === true;
     updateCatalogHint();
-    if (check) check.checked = state.mirrorEnabled;
+    if (check) {
+      check.checked = state.mirrorEnabled;
+      // A paired PC or phone can only turn it off (the server refuses the rest).
+      check.disabled = !state.mirrorEnabled && document.documentElement.dataset.remote === "1";
+    }
     testBtns.forEach(btn => { btn.disabled = !state.mirrorEnabled; });
     if (clearBtn) clearBtn.style.display = data.has_custom_mirror ? "" : "none";
     if (state.mirrorEnabled) {
@@ -4634,7 +4645,7 @@ async function loadAccess() {
     list.innerHTML = (data.devices || []).length
       ? data.devices.map(d => `
           <div class="doctor-row" style="grid-template-columns:1fr auto;">
-            <span><span class="doctor-name">${escapeHtml(d.label)}</span><br><span class="doctor-detail">paired ${new Date(d.created * 1000).toLocaleDateString()}</span></span>
+            <span><span class="doctor-name">${escapeHtml(d.label)}</span><br><span class="doctor-detail">paired ${new Date(d.created * 1000).toLocaleDateString()}${d.last_seen ? `, last used ${new Date(d.last_seen * 1000).toLocaleDateString()}${d.address ? ` from ${escapeHtml(d.address)}` : ""}` : ""}</span></span>
             ${data.local ? `<button class="btn-secondary compact" onclick="removePairedDevice(${jsArg(d.id)})">Remove</button>` : ""}
           </div>`).join("")
       : `<p class="tuning-micro-note">No other device is paired.</p>`;
@@ -4643,19 +4654,43 @@ async function loadAccess() {
   }
 }
 
+let pairingWatch = null;
 async function showPairingCode() {
   try {
     const res = await apiPost("/api/access/code", {});
     document.getElementById("access-code").textContent = res.code;
+    document.getElementById("access-code-note").textContent = "Enter this code on the other device within five minutes. It works once.";
     document.getElementById("access-code-box").style.display = "block";
-    setTimeout(() => {
-      const box = document.getElementById("access-code-box");
-      if (box) box.style.display = "none";
-      loadAccess();
-    }, res.expires_in * 1000);
+    clearInterval(pairingWatch);
+    pairingWatch = setInterval(watchPairingCode, 3000);
   } catch (e) {
     showToast(e.message, "error");
   }
+}
+
+// While a code is shown: it goes when it was used or has expired, and says so when wrong codes were entered.
+async function watchPairingCode() {
+  let code;
+  try {
+    code = await apiGet("/api/access/code");
+  } catch (e) {
+    return;  // the next round asks again
+  }
+  const note = document.getElementById("access-code-note");
+  if (code.active) {
+    if (code.refused.length) {
+      note.textContent = `Too many wrong codes were entered from ${code.refused.join(", ")}. That device needs a new code; others can still use this one.`;
+    }
+    return;
+  }
+  clearInterval(pairingWatch);
+  if (code.withdrawn) {
+    document.getElementById("access-code").textContent = "";
+    note.textContent = `Too many wrong codes were entered, the last one from ${code.withdrawn}, so this code no longer works. If that was not you, someone on your network is trying to get in. Press Show Pairing Code for a new one.`;
+  } else {
+    document.getElementById("access-code-box").style.display = "none";
+  }
+  loadAccess();
 }
 
 async function removePairedDevice(id) {

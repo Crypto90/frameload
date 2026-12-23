@@ -4,7 +4,9 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import threading
 import time
+import unicodedata
 from typing import Any, BinaryIO, Dict, List, Optional
 
 from ..config import FRAMELOAD_DIR, HOME
@@ -15,6 +17,10 @@ SESSION_RE = re.compile(r"[a-f0-9]{8,32}")
 MAX_ENTRIES = 500
 FREE_SPACE_MARGIN = 512 * 1024 * 1024
 STALE_UPLOAD_SECONDS = 24 * 3600
+MAX_NAME_BYTES = 200
+
+_lock = threading.Lock()
+_sent_as: Dict[str, str] = {}  # where an upload is stored -> the name the other device gave it
 
 
 def roots() -> List[Dict[str, str]]:
@@ -73,21 +79,37 @@ def browse(path: str = "") -> Dict[str, Any]:
     }
 
 
-def safe_upload_name(name: str) -> str:
-    """The file name an upload is stored under, or '' if it is not an installable file."""
-    name = os.path.basename(str(name).replace("\\", "/")).strip()
-    name = re.sub(r"[^A-Za-z0-9._ ()\[\]+\-]", "_", name)
-    if not name or name.startswith(".") or not name.lower().endswith(INSTALLABLE):
+def safe_upload_name(name: str, mark: str = "") -> str:
+    """The file name an upload is stored under, or '' if it is not an installable file. Letters of every script stay
+    as they are; a name that is too long loses the end of its stem, never its extension. mark goes before that."""
+    name = unicodedata.normalize("NFC", os.path.basename(str(name).replace("\\", "/")).strip())
+    stem, ext = os.path.splitext("".join(ch if ch in "._ ()[]+-" or unicodedata.category(ch)[0] in "LMN" else "_"
+                                         for ch in name))
+    if not stem or stem.startswith(".") or ext.lower() not in INSTALLABLE:
         return ""
-    return name[:200]
+    room = MAX_NAME_BYTES - len((mark + ext).encode("utf-8"))
+    return stem.encode("utf-8", "replace")[:room].decode("utf-8", "ignore") + mark + ext
+
+
+def _place_for(folder: str, name: str) -> str:
+    """Where an upload goes. A file that is sent again replaces its first copy; another file whose name comes out the
+    same gets a number."""
+    with _lock:
+        for path in [path for path in _sent_as if not os.path.lexists(os.path.dirname(path))]:
+            del _sent_as[path]  # its folder was installed and deleted
+        number = 1
+        while True:
+            target = os.path.join(folder, safe_upload_name(name, f" ({number})" if number > 1 else ""))
+            if _sent_as.setdefault(target, name) == name:
+                return target
+            number += 1
 
 
 def receive_upload(session: str, name: str, length: int, stream: BinaryIO) -> Dict[str, Any]:
     """Stores one uploaded file in the session's folder, reading the body straight to disk."""
     if not SESSION_RE.fullmatch(session or ""):
         raise ValueError("Invalid upload session")
-    safe = safe_upload_name(name)
-    if not safe:
+    if not safe_upload_name(name):
         raise ValueError("Only .apk, .obb, .xapk, .apks, .zip, .exe and .AppImage files can be uploaded")
     if length <= 0:
         raise ValueError("Empty upload")
@@ -97,7 +119,7 @@ def receive_upload(session: str, name: str, length: int, stream: BinaryIO) -> Di
 
     folder = os.path.join(UPLOAD_DIR, session)
     os.makedirs(folder, exist_ok=True)
-    target = os.path.join(folder, safe)
+    target = _place_for(folder, name)
     partial = target + ".part"
     remaining = length
     try:
@@ -114,7 +136,7 @@ def receive_upload(session: str, name: str, length: int, stream: BinaryIO) -> Di
     finally:
         if os.path.exists(partial):
             os.remove(partial)
-    return {"success": True, "path": target, "folder": folder, "name": safe, "size": length}
+    return {"success": True, "path": target, "folder": folder, "name": os.path.basename(target), "size": length}
 
 
 def upload_session_of(path: str) -> Optional[str]:

@@ -3594,6 +3594,8 @@ button.dropdown-item { width: 100%; border: 0; background: none; font: inherit; 
 
 /* Shown only on a paired PC or phone (server.serve_index marks the page data-remote="1"), never in the headset */
 html:not([data-remote="1"]) .remote-only { display: none !important; }
+/* The other way round: what only the headset itself may do */
+html[data-remote="1"] .headset-only { display: none !important; }
 
 /* Live View chip in the header: what the headset shows, with its sound (/live) */
 .telemetry-chip.live-chip {

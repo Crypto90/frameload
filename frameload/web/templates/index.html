@@ -491,12 +491,12 @@
         <div class="sys-card">
           <h3 style="font-size:1.05rem; color:var(--accent-cyan); margin-bottom:12px;">Phone &amp; PC Access</h3>
           <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:12px; line-height:1.5;">
-            Open FrameLoad from another device on your Wi-Fi to upload games from it. Each device is approved once with a code shown here. Pair only devices you trust: a paired device gets full control of FrameLoad and can also install and start programs on this headset.
+            Open FrameLoad from another device on your Wi-Fi to upload games from it. Each device is approved once with a code shown here. Pair only devices you trust: a paired device gets full control of FrameLoad and can also install and start programs on this headset. The connection is not encrypted, so use it only on a network you trust, such as your Wi-Fi at home. A device you have not used for 90 days has to be paired again.
           </p>
           <p id="access-address" class="tuning-micro-note" style="margin-bottom:10px;"></p>
           <div id="access-code-box" style="display:none; margin-bottom:12px;">
             <div id="access-code" class="pairing-code"></div>
-            <p class="tuning-micro-note">Enter this code on the other device within five minutes. It works once.</p>
+            <p id="access-code-note" class="tuning-micro-note"></p>
           </div>
           <div id="access-devices" style="margin-bottom:12px;"></div>
           <button id="btn-access-code" class="btn-primary compact" onclick="showPairingCode()">Show Pairing Code</button>
@@ -646,6 +646,7 @@
             <input type="checkbox" id="mirror-enabled-check" onchange="setMirrorEnabled(this.checked)">
             <span>Use the VR game mirror</span>
           </label>
+          <p class="tuning-micro-note remote-only" style="margin-bottom:6px;">The mirror can only be turned on at the headset itself. On this device you can only turn it off.</p>
           <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:6px; overflow-wrap:anywhere;" id="mirror-status-text"></p>
           <p style="font-size:0.8rem; color:var(--text-dim); margin-bottom:14px;">
             Get mirror config from: <a href="https://t.me/the_vrSrc" target="_blank" rel="noopener" style="color:var(--accent-cyan); text-decoration:none;">t.me/the_vrSrc</a>
@@ -1077,7 +1078,8 @@
       </div>
 
       <!-- Paste Config -->
-      <div style="margin-bottom:16px;">
+      <p class="tuning-micro-note remote-only" style="margin-bottom:16px;">A mirror config can only be applied at the headset itself.</p>
+      <div class="headset-only" style="margin-bottom:16px;">
         <label style="display:block; font-size:0.85rem; font-weight:600; color:var(--text-main); margin-bottom:8px;">
           Paste your <code>vrp-public.json</code> config:
         </label>
@@ -1104,7 +1106,7 @@
         <div style="display:flex; gap:10px; margin-left:auto;">
           <button class="btn-secondary" onclick="closeMirrorModal()">Cancel</button>
           <button class="btn-secondary compact" onclick="testMirrorFromModal()" id="btn-modal-test">Test Connection</button>
-          <button class="btn-primary" onclick="applyMirrorConfig()" id="btn-apply-mirror">Apply Config</button>
+          <button class="btn-primary headset-only" onclick="applyMirrorConfig()" id="btn-apply-mirror">Apply Config</button>
         </div>
       </div>
     </div>
@@ -1257,7 +1259,7 @@
       <p style="font-size:0.9rem; color:var(--text-muted); margin-bottom:12px; line-height:1.5;">A link asked FrameLoad to install an app. Only continue if you trust where it comes from.</p>
       <div class="compat-notice compat-needs_port" style="margin-bottom:16px;">
         <div class="compat-title" id="link-title"></div>
-        <ul><li id="link-source" style="overflow-wrap:anywhere;"></li></ul>
+        <ul><li id="link-source" style="overflow-wrap:anywhere;"></li><li>The name above was chosen by whoever made the link.</li></ul>
       </div>
       <div style="display:flex; justify-content:flex-end; gap:10px;">
         <button type="button" class="btn-secondary" onclick="answerLink(false)">Don't Install</button>

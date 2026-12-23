@@ -173,11 +173,11 @@ class TestSaving(SettingsCase):
         wrong = {section: value for section, value in zip(DEFAULT_CONFIG, (5, "x", None, [], 5, "x", None, [], 5, "x", None, [], 5, "x"))}
         self.write(wrong)
         self.assertEqual(self.start().raw, DEFAULT_CONFIG)
-        self.write({"server": {"allowed_hosts": 5, "port": "x"}, "mirrors": {"custom_mirrors": {"a": 1}, "enabled": None},
+        self.write({"server": {"allowed_hosts": 5}, "mirrors": {"custom_mirrors": {"a": 1}, "enabled": None},
                     "download": {"chunk_size_kb": "1", "auto_install_on_download": 0}, "ui": {"skin": ["a"]}, "guard": {"version": "x"},
                     "app_sources": {"custom": "x", "order": None}, "storage": {"default_device_id": 5}, "mine": 5})
         cfg = self.start()
-        self.assertEqual((cfg["server"]["allowed_hosts"], cfg["server"]["port"]), ([], 5050))
+        self.assertEqual(cfg["server"]["allowed_hosts"], [])
         self.assertEqual((cfg["mirrors"]["custom_mirrors"], mirror_enabled(), has_own_mirror()), ([], False, False))
         self.assertEqual((cfg["download"]["chunk_size_kb"], cfg["download"]["auto_install_on_download"]), (1024, 0))
         self.assertEqual((cfg["storage"]["default_device_id"], cfg["mine"]), ("internal", 5))

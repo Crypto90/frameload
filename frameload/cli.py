@@ -54,7 +54,7 @@ class ColorArgumentParser(argparse.ArgumentParser):
 
 
 from .catalog.vrp_mirror import VrpMirror
-from .config import MIRROR_OFF, mirror_enabled
+from .config import MIRROR_OFF, mirror_enabled, server_port
 from .installer.package_loader import PackageLoader
 from .manager.installed import InstalledManager
 from .manager.launcher import GameLauncher
@@ -63,29 +63,59 @@ from .manager.storage import StorageManager
 from .manager.tuning import TuningManager
 from .manager.uninstaller import Uninstaller
 from .server import run_server
-from .system.protocol import ProtocolHandler
 from .system.steamos import get_system_summary
+
+
+def ask_server(path: str, data: dict) -> dict:
+    """Sends a request to the running FrameLoad server and returns its answer, a refusal included. Raises OSError when
+    there is none, or an older one that does not know this request."""
+    import urllib.error
+    import urllib.request
+
+    req = urllib.request.Request(f"http://127.0.0.1:{server_port()}{path}", data=json.dumps(data).encode("utf-8"),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        try:
+            return {**json.loads(e.read().decode("utf-8")), "success": False}
+        except (ValueError, TypeError):
+            raise e from None
 
 
 def send_link_to_server(url: str) -> dict:
     """Hands a frameload:// link to the running dashboard server, which asks the user to confirm it."""
-    import urllib.request
-    from .config import Config
-
-    port = Config.get()["server"].get("port", 5050)
-    req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/system/protocol", data=json.dumps({"url": url}).encode("utf-8"),
-        headers={"Content-Type": "application/json"}, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        return ask_server("/api/system/protocol", {"url": url})
     except Exception as exc:
         return {"success": False, "error": f"FrameLoad is not running ({exc}). Start it and open the link again."}
 
 
+def allow_host(name: str, remove: bool) -> list:
+    """Changes the extra host names in the running server, which would write its own list over the file otherwise. Without
+    a server this command changes the file."""
+    from .system import access
+    try:
+        answer = ask_server("/api/access/hosts", {"name": name, "remove": remove})
+    except OSError:
+        return access.allow_host(name, remove)
+    if not answer["success"]:
+        raise ValueError(answer.get("error", "The FrameLoad server refused this."))
+    return answer["hosts"]
+
+
+def exit_if_failed(res: dict) -> None:
+    """Scripts see by the exit code that a command did not work."""
+    if not res.get("success"):
+        sys.exit(1)
+
+
 def main() -> None:
     if len(sys.argv) > 1 and sys.argv[1].startswith("frameload://"):
-        print(json.dumps(send_link_to_server(sys.argv[1]), indent=2))
+        res = send_link_to_server(sys.argv[1])
+        print(json.dumps(res, indent=2))
+        exit_if_failed(res)
         return
 
     parser = ColorArgumentParser(
@@ -97,7 +127,7 @@ def main() -> None:
     # Serve
     serve_parser = subparsers.add_parser("serve", help="Start the FrameLoad on-device web UI and REST API")
     serve_parser.add_argument("--host", default="0.0.0.0", help="Host interface (default: 0.0.0.0)")
-    serve_parser.add_argument("--port", type=int, default=5050, help="Port to listen on (default: 5050)")
+    serve_parser.add_argument("--port", type=int, help="Port to listen on (default: FRAMELOAD_PORT, else 5050)")
 
     # System info
     subparsers.add_parser("info", help="Display Steam Frame system, Lepton, Proton, and battery status")
@@ -157,7 +187,7 @@ def main() -> None:
     backups_choice.add_argument("--purge-backups", action="store_true", help="Also delete the game save backups")
     # Standalone Window
     win_parser = subparsers.add_parser("window", help="Launch FrameLoad in a standalone native desktop window")
-    win_parser.add_argument("--url", default="http://127.0.0.1:5050", help="Dashboard URL")
+    win_parser.add_argument("--url", help="Dashboard URL (default: the server on this machine)")
     win_parser.add_argument("--fullscreen", action="store_true", help="Launch in fullscreen mode")
 
     stop_parser = subparsers.add_parser("stop", help="Stop a running game (or all of them)")
@@ -191,8 +221,8 @@ def main() -> None:
     try:
         if args.command == "serve" or args.command is None:
             host = getattr(args, "host", "0.0.0.0")
-            port = getattr(args, "port", 5050)
-            run_server(host=host, port=port)
+            port = getattr(args, "port", None)
+            run_server(host=host, port=server_port() if port is None else port)
         elif args.command == "info":
             info = get_system_summary()
             print(json.dumps(info, indent=2))
@@ -209,6 +239,7 @@ def main() -> None:
             else:
                 print_err(f"Move failed: {res.get('error', 'Unknown error')}")
             print(json.dumps(res, indent=2))
+            exit_if_failed(res)
         elif args.command == "list":
             games = InstalledManager.list_installed()
             print_ok(f"Installed games ({len(games)}):")
@@ -221,12 +252,14 @@ def main() -> None:
             success = mirror.sync_catalog(status_callback=print)
             if success:
                 print_ok("Done.")
-            elif mirror_enabled():  # when it is off, sync_catalog has just said so
-                print_err("Failed to sync catalog.")
+            else:
+                if mirror_enabled():  # when it is off, sync_catalog has just said so
+                    print_err("Failed to sync catalog.")
+                sys.exit(1)
         elif args.command == "search":
             if not mirror_enabled():
                 print_err(MIRROR_OFF)
-                return
+                sys.exit(1)
             mirror = VrpMirror()
             res = mirror.search(query=args.query)
             items = res.get("items", [])
@@ -247,17 +280,17 @@ def main() -> None:
             else:
                 print_err(f"Installation failed: {res.get('error', 'Unknown error')}")
             print(json.dumps(res, indent=2))
-            if res.get("success"):
-                from .installer import porting
-                if porting.needs_port(res) and porting.is_auto():
-                    ready = porting.status()
-                    if ready["installed"] and ready["tools_ready"]:
-                        print_info("This game was built for Meta's runtime. Porting it for the Steam Frame...")
-                        ported = porting.port_installed_game(res["package"], print)
-                        print_ok(f"{ported['title']}: {ported['compat'].get('label', '')}")
-                    else:
-                        porting.auto_port(res)
-                        print_info("This game needs porting before it starts. Run: frameload port --setup")
+            exit_if_failed(res)
+            from .installer import porting
+            if porting.needs_port(res) and porting.is_auto():
+                ready = porting.status()
+                if ready["installed"] and ready["tools_ready"]:
+                    print_info("This game was built for Meta's runtime. Porting it for the Steam Frame...")
+                    ported = porting.port_installed_game(res["package"], print)
+                    print_ok(f"{ported['title']}: {ported['compat'].get('label', '')}")
+                else:
+                    porting.auto_port(res)
+                    print_info("This game needs porting before it starts. Run: frameload port --setup")
         elif args.command == "inject-mod":
             print_info(f"Injecting mod/content into {args.package}...")
             res = ModManager.inject_mod(
@@ -271,6 +304,7 @@ def main() -> None:
             else:
                 print_err(f"Mod injection failed: {res.get('error', 'Unknown error')}")
             print(json.dumps(res, indent=2))
+            exit_if_failed(res)
         elif args.command == "handle-url":
             print_info(f"Processing deep link URL: {args.url}...")
             res = send_link_to_server(args.url)
@@ -279,6 +313,7 @@ def main() -> None:
             else:
                 print_err(f"Deep link error: {res.get('error', 'Unknown error')}")
             print(json.dumps(res, indent=2))
+            exit_if_failed(res)
         elif args.command == "launch":
             print_info(f"Launching {args.package}...")
             res = GameLauncher.launch(args.package)
@@ -287,6 +322,7 @@ def main() -> None:
             else:
                 print_err(f"Failed to launch: {res.get('error', 'Unknown error')}")
             print(json.dumps(res, indent=2))
+            exit_if_failed(res)
         elif args.command == "uninstall":
             print_info(f"Uninstalling {args.package}...")
             res = Uninstaller.uninstall(args.package, keep_saves=args.keep_saves)
@@ -299,8 +335,7 @@ def main() -> None:
             else:
                 print_err(f"Failed to uninstall: {res.get('error', 'Unknown error')}")
             print(json.dumps(res, indent=2))
-            if not res.get("success"):
-                sys.exit(1)
+            exit_if_failed(res)
         elif args.command == "uninstall-app":
             if not args.yes:
                 confirm = input(f"{YELLOW}⚠️  Are you sure you want to completely uninstall FrameLoad and remove all traces? [y/N]: {RESET}").strip().lower()
@@ -310,6 +345,9 @@ def main() -> None:
             print_info("Completely removing FrameLoad and system integrations...")
             res = Uninstaller.uninstall_frameload_app(purge_games=args.purge_games, keep_backups=not args.purge_backups)
             print("Uninstallation summary:", json.dumps(res, indent=2))
+            if not res.get("success"):
+                print_err("FrameLoad was removed, except what the summary above names.")
+                sys.exit(1)
             print_ok("FrameLoad successfully removed from the system.")
         elif args.command == "stop":
             res = GameLauncher.stop(args.package) if args.package else GameLauncher.stop_all()
@@ -317,7 +355,7 @@ def main() -> None:
                 print_ok(f"Stopped {res.get('stopped', 0) if not args.package else args.package}.")
             else:
                 print_err(res.get("error") or "Some games could not be stopped.")
-                sys.exit(1)
+            exit_if_failed(res)
         elif args.command == "sync-shortcuts":
             from .system.steam_session import resync_shortcuts
             print_ok(f"Wrote {resync_shortcuts()} Steam shortcut(s).")
@@ -327,14 +365,7 @@ def main() -> None:
             print(format_report(report))
             sys.exit(1 if report["state"] == "fail" else 0)
         elif args.command == "allow-host":
-            from .config import Config
-            cfg = Config.get()
-            server_cfg = dict(cfg["server"])
-            hosts = [h for h in server_cfg.get("allowed_hosts", []) if h != args.name.lower()]
-            if not args.remove:
-                hosts.append(args.name.lower())
-            server_cfg["allowed_hosts"] = hosts
-            cfg["server"] = server_cfg
+            hosts = allow_host(args.name, args.remove)
             print_ok("Allowed host names: " + (", ".join(hosts) or "(none besides this machine's own)"))
         elif args.command == "port":
             from .installer import porting
@@ -353,7 +384,7 @@ def main() -> None:
                 print_err("No native window toolkit (Qt WebEngine or WebKit2GTK) is installed. "
                           "Run `frameload` without arguments to open the dashboard in an app window.")
                 sys.exit(2)
-            window_main(["--url", args.url] + (["--fullscreen"] if args.fullscreen else []))
+            window_main(["--url", args.url or f"http://127.0.0.1:{server_port()}"] + (["--fullscreen"] if args.fullscreen else []))
         elif args.command == "tune":
             if args.list:
                 print_ok("Presets:")

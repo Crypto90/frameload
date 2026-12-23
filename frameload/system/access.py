@@ -3,9 +3,11 @@
 Requests from the headset itself (loopback) are trusted. Any other device on the network has to be
 paired once: the headset's dashboard shows a six-digit code, the device enters it and receives a
 session cookie. Without that, other machines on the same Wi-Fi could install or delete things.
+A device that was not used for SESSION_DAYS has to be paired again.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import ipaddress
@@ -17,18 +19,24 @@ import socket
 import subprocess
 import threading
 import time
+import urllib.parse
 from typing import Any, Dict, List, Optional
 
-from ..config import FRAMELOAD_DIR
+from ..config import FRAMELOAD_DIR, Config
+from .fsutil import write_json
 
 PAIRED_FILE = os.path.join(FRAMELOAD_DIR, "paired_devices.json")
 COOKIE_NAME = "frameload_session"
 CODE_TTL = 300
-MAX_ATTEMPTS = 5
+MAX_ATTEMPTS = 5       # wrong codes from one address: it has to wait for the next code, other devices do not
+MAX_ATTEMPTS_ALL = 50  # wrong codes from all addresses together: the code is withdrawn
 MAX_DEVICES = 20
+SESSION_DAYS = 90
+SEEN_EVERY = 3600      # a device's last use is written at most this often (seconds)
 
 _lock = threading.Lock()
-_code: Dict[str, Any] = {"value": "", "expires": 0.0, "attempts": 0}
+# "wrong": address -> its wrong tries for this code; "withdrawn": the address of the last one when that ended the code
+_code: Dict[str, Any] = {"value": "", "expires": 0.0, "wrong": {}, "withdrawn": ""}
 
 
 def is_loopback(address: str) -> bool:
@@ -48,59 +56,121 @@ def _load() -> List[Dict[str, Any]]:
     try:
         with open(PAIRED_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
-        return data if isinstance(data, list) else []
+        return [d for d in data if isinstance(d, dict)] if isinstance(data, list) else []
     except (OSError, ValueError):
         return []
 
 
 def _save(devices: List[Dict[str, Any]]) -> None:
     os.makedirs(os.path.dirname(PAIRED_FILE), exist_ok=True)
-    tmp = PAIRED_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(devices, f, indent=2)
-    try:
-        os.chmod(tmp, 0o600)
-    except OSError:
-        pass
-    os.replace(tmp, PAIRED_FILE)
+    write_json(PAIRED_FILE, devices)
+    with contextlib.suppress(OSError):
+        os.chmod(PAIRED_FILE, 0o600)
 
 
 def new_code() -> Dict[str, Any]:
     """A fresh pairing code, shown on the headset. Replaces any earlier one."""
     with _lock:
-        _code.update(value=f"{secrets.randbelow(1000000):06d}", expires=time.time() + CODE_TTL, attempts=0)
+        _code.update(value=f"{secrets.randbelow(1000000):06d}", expires=time.time() + CODE_TTL, wrong={}, withdrawn="")
         return {"code": _code["value"], "expires_in": CODE_TTL}
 
 
-def redeem(code: str, label: str = "") -> Optional[str]:
-    """Exchanges a correct, unexpired code for a session token. A code works once."""
+def code_state() -> Dict[str, Any]:
+    """What the headset shows beside the code: whether it still works, and which devices entered wrong ones."""
     with _lock:
-        if not _code["value"] or time.time() > _code["expires"]:
+        return {"active": bool(_code["value"]) and time.time() <= _code["expires"], "withdrawn": _code["withdrawn"],
+                "refused": [address for address, tries in _code["wrong"].items() if tries >= MAX_ATTEMPTS]}
+
+
+def redeem(code: str, label: str = "", address: str = "") -> Optional[str]:
+    """Exchanges a correct, unexpired code for a session token. A code works once."""
+    code = str(code).strip()
+    with _lock:
+        wrong = _code["wrong"]
+        if not _code["value"] or time.time() > _code["expires"] or wrong.get(address, 0) >= MAX_ATTEMPTS:
             return None
-        _code["attempts"] += 1
-        matches = hmac.compare_digest(str(code).strip(), _code["value"])
-        if not matches:
-            if _code["attempts"] >= MAX_ATTEMPTS:  # guessing: the code is withdrawn
-                _code.update(value="", expires=0.0)
+        if not re.fullmatch(r"[0-9]{6}", code) or not hmac.compare_digest(code, _code["value"]):
+            wrong[address] = wrong.get(address, 0) + 1
+            if sum(wrong.values()) >= MAX_ATTEMPTS_ALL:  # guessing
+                _code.update(value="", expires=0.0, withdrawn=address or "another device")
             return None
-        _code.update(value="", expires=0.0)
         token = secrets.token_urlsafe(32)
-        devices = _load()
-        devices.append({"id": secrets.token_hex(6), "token_sha256": _digest(token),
-                        "label": (label or "Device")[:60], "created": time.time()})
+        now = time.time()
+        devices = [d for d in _load() if not _expired(d)]
+        devices.append({"id": secrets.token_hex(6), "token_sha256": _digest(token), "label": (label or "Device")[:60],
+                        "created": now, "last_seen": now, "address": address})
         _save(devices[-MAX_DEVICES:])
+        _code.update(value="", expires=0.0)
         return token
 
 
-def is_valid(token: str) -> bool:
+def _last_seen(device: Dict[str, Any]) -> Optional[float]:
+    """When a device was last used; None when that is not known (paired with v1.6.1 or older, not used since)."""
+    seen = device.get("last_seen")
+    return float(seen) if isinstance(seen, (int, float)) else None
+
+
+def _expired(device: Dict[str, Any]) -> bool:
+    seen = _last_seen(device)
+    return seen is not None and time.time() - seen > SESSION_DAYS * 86400
+
+
+def is_valid(token: str, address: str = "") -> bool:
+    """Whether this is a paired device's session. Notes that the device was used, and from where."""
     if not token:
         return False
     wanted = _digest(token)
-    return any(hmac.compare_digest(wanted, d.get("token_sha256", "")) for d in _load())
+    device = next((d for d in _load() if hmac.compare_digest(wanted, str(d.get("token_sha256", "")))), None)
+    if device is None or _expired(device):
+        return False
+    if time.time() - (_last_seen(device) or 0) >= SEEN_EVERY:
+        _note_use(wanted, address)
+    return True
+
+
+def _note_use(digest: str, address: str) -> None:
+    with _lock, contextlib.suppress(OSError):  # a full drive must not lock a paired device out
+        devices, now = _load(), time.time()
+        used = next((d for d in devices if d.get("token_sha256") == digest), None)
+        if used is None or now - (_last_seen(used) or 0) < SEEN_EVERY:  # removed, or another request was first
+            return
+        used.update(last_seen=now, address=address)
+        for device in devices:
+            if _last_seen(device) is None:  # from an older version: its SESSION_DAYS start now
+                device["last_seen"] = now
+        _save(devices)
 
 
 def devices() -> List[Dict[str, Any]]:
-    return [{"id": d.get("id", ""), "label": d.get("label", ""), "created": d.get("created", 0)} for d in _load()]
+    return [{"id": d.get("id", ""), "label": d.get("label", ""), "created": d.get("created", 0),
+             "last_seen": _last_seen(d) or 0, "address": d.get("address", "")} for d in _load() if not _expired(d)]
+
+
+# ----------------------------------------------------------------------------- the dashboard's extra host names
+
+def host_name(typed: str) -> str:
+    """The host name in what somebody typed, as a browser sends it; '' when there is none.
+    'http://Frame.home.arpa:5050/' -> 'frame.home.arpa'"""
+    typed = str(typed).strip().lower()
+    try:
+        host = (urllib.parse.urlsplit(typed if "//" in typed else f"//{typed}").hostname or "").rstrip(".")
+        host = host.encode("idna").decode("ascii")
+    except ValueError:  # UnicodeError is one too
+        return ""
+    return host if re.fullmatch(r"[a-z0-9_-]{1,63}(\.[a-z0-9_-]{1,63})*", host) else ""
+
+
+def allow_host(name: str, remove: bool = False) -> List[str]:
+    """Adds a name to server.allowed_hosts, or removes it. Returns the names that are allowed now."""
+    typed, host = str(name).strip().lower(), host_name(name)
+    with Config.lock:
+        cfg = Config.get()
+        before = [str(h) for h in cfg["server"].get("allowed_hosts", [])]
+        if not host and not (remove and typed in before):  # up to v1.6.1 anything could be added
+            raise ValueError(f"That is not a host name: {name}")
+        hosts = [h for h in before if h not in (typed, host)] + ([] if remove else [host])
+        cfg["server"] = {**cfg["server"], "allowed_hosts": hosts}
+    return hosts
 
 
 # Interfaces of containers and virtual bridges: another device cannot reach the headset through them.

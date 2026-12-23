@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 
@@ -475,7 +476,7 @@ class TestAccess(TempCase):
     def setUp(self):
         super().setUp()
         self.patch(access, "PAIRED_FILE", os.path.join(self.tmp, "paired.json"))
-        access._code.update(value="", expires=0.0, attempts=0)
+        access._code.update(value="", expires=0.0, wrong={}, withdrawn="")
 
     def test_code_works_once_and_is_withdrawn_after_wrong_guesses(self):
         self.assertIsNone(access.redeem("123456"))  # no code issued
@@ -491,12 +492,80 @@ class TestAccess(TempCase):
         wrong = "000000" if code != "000000" else "111111"
         for _ in range(access.MAX_ATTEMPTS):
             self.assertIsNone(access.redeem(wrong))
-        self.assertIsNone(access.redeem(code))  # withdrawn
+        self.assertIsNone(access.redeem(code))  # this device is out until the next code
 
         device = access.devices()[0]
         self.assertEqual(device["label"], "Phone")
         self.assertEqual(access.revoke(device["id"]), 1)
         self.assertFalse(access.is_valid(token))
+
+    def test_one_device_cannot_use_up_the_code_of_another(self):
+        code = access.new_code()["code"]
+        wrong = "000000" if code != "000000" else "111111"
+        for _ in range(access.MAX_ATTEMPTS + 60):
+            self.assertIsNone(access.redeem(wrong, address="192.168.1.66"))
+        self.assertIsNone(access.redeem(code, address="192.168.1.66"))
+        self.assertEqual(access.code_state(), {"active": True, "withdrawn": "", "refused": ["192.168.1.66"]})
+        self.assertTrue(access.redeem(code, "Phone", "192.168.1.20"))
+        self.assertFalse(access.code_state()["active"])  # used
+
+        code = access.new_code()["code"]
+        self.assertEqual(access.code_state(), {"active": True, "withdrawn": "", "refused": []})
+        wrong = "000000" if code != "000000" else "111111"
+        for n in range(access.MAX_ATTEMPTS_ALL):  # from everywhere: guessing
+            self.assertTrue(access.code_state()["active"])
+            access.redeem(wrong, address=f"192.168.1.{n % 20}")
+        self.assertEqual((access.code_state()["active"], access.code_state()["withdrawn"]), (False, "192.168.1.9"))
+        self.assertIsNone(access.redeem(code, address="192.168.1.200"))
+
+    def test_a_device_that_is_not_used_has_to_be_paired_again(self):
+        day, now = 86400, 1_800_000_000.0
+        clock = patch("frameload.system.access.time.time", side_effect=lambda: now)
+        clock.start()
+        self.addCleanup(clock.stop)
+        token = access.redeem(access.new_code()["code"], "Phone", "192.168.1.20")
+        self.assertEqual({k: access.devices()[0][k] for k in ("last_seen", "address")}, {"last_seen": now, "address": "192.168.1.20"})
+        with patch.object(access, "_save") as save:
+            now += 600
+            self.assertTrue(access.is_valid(token, "192.168.1.21"))
+            save.assert_not_called()  # at most once an hour
+        for _ in range(5):  # used now and then: it stays paired for good
+            now += 80 * day
+            self.assertTrue(access.is_valid(token, "192.168.1.30"))
+        self.assertEqual({k: access.devices()[0][k] for k in ("last_seen", "address")}, {"last_seen": now, "address": "192.168.1.30"})
+
+        now -= 1000 * day  # the headset's clock was wrong for a while
+        self.assertTrue(access.is_valid(token))
+        now += 1000 * day + 89 * day
+        with patch.object(access, "write_json", side_effect=OSError(28, "No space left on device")):
+            self.assertTrue(access.is_valid(token))  # a full drive locks nobody out
+        now += 2 * day
+        self.assertFalse(access.is_valid(token))
+        self.assertEqual(access.devices(), [])
+        access.redeem(access.new_code()["code"], "Laptop")
+        self.assertEqual([d["label"] for d in access._load()], ["Laptop"])
+
+    def test_devices_paired_with_an_older_version_stay_paired(self):
+        day, now = 86400, 1_800_000_000.0
+        with patch("frameload.system.access.time.time", side_effect=lambda: now):
+            old = [{"id": name, "token_sha256": access._digest(name), "label": name, "created": now - 500 * day} for name in ("used", "unused")]
+            with open(access.PAIRED_FILE, "w", encoding="utf-8") as f:
+                json.dump(old + ["not a device", 5], f)
+            self.assertEqual([(d["label"], d["last_seen"]) for d in access.devices()], [("used", 0), ("unused", 0)])
+            self.assertTrue(access.is_valid("used", "192.168.1.20"))
+            now += 89 * day
+            self.assertTrue(access.is_valid("used"))
+            now += 2 * day  # its time began with the update
+            self.assertTrue(access.is_valid("used"))
+            self.assertFalse(access.is_valid("unused"))
+            self.assertEqual([d["label"] for d in access.devices()], ["used"])
+
+    def test_host_names(self):
+        for typed, host in (("frame.home.arpa", "frame.home.arpa"), (" http://Frame.Home.arpa:5050/x ", "frame.home.arpa"),
+                            ("frame:5050", "frame"), ("frame.local.", "frame.local"), ("bücher.lan", "xn--bcher-kva.lan"),
+                            ("my_frame", "my_frame"), ("", ""), ("a b", ""), ("-", "-"), ("*.lan", ""), ("a..b", ""), ("http://", ""),
+                            ("http://[::1", ""), ("x" * 64, ""), ("a/b", "a"), ("$(id)", ""), ("[::1]", "")):
+            self.assertEqual(access.host_name(typed), host, typed)
 
     def test_loopback_detection(self):
         for local in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
@@ -619,6 +688,8 @@ class TestRemoteDevices(TempCase):
         # A paired device still cannot let further devices in, or remove them.
         self.assertEqual(self.request("POST", "/api/access/code", {}, cookie=cookie)[0], 403)
         self.assertEqual(self.request("POST", "/api/access/revoke", {}, cookie=cookie)[0], 403)
+        self.assertEqual(self.request("POST", "/api/access/hosts", {"name": "evil.example"}, cookie=cookie)[0], 403)
+        self.assertEqual(self.request("GET", "/api/access/code", cookie=cookie)[0], 403)
 
         self.remote.return_value = True  # at the headset
         # Without an id nothing is removed: a request that lost its body must not forget every device.
@@ -647,6 +718,24 @@ class TestRemoteDevices(TempCase):
                 self.assertTrue(json.loads(body)["path"].startswith(file_manager.UPLOAD_DIR))
             else:
                 self.assertEqual(status, 400, bad)
+
+        # Names in any script, and names that come out the same: every file stays, and a repeated one replaces itself.
+        def upload(name, data):
+            status, _, body = self.request("POST", f"/api/upload?session=abcdef12&name={urllib.parse.quote(name)}", raw=data, cookie=cookie)
+            self.assertEqual(status, 200, body)
+            return json.loads(body)["path"]
+
+        paths = {name: upload(name, name.encode()) for name in ("Игра.apk", "ゲーム.apk", "a?b.apk", "a*b.apk", "a_b.apk", "л" * 300 + ".apk",
+                                                                "л" * 301 + ".apk", "main.12.com.x.game.obb")}
+        self.assertEqual(upload("a*b.apk", b"a*b.apk"), paths["a*b.apk"])
+        self.assertEqual(len(set(paths.values())), len(paths))
+        for name, path in paths.items():
+            self.assertTrue(path.endswith(os.path.splitext(name)[1]) and len(os.path.basename(path + ".part").encode()) <= 255, path)
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), name.encode())
+        for name in ("Игра.apk", "ゲーム.apk", "main.12.com.x.game.obb"):
+            self.assertEqual(os.path.basename(paths[name]), name)
+        self.assertEqual([os.path.basename(paths[n]) for n in ("a?b.apk", "a*b.apk", "a_b.apk")], ["a_b.apk", "a_b (2).apk", "a_b (3).apk"])
 
         listing = json.loads(self.request("GET", "/api/files", cookie=cookie)[2])
         self.assertIn("Received from other devices", [e["name"] for e in listing["entries"]])

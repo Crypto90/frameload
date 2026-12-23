@@ -41,10 +41,7 @@ CONFIG_FILE = os.path.join(FRAMELOAD_DIR, "config.json")
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "server": {
-        "host": "0.0.0.0",
-        "port": 5050,
-        "auto_open_browser": False,
-        "allowed_hosts": [],
+        "allowed_hosts": [],  # `frameload allow-host`; the port is not a setting, see server_port()
     },
     "mirrors": {
         # The VR game mirror is off until the player turns it on (System > Mirror Manager): see mirror_enabled().
@@ -102,6 +99,14 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "reports": {},            # manager/github_reports.py
     "auto_quality": {},       # manager/quality.py
 }
+
+
+def server_port() -> int:
+    """The port of FrameLoad's server: FRAMELOAD_PORT, else 5050, as in run.sh. install.sh's service is always on 5050."""
+    value = os.environ.get("FRAMELOAD_PORT") or "5050"
+    if not (value.isascii() and value.isdigit() and 0 < int(value) < 65536):
+        raise ValueError(f"FRAMELOAD_PORT is not a port number: {value}")
+    return int(value)
 
 
 class SettingsNotSaved(OSError):
