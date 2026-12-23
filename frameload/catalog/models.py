@@ -103,6 +103,7 @@ class DownloadTask:
     retry_at: float = 0.0    # when a waiting download is tried again (time.monotonic)
     waits_for: str = ""      # the app this install is for, known once its APK is here
     updates: str = ""        # the app it was an update of when the player asked for it or its APK arrived
+    restarts: int = 0        # how often FrameLoad was restarted during it (Downloader.restore)
 
     @property
     def folder(self) -> str:

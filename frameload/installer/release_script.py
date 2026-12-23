@@ -165,6 +165,9 @@ def run(release_dir: str, package: str, base: str, password: Optional[str] = Non
     record: Dict[str, Any] = {"package": package, "release": os.path.basename(os.path.normpath(release_dir)),
                               "script": os.path.relpath(script, release_dir), "done": [], "skipped": [],
                               "permissions": [], "failed": []}
+    obb = os.path.normpath(os.path.join(base, "lepton-app", "obb"))
+    obb_parent = device_path("/sdcard/Android/obb", base, package)
+    obb_there = False  # whether the script has made Android/obb/<package> so far (the installer made it here before)
     if needs_files(cmds):
         bundle = unpack_bundle(folder, password)
         if bundle:
@@ -181,9 +184,10 @@ def run(release_dir: str, package: str, base: str, password: Optional[str] = Non
             if not src.startswith(os.path.normpath(folder) + os.sep) or not os.path.exists(src) or not dst:
                 record["failed"].append(line)
                 continue
-            if os.path.basename(src) == package and dst == device_path("/sdcard/Android/obb", base, package):
-                # "adb push <package> /sdcard/Android/obb/": the folder Lepton links there is lepton-app/obb.
-                obb = os.path.join(base, "lepton-app", "obb")
+            own = os.path.basename(src) == package
+            if os.path.isdir(src) and (dst == obb and (own or not obb_there) or own and dst == obb_parent):
+                # "adb push <package> /sdcard/Android/obb/" or ".../obb/<package>": the folder Lepton links there is
+                # lepton-app/obb. adb makes a folder that is not there yet out of the pushed one, whatever its name.
                 os.makedirs(obb, exist_ok=True)
                 for name in os.listdir(src):
                     _place(os.path.join(src, name), obb)
@@ -191,6 +195,7 @@ def run(release_dir: str, package: str, base: str, password: Optional[str] = Non
                 if verb[-1].endswith("/"):
                     os.makedirs(dst, exist_ok=True)
                 _place(src, dst)
+            obb_there = obb_there or (dst + os.sep).startswith((obb + os.sep, obb_parent + os.sep))
             record["done"].append(line)
         elif verb[:2] == ["shell", "mkdir"]:
             targets = [device_path(p, base, package) for p in verb[2:] if not p.startswith("-")]
@@ -200,6 +205,7 @@ def run(release_dir: str, package: str, base: str, password: Optional[str] = Non
             for target in targets:
                 os.makedirs(target, exist_ok=True)
                 _open_up(target)
+                obb_there = obb_there or (target + os.sep).startswith(obb + os.sep)
             record["done"].append(line)
         elif verb[0] in ("install", "install-multiple", "uninstall") or verb[:3] == ["shell", "pm", "uninstall"]:
             record["skipped"].append(line)  # FrameLoad installs the APK itself

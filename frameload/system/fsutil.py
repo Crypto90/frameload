@@ -54,6 +54,12 @@ def write_text(path: str, text: str) -> None:
         raise
 
 
+def is_recent(noted: Any, seconds: float, now: Optional[float] = None) -> bool:
+    """Whether less than `seconds` passed since a time noted in a file. One in the future was noted while the clock was
+    wrong (a headset without a network after a long time off): it says nothing, or what it holds back would wait for it."""
+    return isinstance(noted, (int, float)) and 0 <= (time.time() if now is None else now) - noted < seconds
+
+
 class GameBusy(RuntimeError):
     """Another change to the same game is still running. The message is written for the player."""
 
@@ -147,6 +153,34 @@ def remove_tree(path: str) -> bool:
     if os.path.lexists(path) and podman():
         unshare(["rm", "-rf", "--", path])
     return not os.path.lexists(path)
+
+
+@contextlib.contextmanager
+def folder_in_use(folder: str) -> Iterator[None]:
+    """Marks a temporary folder as in use, for other processes too, until the block or the process ends."""
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        with contextlib.suppress(OSError):  # a filesystem without locks
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def is_in_use(folder: str) -> bool:
+    try:
+        fd = os.open(folder, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
 
 
 def tree_stats(path: str) -> Tuple[int, int]:

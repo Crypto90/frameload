@@ -1,12 +1,14 @@
 """Unit tests for vrSrc mirror spoofing, catalog parsing, thumbnails, and security audit."""
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
 import shutil
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import MagicMock, patch
 
 from frameload.catalog.models import CatalogGame, DownloadTask
@@ -31,6 +33,25 @@ class TestVrsrcAudit(unittest.TestCase):
         # Verify proxy vars are stripped
         for var in ("http_proxy", "https_proxy", "all_proxy"):
             self.assertNotIn(var, env)
+
+    def test_only_the_expected_rclone_is_installed(self):
+        """rclone comes from the internet and is run: a file with another checksum must never be."""
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr("rclone-v1/rclone", "#!/bin/sh\nexit 0\n")
+        data, said = archive.getvalue(), []
+        self.assertEqual(set(_vrsrc.RCLONE_SHA256), set(_vrsrc.RCLONE_DOWNLOAD_URLS))
+        with patch.object(_vrsrc, "BIN_DIR", self.tmp_dir), \
+                patch.object(_vrsrc, "RCLONE_BIN", os.path.join(self.tmp_dir, "rclone")), \
+                patch.object(_vrsrc.shutil, "which", return_value=None), \
+                patch.object(_vrsrc, "_platform_key", return_value="linux_arm64"), \
+                patch.object(_vrsrc.urllib.request, "urlopen", side_effect=lambda *a, **k: io.BytesIO(data)):
+            self.assertFalse(_vrsrc.install_rclone(said.append))
+            self.assertIn("not the file FrameLoad expects", said[-1])
+            self.assertEqual(os.listdir(self.tmp_dir), [])
+            with patch.dict(_vrsrc.RCLONE_SHA256, linux_arm64=hashlib.sha256(data).hexdigest()):
+                self.assertTrue(_vrsrc.install_rclone(said.append), said)
+            self.assertEqual(os.listdir(self.tmp_dir), ["rclone"])
 
     def test_gamelist_parsing_mb_and_ratings(self):
         # Create a mock GameList.txt with UTF-8 BOM and MB sizes

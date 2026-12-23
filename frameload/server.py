@@ -53,7 +53,7 @@ from .installer.artwork import image_extension
 from .installer import hand_tracking, placing, porting, release_script
 from .system import perf, power
 from .installer.lepton_quest import LeptonInstaller, find_release_obb
-from .installer.package_loader import PackageLoader
+from .installer.package_loader import PackageLoader, clean_stale_staging
 from .installer.programs import SameName
 from .manager import files as file_manager
 from .manager import compat_reports, github_reports, launchlog
@@ -1051,6 +1051,12 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 cfg.raw.setdefault("ui", {})["close_on_vr_start"] = body.get("close_on_vr_start") is True
                 cfg.save()
             self.send_json({"success": True, "close_on_vr_start": cfg.raw["ui"]["close_on_vr_start"]})
+        elif path == "/api/artwork/settings":
+            with Config.lock:
+                cfg = Config.get()
+                cfg.raw["artwork"]["look_online"] = body.get("look_online") is True
+                cfg.save()
+            self.send_json({"success": True, "look_online": cfg.raw["artwork"]["look_online"]})
         elif path == "/api/power/keep-awake":
             try:
                 power.KeepAwake.set_manual(float(body.get("hours", 0)))
@@ -1722,6 +1728,7 @@ def run_server(host: str = "0.0.0.0", port: int = 5050) -> None:
     # Hook auto-installer into downloader
     downloader = Downloader.get()
     downloader.set_complete_hook(on_download_complete)
+    downloader.restore()
 
     def look_after_installs() -> None:
         """Puts games right whose card came back under another path: at the start (then old installs are updated),
@@ -1749,6 +1756,7 @@ def run_server(host: str = "0.0.0.0", port: int = 5050) -> None:
     file_manager.clean_stale_uploads()
     if shutil.which("podman"):  # Lepton's containers run under rootless podman
         ensure_host_podman_fixes()
+    clean_stale_staging()
 
     def record_missed_sessions() -> None:
         """Sessions that ended while FrameLoad was not running, and ones the headset's restart cut off."""

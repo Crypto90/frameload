@@ -8,7 +8,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..system.fsutil import write_json
-from ..system.shortcuts import register_game_in_steam, shortcut_appid
+from ..system.shortcuts import game_appid, register_game_in_steam
 from . import placing, programs
 from .artwork import ArtworkManager, steam_icon
 
@@ -197,7 +197,7 @@ class WindowsProtonInstaller:
         if info["same_name"]:
             raise programs.SameName(info["same_name"])
         pkg = info["package_name"]
-        final_title = info["title"] if title.strip() in ("", info["name"]) else title.strip()
+        final_title = placing.clean_title(info["title"] if title.strip() in ("", info["name"]) else title, pkg)
         is_vr = force_vr if force_vr is not None else info["is_vr"]
         if info.get("whole_folder"):
             source_path = info["program_folder"]
@@ -229,14 +229,13 @@ class WindowsProtonInstaller:
         ArtworkManager.ensure_artwork(pkg, final_title, art_dir)
 
         launch_script = os.path.join(anchor, "launch.sh")
-        kept_id = place.record.get("appid")  # the shortcut of an installed app keeps its id, whatever its title is now
-        appid = kept_id if isinstance(kept_id, int) and kept_id else shortcut_appid(f'"{launch_script}"', final_title)
+        appid = game_appid(launch_script, final_title, place.record.get("appid"))
         now = time.time()
 
         def write(appid: int) -> None:
             """The launcher and the record."""
             programs.write_launcher(anchor, WINDOWS_LAUNCH_TEMPLATE.format(
-                title=re.sub(r"\s+", " ", final_title),
+                title=final_title,
                 anchor_q=shlex.quote(anchor),
                 rel_q=shlex.quote(rel_exe),
                 appid=appid,
@@ -269,7 +268,8 @@ class WindowsProtonInstaller:
             anchor_dir=anchor,
             icon_path=icon_path,
             artwork_dir=art_dir,
-            is_vr=is_vr
+            is_vr=is_vr,
+            appid=appid
         )
         if programs.steam_id(steam_res, appid) != appid:
             appid = programs.steam_id(steam_res, appid)

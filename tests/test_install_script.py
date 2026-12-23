@@ -636,6 +636,37 @@ class TestWhatRunsAfterwards(ScriptCase):
         self.assertEqual((code, self.running()[0]), (0, "1.0.1"), out)
         self.assertIn("FrameLoad 1.0.1 successfully installed!\n", out)
 
+    def test_only_the_expected_7zip_is_installed(self):
+        """7-Zip comes from the internet and is run: a file with another checksum must never be."""
+        self.write("7zip/7zzs", "#!/bin/sh\necho 7-Zip\n", 0o755)
+        archive = os.path.join(self.tmp, "7zip.tar.xz")
+        with tarfile.open(archive, "w:xz") as tar:
+            tar.add(os.path.join(self.tmp, "7zip", "7zzs"), arcname="7zzs")
+        with open(archive, "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
+        self.write("stubs/which", '#!/bin/sh\n[ "$1" = 7za ] && exit 1\nexec /usr/bin/which "$@"\n', 0o755)
+        curl = "#!/bin/bash\n[[ -e $HOME/offline ]] && exit 6\n[[ \"$*\" == *ip7z/7zip/releases* ]] && cp %s \"$3\"\n"
+        self.write("stubs/curl", curl % archive, 0o755)
+        installed = os.path.join(self.data, "bin", "7za")
+
+        code, out = self.installed()
+        self.assertEqual(code, 0, out)  # FrameLoad itself is fine without it
+        self.assertIn("7-Zip is not the file FrameLoad expects", out)
+        self.assertEqual(os.listdir(os.path.join(self.data, "bin")), [])
+
+        self.write("home/offline", "")
+        self.assertIn("7-Zip could not be downloaded", self.installed()[1])
+        self.assertEqual(os.listdir(os.path.join(self.data, "bin")), [])
+        os.remove(os.path.join(self.home, "offline"))
+
+        script = os.path.join(self.app, "install.sh")
+        text = re.sub(r"SHA256=[0-9a-f]{64}", "SHA256=" + digest, self.read(script))
+        self.write(script, text, 0o755)
+        code, out = self.installed()
+        self.assertIn("Installed standalone 7za", out)
+        self.assertEqual(os.listdir(os.path.join(self.data, "bin")), ["7za"])
+        self.assertEqual(subprocess.run([installed], capture_output=True, text=True).stdout, "7-Zip\n")
+
     def test_an_unanswered_question_about_games_counts_as_a_game(self):
         self.start_old_then_update()
         self.write(os.path.join(self.app, "frameload", "manager", "guard.py"), "raise RuntimeError\n")

@@ -4,6 +4,7 @@ cache cleanup, and batch uninstallation.
 """
 from __future__ import annotations
 
+import contextlib
 import glob
 import json
 import os
@@ -12,7 +13,7 @@ import shutil
 import time
 from typing import Any, Dict, List, Optional
 
-from ..config import ANCHOR_DIR, CACHE_DIR, HOME
+from ..config import ANCHOR_DIR, CACHE_DIR, HOME, Config
 from ..manager.installed import InstalledManager, away, former_places, is_a_rest, read_record, require_drive
 from ..manager.uninstaller import Uninstaller
 from ..system import fsutil
@@ -332,9 +333,10 @@ class StorageManager:
                      "device_name": active_dev["name"] if active_dev else "Internal Storage",
                      "is_external": bool(active_dev and active_dev.get("is_external"))}
             libraries = InstalledManager.get_all_anchor_dirs()
-            pattern = os.path.join(glob.escape(target_anchor), "*/deployment.json")
-            for dep_path in sorted(glob.glob(pattern)):
-                dep = read_record(dep_path, place)
+            for anchor in sorted(glob.glob(os.path.join(glob.escape(target_anchor), "*/"))):
+                dep_path = os.path.join(anchor, "deployment.json")
+                dep = (read_record(dep_path, place) if os.path.isfile(dep_path) else None) \
+                    or StorageManager._without_record(os.path.dirname(dep_path))
                 if not dep:
                     continue
                 if away(dep) or InstalledManager.is_copy(dep, libraries):
@@ -403,7 +405,7 @@ class StorageManager:
         # Cache calculation
         cache_bytes = 0
         if active_dev and not active_dev.get("is_external"):
-            cache_bytes = sum(get_dir_size(folder) for folder in StorageManager._download_folders())
+            cache_bytes = sum(get_dir_size(entry.path) for entry in StorageManager._download_entries())
         cache_file_count = 0
         if os.path.isdir(CACHE_DIR):
             try:
@@ -458,6 +460,29 @@ class StorageManager:
         }
 
     @staticmethod
+    def _without_record(folder: str) -> Optional[Dict[str, Any]]:
+        """An app's folder that the library cannot show: an install that was cut off (an empty battery) left it, or its
+        record is damaged. Its gigabytes are listed too, and can be uninstalled. None for any other folder, also one with
+        another app's record, and for an app that is being installed right now."""
+        package = os.path.basename(folder)
+        if not fsutil.is_valid_package(package) or not (
+                package.startswith(("win.", "linux.")) or os.path.isdir(os.path.join(folder, "lepton-app"))
+                or os.path.isdir(os.path.join(folder, "lepton-data"))):
+            return None
+        with contextlib.suppress(OSError, ValueError, RecursionError):
+            with open(os.path.join(folder, "deployment.json"), "r", encoding="utf-8") as f:
+                if isinstance(json.load(f), dict):
+                    return None
+        try:
+            with fsutil.game_change(package, "looked at"):
+                pass
+        except fsutil.GameBusy:
+            return None
+        saves = fsutil.tree_stats(os.path.join(folder, "lepton-data"))[0]
+        return {"package": package, "anchor": folder, "time": os.path.getmtime(folder),
+                "title": f"{package} ({'not in the library, may hold saves' if saves else 'unfinished install'})"}
+
+    @staticmethod
     def batch_uninstall(packages: List[str], keep_saves: bool = False, device_id: str = "") -> Dict[str, Any]:
         """Uninstalls multiple games sequentially and tracks total reclaimed storage. device_id: the drive whose
         games these are; a copy on it does not cost the game on another drive."""
@@ -467,10 +492,9 @@ class StorageManager:
 
         for pkg in packages:
             # Measure folder size before deletion, on whichever drive the game is
-            game = InstalledManager.get_game(pkg) or {}
-            if game and device_id in libraries:
-                game["anchor"] = os.path.join(libraries[device_id], pkg)
-            pkg_size = get_dir_size(game["anchor"]) if game else 0
+            anchor = os.path.join(libraries[device_id], pkg) if device_id in libraries else \
+                (InstalledManager.get_game(pkg) or {}).get("anchor", "")
+            pkg_size = get_dir_size(anchor)
 
             try:
                 res = Uninstaller.uninstall(pkg, keep_saves=keep_saves, device_id=device_id)
@@ -501,10 +525,28 @@ class StorageManager:
         }
 
     @staticmethod
-    def _download_folders() -> List[str]:
-        """Where downloads and unpacked releases are kept until they are installed."""
+    def _download_entries() -> List["os.DirEntry[str]"]:
+        """Downloads and unpacked releases, which are kept until they are installed."""
         from ..catalog import downloader
-        return [CACHE_DIR, os.path.join(downloader.DATA_DIR, downloader.RELEASES_DIR)]
+        entries: List["os.DirEntry[str]"] = []
+        for folder in (CACHE_DIR, os.path.join(downloader.DATA_DIR, downloader.RELEASES_DIR)):
+            with contextlib.suppress(OSError):
+                entries += os.scandir(folder)
+        return entries + StorageManager._old_releases(downloader.DATA_DIR)
+
+    @staticmethod
+    def _old_releases(folder: str) -> List["os.DirEntry[str]"]:
+        """Releases that versions up to v1.6.0 unpacked right into the data folder and left there when the install
+        failed. Not while a game may still get its missing files from one (migrate.py), and not when the player has
+        releases unpacked only: then they are what was asked for."""
+        from .migrate import is_old_release, needs_migration
+        found: List["os.DirEntry[str]"] = []
+        with contextlib.suppress(OSError):
+            found = [e for e in os.scandir(folder) if is_old_release(e.name) and e.is_dir(follow_symlinks=False)]
+        if not found or not Config.get()["download"].get("auto_install_on_download", True) \
+                or any(needs_migration(game["package"]) for game in InstalledManager.list_installed()):
+            return []
+        return found
 
     @staticmethod
     def clean_cache(clear_downloads: bool = True, clear_shaders: bool = False) -> Dict[str, Any]:
@@ -516,33 +558,30 @@ class StorageManager:
         busy = set()
         try:
             from ..catalog.downloader import ACTIVE_STATES, Downloader, folder_name
-            busy = {folder_name(t.folder) for t in list(Downloader.get().tasks.values()) if t.status in ACTIVE_STATES}
+            # ready_to_install: with automatic installs off, the files are what the player wanted
+            busy = {folder_name(t.folder) for t in list(Downloader.get().tasks.values())
+                    if t.status in (*ACTIVE_STATES, "ready_to_install")}
             from ..installer import porting
             if porting.PortingJobs.active():
                 busy |= {"port-source", "ported"}
         except Exception:
             pass
-        for folder in StorageManager._download_folders() if clear_downloads else ():
+        for entry in StorageManager._download_entries() if clear_downloads else ():
+            if entry.name in busy:
+                continue
             try:
-                entries = list(os.scandir(folder))
+                if entry.is_file(follow_symlinks=False):
+                    sz = entry.stat().st_size
+                    os.remove(entry.path)
+                elif entry.is_dir(follow_symlinks=False) and not fsutil.is_in_use(entry.path):
+                    sz = get_dir_size(entry.path)
+                    shutil.rmtree(entry.path, ignore_errors=True)
+                else:
+                    continue
+                reclaimed_bytes += sz
+                cleaned_files += 1
             except OSError:
                 continue
-            for entry in entries:
-                if entry.name in busy:
-                    continue
-                try:
-                    if entry.is_file(follow_symlinks=False):
-                        sz = entry.stat().st_size
-                        os.remove(entry.path)
-                    elif entry.is_dir(follow_symlinks=False):
-                        sz = get_dir_size(entry.path)
-                        shutil.rmtree(entry.path, ignore_errors=True)
-                    else:
-                        continue
-                    reclaimed_bytes += sz
-                    cleaned_files += 1
-                except OSError:
-                    continue
 
         # 2. Clean the shader caches of installed games, on every drive (Lepton's containers own the files)
         if clear_shaders:

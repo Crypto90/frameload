@@ -1,6 +1,7 @@
 """Steam shortcut state, save backups, access control, uploads, updater integrity, logs and artwork."""
 from __future__ import annotations
 
+import errno
 import hashlib
 import http.client
 import io
@@ -768,35 +769,131 @@ class TestUpdater(TempCase):
             updates.safe_extract(self.tarball({"../outside.py": b"x"}), dest)
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "outside.py")))
 
-    def test_update_with_wrong_checksum_changes_nothing(self):
-        archive = self.tarball({"frameload/marker.txt": b"new"})
-        with open(archive, "rb") as f:
-            data = f.read()
+    def updating(self, entries, sums=None):
+        """A standalone install of 1.0.0 whose latest release, a stand-in, has these files."""
         root = os.path.join(self.tmp, "install")
-        os.makedirs(root)
-        self.patch(updates, "ROOT_DIR", root)
-        self.patch(updates, "CACHE_DIR", os.path.join(self.tmp, "cache"))
-        status = {"latest_tag": "v9.9.9", "download_url": "https://example.org/frameload-v9.9.9-standalone.tar.gz",
+        if not os.path.isdir(root):
+            for name, text in (("frameload/__init__.py", "old"), ("frameload/cli.py", "old"), ("frameload/gone.py", "old"),
+                               ("install.sh", "old"), ("run.sh", "old"), ("docs/old.md", "old"), ("my-notes.txt", "mine")):
+                self.write("install", name, data=text)
+        with open(self.tarball(entries), "rb") as f:
+            data = f.read()
+        name = "frameload-v9.9.9-standalone.tar.gz"
+        status = {"latest_tag": "v9.9.9", "download_url": f"https://example.org/{name}",
                   "checksums_url": "https://example.org/SHA256SUMS"}
-        self.patch(updates.UpdateManager, "check_app_update", return_value=status)
-        self.patch("urllib.request.urlopen", side_effect=lambda req, timeout=0: io.BytesIO(data))
-        popen = self.patch("subprocess.Popen")
-
-        with patch.object(updates, "_fetch", return_value=b"0" * 64 + b"  frameload-v9.9.9-standalone.tar.gz\n"):
+        sums = sums or f"{hashlib.sha256(data).hexdigest()}  {name}\n".encode()
+        with patch.object(updates, "ROOT_DIR", root), patch.object(updates, "_fetch", return_value=sums), \
+                patch.object(updates.UpdateManager, "check_app_update", return_value=status), \
+                patch("urllib.request.urlopen", side_effect=lambda req, timeout=0: io.BytesIO(data)), \
+                patch("subprocess.Popen") as self.restart, patch("subprocess.run"):
             res = updates.UpdateManager.perform_app_update()
-        self.assertFalse(res["success"])
-        self.assertIn("checksum", res["error"])
-        self.assertEqual(os.listdir(root), [])
-        popen.assert_not_called()
+        return res, root
 
-        good = hashlib.sha256(data).hexdigest().encode() + b"  frameload-v9.9.9-standalone.tar.gz\n"
-        with patch.object(updates, "_fetch", return_value=good):
-            res = updates.UpdateManager.perform_app_update()
+    def files(self, root):
+        found = {}
+        for folder, _, names in os.walk(root):
+            for name in names:
+                with open(os.path.join(folder, name), encoding="utf-8") as f:
+                    found[os.path.relpath(os.path.join(folder, name), root)] = f.read()
+        return found
+
+    NEW = {name: b"new" for name in ("frameload/__init__.py", "frameload/cli.py", "install.sh", "run.sh", "docs/new.md",
+                                     "CHANGELOG.md")}
+
+    def test_a_release_replaces_the_whole_program_and_nothing_else(self):
+        res, root = self.updating(self.NEW)
         self.assertTrue(res["success"], res)
-        self.assertTrue(os.path.isfile(os.path.join(root, "frameload", "marker.txt")))
+        # gone.py of the old version would still be imported; my-notes.txt is the player's
+        self.assertEqual(self.files(root), {**{name: "new" for name in self.NEW}, "my-notes.txt": "mine"})
+        self.assertEqual(sorted(os.listdir(root)), ["CHANGELOG.md", "docs", "frameload", "install.sh", "my-notes.txt", "run.sh"])
+        self.restart.assert_called_once()
+
+    def test_a_release_that_cannot_be_used_changes_nothing(self):
+        _, root = self.updating({}, sums=b"nothing\n")
+        before = self.files(root)
+        wrong = b"0" * 64 + b"  frameload-v9.9.9-standalone.tar.gz\n"
+        for entries, sums, why in ((self.NEW, wrong, "checksum"), (self.NEW, b"x  y\n", "does not list"),
+                                   ({k: v for k, v in self.NEW.items() if k != "frameload/cli.py"}, None, "cli.py is missing"),
+                                   ({**self.NEW, "run.sh": b""}, None, "run.sh is missing"),
+                                   ({**self.NEW, "../outside.py": b"x"}, None, "unsafe path")):
+            res, _ = self.updating(entries, sums)
+            self.assertFalse(res["success"], why)
+            self.assertIn(why, res["error"])
+            self.assertIn("Nothing was changed", res["error"])
+            self.assertEqual(self.files(root), before, why)
+            self.assertFalse([n for n in os.listdir(root) if n.startswith(".")], why)
+            self.restart.assert_not_called()
 
         self.patch(updates.UpdateManager, "check_app_update", return_value={"latest_tag": "v9.9.9", "download_url": "x"})
+        self.patch(updates, "ROOT_DIR", root)
         self.assertFalse(updates.UpdateManager.perform_app_update()["success"])  # no checksums: refuse
+
+    def test_a_drive_that_fills_up_changes_nothing(self):
+        _, root = self.updating({}, sums=b"nothing\n")
+        before = self.files(root)
+        with patch.object(updates, "safe_extract", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+            res, _ = self.updating(self.NEW)
+        self.assertFalse(res["success"])
+        self.assertIn("No space left", res["error"])
+        self.assertEqual((self.files(root), os.path.isdir(os.path.join(root, "docs"))), (before, True))
+        self.assertFalse([n for n in os.listdir(root) if n.startswith(".")])
+
+    def test_every_step_of_the_exchange_can_fail_and_goes_back(self):
+        _, root = self.updating({}, sums=b"nothing\n")
+        before, rename, step = self.files(root), os.rename, 0
+        while True:
+            step += 1
+            done = []
+
+            def failing(src, dst):
+                done.append(src)
+                if len(done) == step:
+                    raise PermissionError(errno.EACCES, "Permission denied")
+                rename(src, dst)
+            with patch("os.rename", failing):
+                res, _ = self.updating(self.NEW)
+            if len(done) < step:
+                break
+            self.assertFalse(res["success"], step)
+            self.assertEqual(self.files(root), before, step)
+            self.assertFalse([n for n in os.listdir(root) if n.startswith(".")], step)
+        self.assertGreater(step, 8)
+        self.assertTrue(res["success"], res)
+
+    def test_what_cannot_be_put_back_is_named_and_kept(self):
+        _, root = self.updating({}, sums=b"nothing\n")
+        rename, done = os.rename, []
+
+        def failing(src, dst):
+            done.append(src)
+            if len(done) >= 4:
+                raise PermissionError(errno.EACCES, "Permission denied")
+            rename(src, dst)
+        with patch("os.rename", failing):
+            res, _ = self.updating(self.NEW)
+        self.assertFalse(res["success"])
+        self.assertNotIn("Nothing was changed", res["error"])
+        work = [n for n in os.listdir(root) if n.startswith(".")]
+        self.assertEqual(len(work), 1)
+        self.assertIn(os.path.join(root, work[0], "old"), res["error"])
+        # The next try starts from there.
+        res, _ = self.updating(self.NEW)
+        self.assertTrue(res["success"], res)
+        self.assertEqual(self.files(root), {**{name: "new" for name in self.NEW}, "my-notes.txt": "mine"})
+
+    def test_an_update_that_was_cut_off_is_put_back_first(self):
+        _, root = self.updating({}, sums=b"nothing\n")
+        os.makedirs(os.path.join(root, ".frameload-update.abc123", "old"))
+        os.rename(os.path.join(root, "run.sh"), os.path.join(root, ".frameload-update.abc123", "old", "run.sh"))
+        res, _ = self.updating(self.NEW, sums=b"0" * 64 + b"  frameload-v9.9.9-standalone.tar.gz\n")
+        self.assertFalse(res["success"])
+        self.assertEqual(self.files(root)["run.sh"], "old")
+        self.assertFalse([n for n in os.listdir(root) if n.startswith(".")])
+
+    def test_one_update_at_a_time(self):
+        with updates._updating:
+            res = updates.UpdateManager.perform_app_update()
+        self.assertIn("being updated already", res["error"])
 
     def test_update_check_is_cached(self):
         updates._check_cache.update(time=0.0, data=None)

@@ -7,7 +7,7 @@ import re
 import shutil
 import subprocess
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from ..config import ANCHOR_DIR, HOME, STEAM_DIR
 from .steam_vdf import VdfError, shortcut_appid, vdf_decode, vdf_encode
@@ -67,6 +67,15 @@ def backup_vdf(vdf_path: str) -> None:
                 pass
 
 
+def _write_vdf(vdf_path: str, root: Dict[str, Any]) -> None:
+    data = vdf_encode(root)  # first: what cannot be encoded must not cost a backup or the file
+    backup_vdf(vdf_path)
+    os.makedirs(os.path.dirname(vdf_path), exist_ok=True)
+    with open(vdf_path + ".tmp", "wb") as f:
+        f.write(data)
+    os.replace(vdf_path + ".tmp", vdf_path)
+
+
 def upsert_shortcut(
     vdf_path: str,
     exe: str,
@@ -76,9 +85,10 @@ def upsert_shortcut(
     tag: str = "FrameLoad VR",
     tags: Optional[List[str]] = None,
     openvr: bool = True,
-    launch_options: str = ""
+    launch_options: str = "",
+    appid: Optional[int] = None
 ) -> int:
-    """Adds or updates a non-Steam shortcut in shortcuts.vdf."""
+    """Adds or updates a non-Steam shortcut in shortcuts.vdf. appid: the id a new one gets, else it comes from the title."""
     data = b""
     if os.path.isfile(vdf_path):
         try:
@@ -98,7 +108,7 @@ def upsert_shortcut(
             target_key = k
             break
 
-    ident = target_entry.get("appid") if target_entry else shortcut_appid(exe, title)
+    ident = target_entry.get("appid") if target_entry else appid or shortcut_appid(exe, title)
 
     if target_entry is None:
         int_keys = [int(k) for k in shortcuts.keys() if k.isdigit()]
@@ -135,12 +145,7 @@ def upsert_shortcut(
         FlatpakAppID=""
     )
 
-    backup_vdf(vdf_path)
-    os.makedirs(os.path.dirname(vdf_path), exist_ok=True)
-    tmp_path = vdf_path + ".tmp"
-    with open(tmp_path, "wb") as f:
-        f.write(vdf_encode(root))
-    os.replace(tmp_path, vdf_path)
+    _write_vdf(vdf_path, root)
     return ident
 
 
@@ -176,6 +181,25 @@ def steam_shortcut_appid(launch_script_path: str, user: Optional[str] = None) ->
     return 0
 
 
+def game_appid(launch_script_path: str, title: str, recorded: Any = None) -> int:
+    """The appid an install gives a game: the one its Steam shortcut has. Steam keeps the id a shortcut was made with,
+    also when the game has another title since. A game without a shortcut keeps the id in its record (recorded), and a new
+    one gets the id its shortcut will have."""
+    kept = recorded if isinstance(recorded, int) and not isinstance(recorded, bool) else 0
+    return steam_shortcut_appid(launch_script_path) or kept or shortcut_appid(f'"{launch_script_path}"', title)
+
+
+def _shortcut_ids(vdf_path: str, exe: str = "") -> Set[int]:
+    """The ids of the shortcuts in a list, all or those of exe."""
+    try:
+        with open(vdf_path, "rb") as f:
+            entries = (vdf_decode(f.read()).get("shortcuts") or {}).values()
+    except (OSError, ValueError, VdfError):
+        return set()
+    return {e["appid"] & 0xFFFFFFFF for e in entries
+            if isinstance(e, dict) and isinstance(e.get("appid"), int) and (not exe or e.get("Exe") == exe)}
+
+
 def remove_shortcut_by_exe(vdf_path: str, exe: str) -> bool:
     """Removes a shortcut matching exe."""
     if not os.path.isfile(vdf_path):
@@ -194,11 +218,7 @@ def remove_shortcut_by_exe(vdf_path: str, exe: str) -> bool:
         return False
 
     root["shortcuts"] = {str(i): v for i, v in enumerate(keep)}
-    backup_vdf(vdf_path)
-    tmp = vdf_path + ".tmp"
-    with open(tmp, "wb") as f:
-        f.write(vdf_encode(root))
-    os.replace(tmp, vdf_path)
+    _write_vdf(vdf_path, root)
     return True
 
 
@@ -231,11 +251,7 @@ def remove_shortcuts_where(vdf_path: str, matches: Callable[[Dict[str, Any]], bo
         return []
 
     root["shortcuts"] = {str(i): v for i, v in enumerate(keep)}
-    backup_vdf(vdf_path)
-    tmp = vdf_path + ".tmp"
-    with open(tmp, "wb") as f:
-        f.write(vdf_encode(root))
-    os.replace(tmp, vdf_path)
+    _write_vdf(vdf_path, root)
     return removed_appids
 
 
@@ -334,10 +350,7 @@ def move_shortcut(old_launch_script: str, new_launch_script: str, start_dir: str
             continue
         for entry in entries:
             entry["Exe"], entry["StartDir"] = new, start_dir
-        backup_vdf(vdf_path)
-        with open(vdf_path + ".tmp", "wb") as f:
-            f.write(vdf_encode(root))
-        os.replace(vdf_path + ".tmp", vdf_path)
+        _write_vdf(vdf_path, root)
         moved = True
     return moved
 
@@ -385,15 +398,17 @@ def register_game_in_steam(
     artwork_dir: str = "",
     is_vr: bool = True,
     launch_options: str = "",
-    users: Optional[List[str]] = None
+    users: Optional[List[str]] = None,
+    appid: Optional[int] = None
 ) -> Dict[str, Any]:
-    """Registers a game shortcut in all Steam users' libraries (or the given users') with full artwork."""
+    """Registers a game shortcut in all Steam users' libraries (or the given users') with full artwork. appid: the
+    game's own (game_appid), for lists that have no shortcut of it yet."""
     users = get_steam_users() if users is None else users
     if not users:
         return {"success": False, "error": "No Steam users found on system"}
 
     exe = f'"{launch_script_path}"'
-    appid = shortcut_appid(exe, title)
+    appid = int(appid or shortcut_appid(exe, title))
     results = {}
     vdf_paths = [os.path.join(STEAM_DIR, "userdata", user, "config/shortcuts.vdf") for user in users]
     # Rewriting a shortcut (after a port, update or reinstall) does not make it new to a running Steam.
@@ -410,7 +425,8 @@ def register_game_in_steam(
             icon=icon_path,
             tag="FrameLoad VR" if is_vr else "FrameLoad 2D",
             openvr=is_vr,
-            launch_options=launch_options
+            launch_options=launch_options,
+            appid=appid
         )
         user_appid = int(user_appid or appid) & 0xFFFFFFFF
         art = {}
@@ -437,11 +453,13 @@ def unregister_game_from_steam(launch_script_path: str, appid: Optional[int] = N
 
     for user in users:
         vdf_path = os.path.join(STEAM_DIR, "userdata", user, "config/shortcuts.vdf")
+        # Its pictures are named after the id in the shortcut, which can be another one than the game's own record has.
+        ids = _shortcut_ids(vdf_path, exe) | ({int(appid)} if appid else set())
         if remove_shortcut_by_exe(vdf_path, exe):
             any_removed = True
-        if appid:
+        for ident in ids - _shortcut_ids(vdf_path):
             grid_dir = os.path.join(STEAM_DIR, "userdata", user, "config/grid")
-            for art in glob.glob(os.path.join(grid_dir, f"{appid}*")):
+            for art in glob.glob(os.path.join(grid_dir, f"{ident}*")):
                 try:
                     os.remove(art)
                 except OSError:

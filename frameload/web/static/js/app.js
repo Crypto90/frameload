@@ -1134,7 +1134,8 @@ function downloadState(t) {
     case "completed":
       return { label: "Installed", fill: "completed", percent, detail: "Ready to play" };
     case "paused":
-      return { label: "Paused", fill: "", percent, detail: `${t.downloaded_formatted} of ${t.total_formatted}` };
+      return { label: "Paused", fill: "", percent,  // or why FrameLoad paused it at its start
+        detail: /^FrameLoad /.test(t.status_detail) ? t.status_detail : `${t.downloaded_formatted} of ${t.total_formatted}` };
     case "error":
       return { label: "Failed", fill: "error", percent, detail: t.error_message || "The download failed" };
     case "queued":
@@ -2551,6 +2552,22 @@ function sideloadChoices(sourcePath) {
   };
 }
 
+// What the form filled in by itself, and for which path: it holds for that file only.
+let sideloadFilled = { path: "", title: "", flat: false };
+
+// Fills in an inspected file's name and 2D tick. What the player changed by hand stays while it is the same file.
+function fillSideloadForm(path, insp) {
+  const title = document.getElementById("sideload-title");
+  const flat = document.getElementById("sideload-flat");
+  const known = { path, title: insp.title || "",
+    flat: insp.is_vr === false && (insp.source_type === "apk" || insp.source_type === "directory") };
+  const another = sideloadFilled.path && sideloadFilled.path !== path;
+  if (another || !title.value || title.value === sideloadFilled.title) title.value = known.title;
+  if (another) flat.checked = known.flat;
+  else if (!sideloadFilled.path) flat.checked = flat.checked || known.flat;
+  sideloadFilled = known;
+}
+
 async function inspectSideloadPath() {
   const input = document.getElementById("sideload-apk-path");
   const preview = document.getElementById("sideload-inspect-preview");
@@ -2558,7 +2575,6 @@ async function inspectSideloadPath() {
   const pkgEl = document.getElementById("inspect-pkg");
   const metaEl = document.getElementById("inspect-meta");
   const badgeEl = document.getElementById("inspect-badge");
-  const titleInput = document.getElementById("sideload-title");
 
   const p = input ? input.value.trim() : "";
   if (!p) {
@@ -2574,10 +2590,10 @@ async function inspectSideloadPath() {
       body: JSON.stringify({ source_path: p })
     });
     const data = await res.json();
+    if (input.value.trim() !== p) return;  // another file was chosen meanwhile
     if (data.success && data.inspection) {
       const insp = data.inspection;
       const isProgram = insp.runtime === "proton" || insp.runtime === "linux_native";
-      const suggested = state.sideload && state.sideload.insp.title;  // what the last Inspect filled in
       state.sideload = { path: p, insp };
       renderSideloadChoices(insp);
       if (preview) preview.style.display = "block";
@@ -2598,9 +2614,7 @@ async function inspectSideloadPath() {
         }
         badgeEl.style.color = "#000";
       }
-      if (titleInput && (!titleInput.value || titleInput.value === suggested)) {
-        titleInput.value = insp.title || "";
-      }
+      fillSideloadForm(p, insp);
       renderCompatNotice(document.getElementById("inspect-compat"), insp.compat);
       const there = insp.installed_on;
       const installedEl = document.getElementById("inspect-installed");
@@ -2609,10 +2623,6 @@ async function inspectSideloadPath() {
         installedEl.style.display = there ? "block" : "none";
       }
       selectSideloadDrive(there ? there.device_id : "");
-      const flatCheck = document.getElementById("sideload-flat");
-      if (flatCheck && insp.is_vr === false && (insp.source_type === "apk" || insp.source_type === "directory")) {
-        flatCheck.checked = true;
-      }
     } else {
       showToast(data.error || "Could not inspect source path", "error");
     }
@@ -2643,8 +2653,11 @@ function setupSideloadForm() {
     e.preventDefault();
     const sourcePath = document.getElementById("sideload-apk-path").value.trim();
     let title = document.getElementById("sideload-title").value.trim();
-    if (state.sideload && state.sideload.path !== sourcePath && title === state.sideload.insp.title) title = "";  // another file's
-    const forceFlat = document.getElementById("sideload-flat").checked;
+    let forceFlat = document.getElementById("sideload-flat").checked;
+    if (sourcePath !== sideloadFilled.path) {  // typed over the inspected one: its name and tick are another file's
+      if (title === sideloadFilled.title.trim()) title = "";
+      if (forceFlat === sideloadFilled.flat) forceFlat = false;
+    }
     const targetDriveSelect = document.getElementById("sideload-target-drive");
     const deviceId = targetDriveSelect ? targetDriveSelect.value : "internal";
 
@@ -2689,6 +2702,7 @@ function setupSideloadForm() {
         form.reset();
         state.sideload = null;
         renderSideloadChoices(null);
+        sideloadFilled = { path: "", title: "", flat: false };
         selectSideloadDrive("");
         loadSteamStatus();
         const preview = document.getElementById("sideload-inspect-preview");
@@ -5875,6 +5889,7 @@ async function loadStartingGames() {
   try {
     const cfg = await apiGet("/api/config");
     box.checked = !!(cfg.ui && cfg.ui.close_on_vr_start === true);
+    document.getElementById("covers-look-online").checked = !cfg.artwork || cfg.artwork.look_online !== false;
   } catch (e) {
     /* next visit */
   }
@@ -5892,6 +5907,18 @@ async function setCloseOnVrStart(enabled) {
   }
 }
 window.setCloseOnVrStart = setCloseOnVrStart;
+
+async function setCoversOnline(enabled) {
+  try {
+    const res = await apiPost("/api/artwork/settings", { look_online: !!enabled });
+    showToast(res.look_online ? "FrameLoad looks for missing covers on GitHub again."
+      : "FrameLoad does not look for covers on GitHub any more.", "success");
+  } catch (e) {
+    showToast(e.message, "error");
+    loadStartingGames();
+  }
+}
+window.setCoversOnline = setCoversOnline;
 
 document.addEventListener("DOMContentLoaded", () => {
   loadGithubReports();

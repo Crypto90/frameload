@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import glob
 import json
 import os
 import re
@@ -12,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 from ..config import CACHE_DIR
+from ..system import fsutil
 from . import placing, porting, programs
 from .apk_analysis import ARM64, MANIFEST, MAX_MANIFEST_BYTES, ApkAnalysis, inspect_apk, read_member
 from .axml import read_manifest
@@ -85,6 +87,27 @@ def choose_apk(parts: List[ApkPart], package: str = "") -> Tuple[ApkPart, List[A
                                          for part in parts):
         return base, parts
     return base, []
+
+
+@contextlib.contextmanager
+def staging_folder() -> Iterator[str]:
+    """Where a bundle is unpacked to while it is installed. Clean Cache leaves it alone until then."""
+    folder = tempfile.mkdtemp(prefix="frameload_pkg_", dir=CACHE_DIR if os.path.isdir(CACHE_DIR) else None)
+    try:
+        with fsutil.folder_in_use(folder):
+            yield folder
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def clean_stale_staging() -> int:
+    """Removes what an install that was cut off (a restart, an empty battery) had unpacked."""
+    removed = 0
+    for folder in glob.glob(os.path.join(glob.escape(CACHE_DIR), "frameload_*")):
+        if re.match(r"frameload_(pkg|win|lin)_", os.path.basename(folder)) and not fsutil.is_in_use(folder):
+            shutil.rmtree(folder, ignore_errors=True)
+            removed += 1
+    return removed
 
 
 class PackageLoader:
@@ -377,13 +400,9 @@ class PackageLoader:
         if not info["source_type"].startswith("archive"):
             yield ""
             return
-        kind = {"proton": "win", "linux_native": "lin"}.get(info.get("runtime", ""), "pkg")
-        folder = tempfile.mkdtemp(prefix=f"frameload_{kind}_", dir=CACHE_DIR if os.path.isdir(CACHE_DIR) else None)
-        try:
+        with staging_folder() as folder:
             programs.unpack(info["path"], folder)
             yield folder
-        finally:
-            shutil.rmtree(folder, ignore_errors=True)
 
     @staticmethod
     def install_source(

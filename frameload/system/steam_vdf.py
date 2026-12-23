@@ -69,11 +69,18 @@ def vdf_decode(data: bytes) -> Dict[str, Any]:
     return root
 
 
+def _cstring(text: str) -> bytes:
+    data = text.encode("utf-8", "surrogateescape")
+    if b"\0" in data:  # it would end there, and everything after it in the file would be read wrong
+        raise VdfError(f"{text!r} cannot be written into Steam's shortcut list")
+    return data + b"\0"
+
+
 def vdf_encode(obj: Dict[str, Any]) -> bytes:
-    """Encodes a Python dictionary into Steam's binary KeyValues VDF format."""
+    """Encodes a Python dictionary into Steam's binary KeyValues VDF format. Raises VdfError for a text with a NUL."""
     out = bytearray()
     for key, value in obj.items():
-        key_bytes = key.encode("utf-8", "surrogateescape") + b"\0"
+        key_bytes = _cstring(key)
         if isinstance(value, dict):
             out.append(TYPE_MAP)
             out.extend(key_bytes)
@@ -81,8 +88,7 @@ def vdf_encode(obj: Dict[str, Any]) -> bytes:
         elif isinstance(value, str):
             out.append(TYPE_STRING)
             out.extend(key_bytes)
-            val_bytes = value.encode("utf-8", "surrogateescape") + b"\0"
-            out.extend(val_bytes)
+            out.extend(_cstring(value))
         elif isinstance(value, (int, bool)):
             out.append(TYPE_INT)
             out.extend(key_bytes)
@@ -91,6 +97,6 @@ def vdf_encode(obj: Dict[str, Any]) -> bytes:
             # Fallback to string for unknown types
             out.append(TYPE_STRING)
             out.extend(key_bytes)
-            out.extend(str(value).encode("utf-8", "surrogateescape") + b"\0")
+            out.extend(_cstring(str(value)))
     out.append(TYPE_END)
     return bytes(out)

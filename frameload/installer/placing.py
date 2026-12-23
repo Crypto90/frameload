@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
@@ -26,6 +27,8 @@ ROOM = 32 * 1024 * 1024  # what an install writes besides the app's files: pictu
 WAIT = 3.0  # seconds an install waits for a game that is just being closed or started
 LAUNCH_LOCK = ".launch.lock"
 UPDATING = "FrameLoad was updating this game at that moment. Start it again when the update is done."
+
+TITLE_LENGTH = 200
 
 Files = List[Tuple[str, str]]  # (from, to) of files, and of folders that have to be there
 
@@ -47,6 +50,13 @@ class InstalledElsewhere(RuntimeError):
         self.device_id, self.device_name = place["device_id"], place["device_name"]
 
 
+def clean_title(title: Any, fallback: str) -> str:
+    """An app's name comes out of its APK or a file name and goes into Steam's shortcut list, launch.sh and the library:
+    one line of ordinary characters."""
+    text = "".join(" " if unicodedata.category(c) in ("Cc", "Cs") else c for c in str(title or ""))
+    return " ".join(text.split())[:TITLE_LENGTH].rstrip() or fallback
+
+
 def installed_places(package: str) -> List[Dict[str, Any]]:
     """The library folders (InstalledManager.get_all_anchor_dirs) that hold this app: none or one, and more when an
     older version installed it twice or there is a copy. The first is the one Play and every other action use."""
@@ -60,6 +70,12 @@ def installed_places(package: str) -> List[Dict[str, Any]]:
         here = os.path.realpath(game["anchor"])
         places.sort(key=lambda place: os.path.realpath(os.path.join(place["path"], package)) != here)
     return places
+
+
+def installed_version(package: str) -> str:
+    """The version code of an installed app, "" when it is not installed."""
+    from ..manager.installed import InstalledManager
+    return str((InstalledManager.get_game(package) or {}).get("version_code") or "")
 
 
 def _is_own_install(place: Dict[str, Any], package: str) -> bool:

@@ -75,6 +75,13 @@ class TestSaving(SettingsCase):
         cfg["ui"] = {"skin": "d", "daylight": "light"}  # there is room again
         self.assertEqual(self.start()["ui"]["skin"], "d")
 
+    def test_settings_that_never_did_anything_are_gone(self):
+        self.write({"download": {"max_concurrent": 4, "bandwidth_limit_mbps": 5, "chunk_size_kb": 512}})
+        cfg = self.start()
+        self.assertEqual(cfg["download"], {**DEFAULT_CONFIG["download"], "chunk_size_kb": 512})
+        cfg.save()
+        self.assertNotIn("bandwidth", self.read())
+
     def test_other_problems_name_their_reason(self):
         cfg = self.start()
         with patch("frameload.system.fsutil.os.replace", side_effect=PermissionError(errno.EACCES, "Permission denied")):
@@ -269,6 +276,7 @@ class TestSettingsRoutes(SettingsCase):
     ROUTES = {
         "/api/ui/appearance": {"skin": "b", "daylight": "dark"},
         "/api/ui/starting": {"close_on_vr_start": True},
+        "/api/artwork/settings": {"look_online": False},
         "/api/power/settings": {"while_busy": False},
         "/api/compat/settings": {"show": False},
         "/api/guard/settings": {"enabled": False},

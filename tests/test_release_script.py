@@ -98,6 +98,30 @@ class TestReleaseScript(unittest.TestCase):
         self.assertEqual(record["skipped"], ["adb shell rm -rf /sdcard/"])
         self.assertTrue(os.path.isdir(self.external("Android")))
 
+    def test_a_folder_pushed_to_the_obb_folder(self):
+        """adb makes Android/obb/<package> out of the pushed folder when it is not there yet, else puts it inside."""
+        root = f"/sdcard/Android/obb/{PKG}"
+        for script, found in (
+                ([f"adb push {PKG} {root}"], ["files/a", "main.1.obb"]),
+                ([f"adb push {PKG} {root}/"], ["files/a", "main.1.obb"]),
+                ([f"adb shell mkdir -p {root}", f"adb push {PKG} {root}"], ["files/a", "main.1.obb"]),
+                (["adb push data " + root], ["b"]),
+                ([f"adb shell mkdir -p {root}", "adb push data " + root], ["data/b"]),
+                ([f"adb shell mkdir -p {root}/x", "adb push data " + root], ["data/b"]),
+                ([f"adb push {PKG} /sdcard/Android/obb/", "adb push data " + root], ["data/b", "files/a", "main.1.obb"]),
+                (["adb push data /sdcard/source"], [])):
+            with self.subTest(script=script):
+                obb = os.path.join(self.base, "lepton-app", "obb")
+                shutil.rmtree(obb)
+                os.makedirs(obb)  # the installer always makes it
+                self.write("install.txt", "\n".join(script))
+                for name in ("main.1.obb", "files/a"):
+                    self.write(os.path.join(PKG, name), "obb")
+                self.write("data/b", "b")
+                self.assertEqual(release_script.run(self.release, PKG, self.base)["failed"], [])
+                self.assertEqual(sorted(os.path.relpath(os.path.join(folder, name), obb)
+                                        for folder, _, names in os.walk(obb) for name in names), found)
+
     def test_device_paths(self):
         self.assertEqual(release_script.device_path("/storage/emulated/0/source/hl2", self.base, PKG),
                          self.external("source", "hl2"))

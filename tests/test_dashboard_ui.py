@@ -300,6 +300,75 @@ process.stdout.write(JSON.stringify(opened));
         self.assertEqual(json.loads(run_node(script)), ["game", "starting", "free", ["a.game", True], ["b.game", True]])
 
 
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class TestInstallForm(unittest.TestCase):
+    """The name and the 2D tick the form fills in belong to one file."""
+
+    def run_form(self, steps):
+        app = read(WEB, "static", "js", "app.js")
+        script = """
+const fields = {}, sent = [], files = {
+  "/two.apk": { title: "Notes", is_vr: false, source_type: "apk", package_name: "org.notes" },
+  "/vr.apk": { title: "Neon Drift", is_vr: true, source_type: "apk", package_name: "com.neon" },
+  "/bundle.xapk": { title: "Bundle", is_vr: null, source_type: "archive", package_name: "com.bundle" },
+};
+let submit, works = true;
+const field = id => fields[id] = fields[id] || { value: "", checked: false, style: {}, dataset: {}, options: [] };
+const form = { addEventListener: (_, f) => { submit = f; },
+               reset: () => { field("sideload-apk-path").value = field("sideload-title").value = ""; field("sideload-flat").checked = false; } };
+const document = { getElementById: id => id === "sideload-form" ? form : field(id) };
+const window = {}, state = { porting: {} };
+const showToast = () => {}, formatBytes = String, renderCompatNotice = () => {}, selectSideloadDrive = () => {};
+const loadSteamStatus = () => {}, loadInstalled = () => {}, loadStorageOverview = () => {};
+const fetch = async (url, options) => {
+  const body = JSON.parse(options.body);
+  if (url.endsWith("inspect")) {
+    const inspection = files[body.source_path];
+    return { json: async () => inspection ? { success: true, inspection } : { error: "damaged" } };
+  }
+  sent.push([body.source_path, body.title, body.force_flat]);
+  return { json: async () => ({ success: works, error: works ? "" : "it is running" }) };
+};
+""" + re.search(r"^let sideloadFilled = .*$", app, re.M).group(0) + "\n" + "\n".join(
+            declaration(app, name) for name in ("fillSideloadForm", "inspectSideloadPath", "setupSideloadForm")) + """
+const pick = async path => { field("sideload-apk-path").value = path; await inspectSideloadPath(); };
+const shown = () => [field("sideload-title").value, field("sideload-flat").checked];
+const install = () => submit({ preventDefault() {} });
+setupSideloadForm();
+(async () => { const out = [];
+""" + steps + """
+  console.log(JSON.stringify(out)); })();
+"""
+        return json.loads(run_node(script))
+
+    def test_another_file_gets_its_own_name_and_tick(self):
+        self.assertEqual(self.run_form("""
+  await pick("/two.apk"); out.push(shown());
+  works = false; await install();  // it fails, and the form stays as it is
+  await pick("/vr.apk"); out.push(shown());
+  await pick("/two.apk"); await pick("/bundle.xapk"); out.push(shown());
+  field("sideload-title").value = "Mine"; field("sideload-flat").checked = true;
+  await pick("/bundle.xapk"); out.push(shown());  // Inspect pressed again: what the player changed stays
+  await pick("/vr.apk"); out.push(shown());
+  works = true; await install(); await pick("/two.apk"); out.push(shown());
+"""), [["Notes", True], ["Neon Drift", False], ["Bundle", False], ["Mine", True], ["Neon Drift", False], ["Notes", True]])
+
+    def test_what_was_filled_in_before_the_first_look_stays(self):
+        self.assertEqual(self.run_form("""
+  field("sideload-title").value = "Mine"; field("sideload-flat").checked = true;
+  await pick("/vr.apk"); out.push(shown());
+"""), [["Mine", True]])
+
+    def test_a_path_typed_over_the_inspected_one(self):
+        self.assertEqual(self.run_form("""
+  await pick("/two.apk"); field("sideload-apk-path").value = "/vr.apk"; await install();
+  await pick("/two.apk"); await pick("/damaged.apk"); field("sideload-title").value = "Mine"; await install();
+  field("sideload-apk-path").value = "/x.apk"; field("sideload-flat").checked = true; await install();
+  await pick("/two.apk"); await install();
+  out.push(...sent);
+"""), [["/vr.apk", "", False], ["/damaged.apk", "Mine", False], ["/x.apk", "", True], ["/two.apk", "Notes", True]])
+
+
 class TestSettingsThatWereNotSaved(unittest.TestCase):
     """A full drive, or a drive that is gone: the player is told that the choice was not kept."""
 

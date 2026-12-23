@@ -227,17 +227,22 @@ fi
 # 2.5 Ensure standalone static 7-Zip binary exists
 if [[ ! -x "$FRAMELOAD_DIR/bin/7za" ]] && ! which 7za 7z >/dev/null 2>&1; then
     say "Setting up standalone 7-Zip archive utility..."
-    ARCH="$(uname -m)"
-    if [[ "$ARCH" == "aarch64" || "$ARCH" == "arm64" ]]; then
-        curl -sL https://github.com/ip7z/7zip/releases/download/24.08/7z2408-linux-arm64.tar.xz | tar -xJf - -C "$FRAMELOAD_DIR/bin" 7zzs 2>/dev/null || true
-    else
-        curl -sL https://github.com/ip7z/7zip/releases/download/24.08/7z2408-linux-x64.tar.xz | tar -xJf - -C "$FRAMELOAD_DIR/bin" 7zzs 2>/dev/null || true
-    fi
-    if [[ -f "$FRAMELOAD_DIR/bin/7zzs" ]]; then
-        mv "$FRAMELOAD_DIR/bin/7zzs" "$FRAMELOAD_DIR/bin/7za"
-        chmod +x "$FRAMELOAD_DIR/bin/7za"
+    # Only this exact file of 7-Zip's release is ever run.
+    case "$(uname -m)" in
+        aarch64|arm64) ARCH=arm64 SHA256=45f467562911ceb817a47f47a39451faaae8f8686caca7898d46f1c78043be33 ;;
+        *) ARCH=x64 SHA256=9b3a2edf0644a2b00b0a39ab6843f426128e4a6f6f98c40f8c02a668e5b5b59b ;;
+    esac
+    TMP_7Z="$(mktemp -d "$FRAMELOAD_DIR/bin/.7zip.XXXXXX" || true)"
+    if [[ -z "$TMP_7Z" ]] || ! curl -fsSL -o "$TMP_7Z/7zip.tar.xz" "https://github.com/ip7z/7zip/releases/download/24.08/7z2408-linux-$ARCH.tar.xz"; then
+        warn "7-Zip could not be downloaded. FrameLoad works without it, except for .7z archives. Run install.sh again later."
+    elif ! sha256sum -c --status <<< "$SHA256  $TMP_7Z/7zip.tar.xz"; then
+        warn "The downloaded 7-Zip is not the file FrameLoad expects, so it was not installed. Run install.sh again later."
+    elif tar -xJf "$TMP_7Z/7zip.tar.xz" -C "$TMP_7Z" 7zzs && chmod +x "$TMP_7Z/7zzs" && mv "$TMP_7Z/7zzs" "$FRAMELOAD_DIR/bin/7za"; then
         ok "Installed standalone 7za in $FRAMELOAD_DIR/bin/7za"
+    else
+        warn "7-Zip could not be unpacked. Check the free space on the drive, then run install.sh again."
     fi
+    [[ -z "$TMP_7Z" ]] || rm -rf "$TMP_7Z"
 fi
 
 # 2.6 Check standalone application window runtime

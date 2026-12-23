@@ -30,7 +30,7 @@ import zipfile
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from ..config import CACHE_DIR, FRAMELOAD_DIR, Config
-from ..system.fsutil import GameBusy
+from ..system.fsutil import GameBusy, is_recent
 from . import placing
 from .apk_analysis import inspect_apk
 
@@ -281,7 +281,7 @@ def repair_adapter(version: str, log: Log) -> None:
     if not version or not framebridge_patch.has_old_adapter(VENV_DIR):
         return
     last = _state().get("adapter_repair") or {}
-    if last.get("version") == version and (last.get("done") or time.time() - last.get("time", 0) < RETRY_SECONDS):
+    if last.get("version") == version and (last.get("done") or is_recent(last.get("time"), RETRY_SECONDS)):
         return
     attempt = {"version": version, "time": time.time()}
     _save_state(adapter_repair=attempt)
@@ -402,12 +402,14 @@ def _build(stage: Callable[[], str], package: str, log: Log) -> str:
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def _is_original_of(original: str, dep: Dict[str, Any]) -> bool:
-    """Whether the kept unported APK is the one that the installed, ported build was made from."""
-    if not dep.get("framebridge") or not os.path.isfile(original):
+def _is_original_of(original: str, current: str) -> bool:
+    """Whether the untouched APK kept from an earlier port is the one the installed APK was made from. After an update
+    it is the old version's: porting that would take the game back to it."""
+    if not os.path.isfile(original):
         return False
     try:
-        return inspect_apk(original).version_code == str(dep.get("version_code"))
+        installed = inspect_apk(current)
+        return installed.framebridge and inspect_apk(original).version_code == installed.version_code
     except (OSError, ValueError, zipfile.BadZipFile):
         return False
 
@@ -434,7 +436,7 @@ def port_installed_game(package: str, log: Log) -> Dict[str, Any]:
     current = os.path.join(base, "lepton-app", "game.apk")
     original = os.path.join(base, UNPORTED_APK)
     # An update replaced the APK the original was kept of: then the new one is ported, and kept instead.
-    source = original if _is_original_of(original, dep) else current
+    source = original if _is_original_of(original, current) else current
     if placing.is_running(package):  # known now, not after minutes of converting
         raise placing.GameRunning(dep.get("title", package), package)
 
@@ -448,7 +450,7 @@ def port_installed_game(package: str, log: Log) -> Dict[str, Any]:
             raise PortingError(f"{dep.get('title', package)} was uninstalled while it was being ported.")
         raise GameBusy(f"{dep.get('title', package)} was updated or moved while it was being ported. Port it again.")
 
-    if not dep.get("framebridge") or not os.path.isfile(original):
+    if source == current:
         keep_original(current, base)
     log("Installing the ported build...")
     result = LeptonInstaller.install_quest_game(
@@ -698,7 +700,7 @@ def background_maintenance() -> Optional[Dict[str, Any]]:
     now = time.time()
     current = status()
     if not (current["installed"] and current["tools_ready"]):
-        if now - state.get("last_attempt", 0) < RETRY_SECONDS:
+        if is_recent(state.get("last_attempt"), RETRY_SECONDS, now):
             return None
         return ensure_ready()
     if is_auto() and pending_games() and not PortingJobs.active():  # "blocked" games are not "needs_port"
@@ -711,7 +713,7 @@ def background_maintenance() -> Optional[Dict[str, Any]]:
     if is_auto() and not PortingJobs.active() and stuck_games(version) \
             and not any(g.get("is_running") for g in _installed()):
         return PortingJobs.start("port", lambda log: {"ported": port_with_patch(log, version)}, queue=True)
-    if not current["managed"] or now - state.get("last_update_check", 0) < UPDATE_CHECK_SECONDS:
+    if not current["managed"] or is_recent(state.get("last_update_check"), UPDATE_CHECK_SECONDS, now):
         return None
     _save_state(last_update_check=now)
     try:
