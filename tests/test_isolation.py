@@ -41,7 +41,8 @@ class TestIsolation(unittest.TestCase):
         self.assertEqual(os.path.expanduser("~"), tests.HOME)
         for folder in (config.HOME, config.STEAM_DIR, config.FRAMELOAD_DIR, config.CONFIG_FILE, config.ANCHOR_DIR):
             self.assertEqual(os.path.commonpath([folder, tests.HOME]), tests.HOME)
-        self.assertEqual(os.listdir(os.environ["XDG_RUNTIME_DIR"]), [])  # no session bus
+        self.assertTrue(os.environ["XDG_RUNTIME_DIR"].startswith(tests.HOME + os.sep))
+        self.assertFalse({"bus", "systemd"} & set(os.listdir(os.environ["XDG_RUNTIME_DIR"])))  # a real podman makes folders there
 
     def test_nothing_gets_out(self):
         begun = time.monotonic()

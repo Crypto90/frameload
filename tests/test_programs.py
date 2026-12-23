@@ -513,8 +513,10 @@ exec bash "$2"
     def test_without_a_display_it_takes_the_running_steam_s(self):
         self.install(self.put("tool.sh", data=SCRIPT + 'echo "on $DISPLAY and $XAUTHORITY"\n'))
         steam = os.path.join(self.tmp, "steam")
-        shutil.copy2(shutil.which("sleep"), steam)
-        process = subprocess.Popen([steam, "30"], env={"DISPLAY": ":7", "XAUTHORITY": "/run/a b=c", "OTHER": "x"})
+        shutil.copy2(shutil.which("bash"), steam)  # not sleep: where all of coreutils is one program, it goes by its name
+        process = subprocess.Popen([steam, "-c", "read"], stdin=subprocess.PIPE,
+                                   env={"DISPLAY": ":7", "XAUTHORITY": "/run/a b=c", "OTHER": "x"})
+        self.addCleanup(process.stdin.close)
         self.addCleanup(process.wait)
         self.addCleanup(process.kill)
         del self.env["DISPLAY"]
