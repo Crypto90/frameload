@@ -91,11 +91,17 @@ class Uninstaller:
         # 1. Stop container if running (noted, so its session is not taken for a crash)
         from ..installer import placing
         placing.require_closed(dep)
-        if appid:
+        if appid and dep.get("kind", "quest") in ("quest", "flat"):
             from . import sessions
+            from .launcher import GameLauncher
             sessions.mark_stop(package_name, "frameload", "uninstall", "It was uninstalled.")
             try:
-                subprocess.run(["podman", "kill", f"lepton-steamlaunch-{appid}"], capture_output=True)
+                subprocess.run(["podman", "kill", f"lepton-steamlaunch-{appid}"], capture_output=True, timeout=20)
+            except subprocess.TimeoutExpired:  # podman is stuck: a game that runs, or may run, keeps its files
+                if GameLauncher.launcher_runs(dep) is not False:
+                    sessions.clear_stop(package_name)
+                    return {**result, "error": f"{title} was not uninstalled: it may still run, and podman, which runs "
+                                               "Android apps, does not answer. Restart the headset, then try again."}
             except OSError:
                 pass
 
@@ -279,12 +285,12 @@ class Uninstaller:
         if purge_games:
             # Stop any running Lepton game containers
             try:
-                out = subprocess.run(["podman", "ps", "-a", "--format", "{{.Names}}"], capture_output=True, text=True)
+                out = subprocess.run(["podman", "ps", "-a", "--format", "{{.Names}}"], capture_output=True, text=True, timeout=30)
                 for line in out.stdout.splitlines():
                     name = line.strip()
                     if name.startswith("lepton-steamlaunch-"):
-                        subprocess.run(["podman", "rm", "-f", name], capture_output=True)
-            except OSError:
+                        subprocess.run(["podman", "rm", "-f", name], capture_output=True, timeout=30)
+            except (OSError, subprocess.SubprocessError):  # missing, or stuck
                 pass
 
             # Uninstall every game, then delete the library folders of all drives except what has to stay

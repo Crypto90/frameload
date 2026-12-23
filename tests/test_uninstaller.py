@@ -3,10 +3,11 @@ import tests  # noqa: F401 - first: a throwaway home folder and no network
 import json
 import os
 import shutil
+import subprocess
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from frameload.manager.backup import SaveBackupManager
 from frameload.manager.storage import StorageManager
@@ -186,6 +187,40 @@ class TestUninstallKeepsSaves(unittest.TestCase):
         self.assertEqual(res["reclaimed_bytes"], fresh["reclaimed_bytes"])
         self.assertTrue(os.path.isfile(self.save))
         self.assertFalse(os.path.exists(self.games["com.fresh.game"]))
+
+    def test_a_podman_that_hangs_does_not_hold_an_uninstall_for_ever(self):
+        pkg = "com.fresh.game"
+        with open(os.path.join(self.games[pkg], "deployment.json"), "w", encoding="utf-8") as f:
+            json.dump({"package": pkg, "title": "Fresh", "appid": 7}, f)
+        launcher = os.path.join(self.games[pkg], "launch.sh")
+        asked = []
+
+        def run(cmd, **kwargs):
+            if cmd[0] == "podman":
+                asked.append(cmd[1])
+                self.assertIn("timeout", kwargs, f"podman {cmd[1]} without a time limit")
+                raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+            return MagicMock(returncode=0, stdout="", stderr="")
+        with patch("frameload.manager.uninstaller.subprocess.run", side_effect=run):
+            with open(launcher, "w", encoding="utf-8") as f:
+                f.write("#!/bin/bash\nlepton start\n")  # FramePort's takes no lock: nobody knows whether the game runs
+            res = Uninstaller.uninstall(pkg)
+            self.assertFalse(res["success"])
+            self.assertIn("Restart the headset", res["error"])
+            self.assertTrue(os.path.isfile(launcher))
+            with open(launcher, "w", encoding="utf-8") as f:
+                f.write('exec 9>>"$app_dir/.launch.lock"\n')  # FrameLoad's does, and nobody holds it
+            self.assertTrue(Uninstaller.uninstall(pkg)["success"])
+            self.assertFalse(os.path.exists(self.games[pkg]))
+            home = os.path.join(self.tmp, "home")
+            with patch("frameload.manager.uninstaller.HOME", home), \
+                    patch("frameload.manager.uninstaller.FRAMELOAD_DIR", os.path.join(home, "data")), \
+                    patch("frameload.manager.uninstaller.unregister_app_from_steam", return_value=True), \
+                    patch("frameload.installer.porting.backup_signing_keys", return_value=""):
+                res = Uninstaller.uninstall_frameload_app(purge_games=True, purge_all_data=False,
+                                                          remove_install_dir=False, stop_service_last=True)
+        self.assertEqual(res["games_removed_count"], 1)
+        self.assertEqual(asked, ["kill", "kill", "ps"])
 
     def test_removing_frameload_with_its_games_keeps_a_game_whose_backup_failed(self):
         home = os.path.join(self.tmp, "home")
