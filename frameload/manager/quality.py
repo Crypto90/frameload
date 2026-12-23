@@ -3,13 +3,20 @@
 After a session (sessions._store) FrameLoad looks at FrameBridge's pacing lines (frames per second, every 5 s)
 against the rate the game ran at, and at the game's own share of the graphics processor (guard.py, DRM fdinfo):
 
-* steady at its rate with the GPU busy less than HEADROOM of the time: one step sharper (+0.1, up to MAX_SCALE);
-* more than SLOW_SHARE of the windows under 90 % of its rate (FramePort's "slow-frames" rule): one step back,
-  first the extra resolution FrameLoad gave it, then the refresh rate to 72 Hz, then below 1.0x (MIN_SCALE);
+* steady at its rate with the GPU busy less than HEADROOM of the time: one step sharper (+0.1, up to MAX_SCALE).
+  A game that was capped to 72 Hz first gets its own rate back, after RATE_BACK_AFTER such sessions (twice as many
+  each time it was capped again);
+* more than SLOW_SHARE of the windows under 90 % of its rate (FramePort's "slow-frames" rule): the extra resolution
+  FrameLoad gave it goes back one step. When it was slow SLOW_SESSIONS times in a row, not just on one bad evening:
+  the refresh rate to 72 Hz, then below 1.0x (MIN_SCALE), that only while the GPU is what holds it up;
 * a GPU hang, crash or frozen picture after FrameLoad raised the scale: back to 1.0x.
 
-Only for VR games FrameLoad ported (FrameBridge reads the scale) and only for settings the player has not set
-for the game. The result lives on the game (deployment.json `auto_quality`) and sits under its own settings in
+A step that went wrong is not taken again (`ceiling`). A new version of the game or a new port writes the record
+afresh and so forgets all this; Restore recommended settings does it by hand.
+
+Only for VR games FrameLoad ported (FrameBridge reads the scale) and only for settings the player has not set, for
+the game or, the resolution, for all games under System. The result lives on the game (deployment.json
+`auto_quality`: scale, rate_cap, ceiling, note, and the counts slow, steady, caps) and sits under its own settings in
 TuningManager.inherited_settings / display_rate. System > Automatic quality switches it off.
 """
 from __future__ import annotations
@@ -30,6 +37,11 @@ SLOW_SHARE = 0.3
 SLOW_FACTOR = 0.9
 MIN_WINDOWS = 18  # 18 pacing windows of 5 s after the first two: 1.5 minutes of play
 CAPPED_RATE = 72
+SLOW_SESSIONS = 2
+RATE_BACK_AFTER = 3
+# Above this the GPU holds a slow game up. Not higher: one that misses every second refresh waits for the next, so
+# 13 ms of work a frame at 45 of 90 Hz are only 58 %.
+GPU_LIMITED = 0.5
 NORMAL_ENDS = ("quit", "stopped_player", "stopped_frameload", "closed_by_steam")
 BAD_ENDS = ("gpu_hang", "crashed", "guard_frozen")
 
@@ -45,12 +57,28 @@ def set_enabled(on: bool) -> Dict[str, Any]:
     return {"enabled": enabled()}
 
 
+def _players_scale() -> bool:
+    """Whether the player chose a resolution for all games under System: then it is theirs, sharper or saving."""
+    from .tuning import DEFAULTS, TuningManager
+    return TuningManager.get_global_tuning().get("scale", DEFAULTS["scale"]) != DEFAULTS["scale"]
+
+
 def applied(dep: Dict[str, Any]) -> Dict[str, Any]:
     """The settings automatic quality gives this game now ({} when switched off or nothing learnt)."""
     auto = dep.get("auto_quality") or {}
-    if not enabled() or not isinstance(auto, dict):
+    if not enabled() or not isinstance(auto, dict) or _players_scale():
         return {}
     return {"scale": float(auto["scale"])} if auto.get("scale") and float(auto["scale"]) != 1.0 else {}
+
+
+def shown(dep: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """What a game's settings tell about it: nothing while it is off, and whose resolution counts."""
+    auto = dep.get("auto_quality")
+    if not enabled() or not isinstance(auto, dict):
+        return None
+    if _players_scale() and "resolution" in str(auto.get("note")):
+        return {**auto, "scale": None, "note": f"{auto['note']} (the resolution you chose for all games under System wins)"}
+    return auto
 
 
 def rate_cap(dep: Dict[str, Any]) -> int:
@@ -74,34 +102,59 @@ def judge(fps: List[float]) -> Optional[Tuple[int, float]]:
     return target, slow
 
 
+def half_rate(fps: List[float], asked_rate: int) -> int:
+    """The rate of the panel when a game drew evenly at half of it (36 of 72), else 0. It does that on purpose, with
+    space warp, or because each of its frames just misses a refresh."""
+    steady = sorted(fps[2:])
+    p90 = steady[int(0.9 * (len(steady) - 1))]
+    if sum(1 for v in steady if v < p90 * SLOW_FACTOR) > SLOW_SHARE * len(steady):
+        return 0
+    return next((r for r in ((72, asked_rate) if asked_rate else (72, 90, 120)) if abs(p90 - r / 2) <= 1.5), 0)
+
+
 def decide(current: Dict[str, Any], fps: List[float], gpu_p80: Optional[float], outcome: str,
            own: Iterable[str], asked_rate: int) -> Tuple[Dict[str, Any], str]:
-    """The next auto_quality for a game and why ("" when nothing changes)."""
+    """The next auto_quality for a game and why ("" when no setting changes; the counts in it may)."""
     own = set(own)
     scale = float(current.get("scale") or 1.0)
     cap = int(current.get("rate_cap") or 0)
+    lower = {"scale": round(max(1.0, scale - STEP), 2), "ceiling": round(max(1.0, scale - STEP), 2)}
     if outcome in BAD_ENDS and scale > 1.0 and "scale" not in own:
-        return {**current, "scale": 1.0}, f"back to 1.0x resolution after the session ended badly ({outcome})"
+        return {**current, **lower, "scale": 1.0}, f"back to 1.0x resolution after the session ended badly ({outcome})"
     verdict = judge(fps)
     if not verdict or outcome not in NORMAL_ENDS + BAD_ENDS:
         return current, ""
     target, slow = verdict
     if slow > SLOW_SHARE:
+        half = half_rate(fps, asked_rate)
+        target = half or target
         late = f"{slow:.0%} of the time under {target} Hz"
+        current = {**current, "slow": int(current.get("slow") or 0) + 1, "steady": 0}
         if "scale" not in own and scale > 1.0:
-            new = round(max(1.0, scale - STEP), 2)
-            return {**current, "scale": new}, f"{late}: resolution down to {new:.1f}x"
+            return {**current, **lower}, f"{late}: resolution down to {lower['scale']:.1f}x"
+        limited = gpu_p80 is not None and gpu_p80 > GPU_LIMITED
+        if current["slow"] < SLOW_SESSIONS or (half and not limited):
+            return current, ""
         if "refresh_rate" not in own and target > CAPPED_RATE and (asked_rate or target) > CAPPED_RATE and not cap:
-            return {**current, "rate_cap": CAPPED_RATE}, f"{late}: {CAPPED_RATE} Hz from its next start"
-        if "scale" not in own and scale > MIN_SCALE:
+            return {**current, "rate_cap": CAPPED_RATE, "caps": int(current.get("caps") or 0) + 1}, \
+                f"{late}: {CAPPED_RATE} Hz from its next start"
+        if "scale" not in own and limited and scale > MIN_SCALE:
             new = round(max(MIN_SCALE, scale - STEP), 2)
             return {**current, "scale": new}, f"{late}: resolution down to {new:.1f}x"
         return current, ""
-    if outcome in NORMAL_ENDS and "scale" not in own and gpu_p80 is not None and gpu_p80 < HEADROOM \
-            and scale < MAX_SCALE:
+    if current.get("slow"):
+        current = {**current, "slow": 0}
+    if outcome not in NORMAL_ENDS or gpu_p80 is None or gpu_p80 >= HEADROOM:
+        return current, ""
+    spare = f"steady at {target} Hz with the GPU busy {gpu_p80:.0%} of the time"
+    if cap and "refresh_rate" not in own and (scale >= 1.0 or "scale" in own):
+        steady = int(current.get("steady") or 0) + 1
+        if steady < RATE_BACK_AFTER * 2 ** min(max(0, int(current.get("caps") or 1) - 1), 3):
+            return {**current, "steady": steady}, ""
+        return {**current, "rate_cap": 0, "steady": 0}, f"{spare}: its own refresh rate again"
+    if "scale" not in own and scale < min(MAX_SCALE, float(current.get("ceiling") or MAX_SCALE)):
         new = round(min(MAX_SCALE, scale + STEP), 2)
-        return {**current, "scale": new}, \
-            f"steady at {target} Hz with the GPU busy {gpu_p80:.0%} of the time: resolution up to {new:.1f}x"
+        return {**current, "scale": new}, f"{spare}: resolution up to {new:.1f}x"
     return current, ""
 
 
@@ -118,10 +171,12 @@ def adjust(pkg: str, dep: Dict[str, Any], lines: List[str], gpu_p80: Optional[fl
     def step(game: Dict[str, Any]) -> None:
         nonlocal why
         current = game.get("auto_quality") if isinstance(game.get("auto_quality"), dict) else {}
-        own = normalize_settings(game.get("settings", {}), keep_defaults=True)
+        own = [*normalize_settings(game.get("settings", {}), keep_defaults=True), *(["scale"] if _players_scale() else [])]
         new, why = decide(current, fps, gpu_p80, outcome, own, asked_rate)
         if why:
-            game["auto_quality"] = {**new, "note": why, "time": int(time.time())}
+            new = {**new, "note": why, "time": int(time.time())}
+        if new:
+            game["auto_quality"] = new
     try:
         TuningManager.update_dep(pkg, step)
         if why:

@@ -408,6 +408,16 @@ class TestAutomaticPorting(LibraryTestCase):
                 self.wait(job)
         self.assertEqual(updated, [("https://example.org/new.whl", "v10.0.0")])
 
+    def test_a_frameport_without_the_loading_screen_fix_is_updated_soon(self):
+        porting.setup(lambda line: None)
+        porting._save_state(last_update_check=porting.time.time() - 7 * 3600)
+        for version, checks in (("1.4.2", 0), ("1.4.0", 1)):
+            with patch("frameload.system.steamos.is_steam_frame", return_value=True), \
+                    patch.object(porting, "status", return_value={"installed": True, "tools_ready": True, "managed": True, "version": version}), \
+                    patch.object(porting, "latest_wheel", side_effect=OSError("no network")) as latest:
+                self.assertIsNone(porting.background_maintenance())
+                self.assertEqual(latest.call_count, checks, version)
+
     def test_games_already_in_the_library_are_ported_in_the_background(self):
         porting.setup(lambda line: None)
         self.install_unported("com.studio.old")  # installed earlier, never flagged as waiting
@@ -828,6 +838,18 @@ class TestDoctor(LibraryTestCase):
         self.assertIn("on_frame", report)
         text = doctor.format_report(report)
         self.assertEqual(len(text.splitlines()), len(report["checks"]))
+
+    def test_it_names_the_games_with_frameloads_own_older_adapter(self):
+        def fixes(version, build, old=()):
+            with patch.object(porting, "status", return_value={"installed": True, "tools_ready": True, "version": version, "limited": ""}), \
+                    patch("frameload.installer.framebridge_patch.find_build", return_value=build), \
+                    patch.object(porting, "note_old_adapters", return_value=list(old)):
+                return next(c for c in doctor.run_checks()["checks"] if c["name"] == "FrameBridge fixes")
+        self.assertIn("framebridge-1.4.0-p2", fixes("1.4.0", {"tag": "framebridge-1.4.0-p2"})["detail"])
+        self.assertIn("updates it by itself", fixes("1.4.0", None)["detail"])
+        check = fixes("1.4.2", None, ["Swords", "Moss"])
+        self.assertEqual(check["state"], "ok")
+        self.assertIn("Swords, Moss. If one crashes while it loads, press Port Again", check["detail"])
 
 
 if __name__ == "__main__":

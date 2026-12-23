@@ -572,6 +572,16 @@ class TestWebsite(unittest.TestCase):
         run = subprocess.run(["php", "-r", code, json.dumps(sessions)], capture_output=True, text=True, timeout=20)
         self.assertEqual(json.loads(run.stdout), [compat_reports.rating(
             {"outcome": o, "duration": d, "frames": {"drew": w}, "auto_fix": f}) for o, d, w, f in sessions])
+        # A 2D app: what its report says about its picture gives the site the rating FrameLoad has.
+        records = [{"package": TEAM, "kind": "2d", "outcome": o, "duration": d, "frames": {"drew": None}, "auto_fix": "", "settings": {}}
+                   for o, d, w, f in sessions if w and not f]
+        with patch.object(compat_reports, "_install_id", return_value="x"):
+            sent = [compat_reports.payload(record, {"package": TEAM}) for record in records]
+        run = subprocess.run(["php", "-r", code, json.dumps([(s["outcome"], s["duration"], s["drew"], "") for s in sent])],
+                             capture_output=True, text=True, timeout=20)
+        rated = json.loads(run.stdout)
+        self.assertEqual(rated, [compat_reports.rating(record) for record in records])
+        self.assertEqual({r for r, s in zip(rated, sent) if s["outcome"] == "quit" and s["duration"] >= 120}, {"working"})
 
 
 if __name__ == "__main__":

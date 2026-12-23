@@ -226,7 +226,7 @@ def _compose(pkg: str, dep: Dict[str, Any], record: Optional[Dict[str, Any]], fi
     from .. import __version__
     from .sessions import redact
     title_name = dep.get("title") or pkg
-    version = dep.get("version_name") or ""
+    version = str(dep.get("version_name") or "")
     if record:
         what = record.get("headline") or record.get("outcome") or "Session report"
     else:
@@ -253,14 +253,14 @@ def _compose(pkg: str, dep: Dict[str, Any], record: Optional[Dict[str, Any]], fi
     note = redact(note.strip())[:NOTE_MAX]
     if note:
         lines += ["", "**Note from the player:**", "> " + note.replace("\n", "\n> ")]
-    head = "\n".join(lines) + "\n\n"
+    head = redact("\n".join(lines), keep=version) + "\n\n"  # a cause can name a file, a title anything
     tail = f"\n\n<sub>Sent from FrameLoad. frameload-signature: {sig}</sub>\n"
     fence = _fence(report)
     room = BODY_MAX - len(head) - len(tail) - 2 * len(fence) - 80
     report = _fit(report, room)
     body = (head + f"<details><summary>Report ({max(1, round(len(report) / 1024))} KB)</summary>\n\n"
             f"{fence}text\n{report.rstrip()}\n{fence}\n\n</details>" + tail)
-    return redact(title), body[:BODY_MAX]
+    return redact(title, keep=version), body[:BODY_MAX]
 
 
 def _find_open_issue(sig: str) -> Optional[Dict[str, Any]]:
@@ -280,9 +280,16 @@ def _find_open_issue(sig: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _log_time(dep: Dict[str, Any]) -> int:
+    try:
+        return int(os.path.getmtime(os.path.join(dep.get("base") or dep.get("anchor") or "", "launch.log")))
+    except OSError:
+        return 0
+
+
 def send(pkg: str, source: str = "session", note: str = "") -> Dict[str, Any]:
     """Sends the game's report: a new issue, or a comment on the open issue with the same signature.
-    The same recorded session is sent once; sending it again answers with the issue it went to."""
+    The same session is sent once; sending it again answers with the issue it went to."""
     from . import launchlog, sessions
     from .installed import InstalledManager
 
@@ -296,17 +303,24 @@ def send(pkg: str, source: str = "session", note: str = "") -> Dict[str, Any]:
         record = None  # the live log is a newer session than the record
     if source != "live" and not record:
         source = "live"
-    key = f"{pkg}:{record.get('end')}" if record else ""
 
     with _lock:
         state = _state()
-        if key and key in state["sent"]:
-            done = state["sent"][key]
+
+        def already(done: Dict[str, Any]) -> Dict[str, Any]:
             return {"success": True, "already": True, "number": done.get("number"), "url": done.get("url"),
                     "comment": bool(done.get("comment")), "repo": repo()}
+
+        key = f"{pkg}:{record.get('end')}" if record else ""
+        if key in state["sent"]:
+            return already(state["sent"][key])
         report = sessions.report_text(pkg, source=source)
         findings = (record or {}).get("findings") or launchlog.diagnose(report.splitlines())
         sig = signature(pkg, dep, record, findings)
+        if not record:  # a log that still grows is sent once per start, and again when it shows another problem
+            key = f"{pkg}:live:{sessions.current_start(dep) or _log_time(dep)}:{sig}"
+            if key in state["sent"]:
+                return already(state["sent"][key])
         try:
             issue, again_of = None, None
             known = state["signatures"].get(f"{repo()}#{sig}")
@@ -316,7 +330,7 @@ def send(pkg: str, source: str = "session", note: str = "") -> Dict[str, Any]:
                     issue = payload
                 elif status == 200:
                     again_of = known["number"]
-            if issue is None and again_of is None:
+            if issue is None:  # also after a closed one: somebody may have opened the next one meanwhile
                 issue = _find_open_issue(sig)
             if issue is not None:
                 _, body = _compose(pkg, dep, record, findings, report, note, sig, comment=True)
@@ -337,8 +351,7 @@ def send(pkg: str, source: str = "session", note: str = "") -> Dict[str, Any]:
             return {"success": False, "error": str(e), "repo": repo()}
         state["signatures"][f"{repo()}#{sig}"] = {"number": number, "url": payload.get("html_url") if not comment else issue.get("html_url"),
                                                   "time": int(time.time())}
-        if key:
-            state["sent"][key] = {"number": number, "url": url, "comment": comment, "time": int(time.time())}
+        state["sent"][key] = {"number": number, "url": url, "comment": comment, "time": int(time.time())}
         try:
             _save_state(state)
         except OSError:

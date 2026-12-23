@@ -20,7 +20,11 @@ const TEAM_MIN_HEADSETS = 5;       // headsets with another result than the team
 const SETTINGS_MIN_HEADSETS = 5;   // headsets that played well with settings before the site recommends them
 const NO_VOTES = ['working' => 0, 'partial' => 0, 'broken' => 0];
 
-/** One session: working, partial or broken. */
+/**
+ * One session: working, partial or broken. The same rule as rating() in frameload/manager/compat_reports.py.
+ * $drew: a 2D app reports no frames; since FrameLoad 1.6.2 it counts as shown when the app started. Older versions
+ * sent false for every 2D app, so their reports can never say "working": that ends as headsets update.
+ */
 function rate_report(string $outcome, int $duration, bool $drew, string $autoFix): string
 {
     if (in_array($outcome, FAILED_STARTS, true) || !$drew) {

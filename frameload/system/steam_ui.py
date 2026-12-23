@@ -261,14 +261,17 @@ def dashboard_worker(launch_log: str, parent_pid: Any, wait_start: float = 240, 
                      poll: float = 0.5, max_hides: int = 10, ui_log: Optional[str] = None,
                      evaluate: Callable[[str], Any] = steam_js, say: Callable[[str], None] = _say,
                      logcat: Optional[Callable[[], bytes]] = None, logcat_every: float = 2.0,
-                     bounce_seconds: float = 15.0, close_window: Optional[Callable[[], bool]] = None) -> int:
+                     bounce_seconds: float = 15.0, close_window: Optional[Callable[[], bool]] = None,
+                     retry_wait: float = 2.0, max_errors: int = 5) -> int:
     """Waits for the game's first VR frame, then hides Steam's menu each time it appears for `window`
     seconds. Stops for good when the player opens the dashboard with the controller, and when the
     launcher ends. Returns how often the dashboard was hidden.
 
     logcat: reads FrameBridge's lines from the game's container, asked every `logcat_every` seconds
     while launch.log shows no first frame. close_window: called at the first frame, and again when
-    Steam keeps reopening its menu (`max_hides` hides within `bounce_seconds`)."""
+    Steam keeps reopening its menu (`max_hides` hides within `bounce_seconds`). Steam's interface that does not
+    answer (a busy headset at a game's first picture, Steam restarting) is asked again every `retry_wait` seconds, up
+    to `max_errors` times in a row."""
     ui_log = ui_log or _steam_ui_log()
 
     deadline, pos, tail = time.time() + wait_start, 0, b""
@@ -310,6 +313,7 @@ def dashboard_worker(launch_log: str, parent_pid: Any, wait_start: float = 240, 
         say(f"{_now()} closed FrameLoad's window")
 
     hidden, end, stamps, result = 0, time.time() + window, [], ""
+    errors, last_error = 0, ""
     while time.time() < end and hidden < max_hides and _alive(parent_pid):
         opened, ui_pos = _user_opened_dashboard(ui_log, ui_pos)
         if opened:  # the player wants the dashboard: never close it on them
@@ -322,13 +326,18 @@ def dashboard_worker(launch_log: str, parent_pid: Any, wait_start: float = 240, 
                 hidden += 1
                 stamps.append(time.time())
                 say(f"{_now()} dashboard hidden")
-        except Exception as exc:  # no devtools port, Steam restarting: leave it
-            message = " ".join(str(exc).split()) or type(exc).__name__
-            say(f"steam ui: {message}")
-            result = f"error {message}"
-            break
+            errors, last_error = 0, ""
+        except Exception as exc:
+            last_error = " ".join(str(exc).split()) or type(exc).__name__
+            say(f"steam ui: {last_error}")
+            errors += 1
+            if errors >= max_errors or isinstance(exc, RuntimeError):  # RuntimeError: its interface changed (steam_js)
+                break
+            time.sleep(retry_wait)
         time.sleep(poll)
 
+    if not result and last_error and not hidden:
+        result = f"error {last_error}"
     if not result and hidden >= max_hides and stamps[-1] - stamps[0] <= bounce_seconds:
         # Steam opens it again as fast as it is closed: hiding cannot win against that.
         result = "keeps-reopening"

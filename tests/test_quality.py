@@ -6,7 +6,7 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 from frameload.manager import quality  # noqa: E402
-from frameload.manager.tuning import TuningManager  # noqa: E402
+from frameload.manager.tuning import DEFAULTS, TuningManager  # noqa: E402
 
 
 def windows(*runs):
@@ -34,11 +34,88 @@ class TestAutomaticQuality(unittest.TestCase):
         new, why = quality.decide({"scale": 1.2}, slow, 0.9, "quit", [], 90)
         self.assertEqual(new["scale"], 1.1)  # first FrameLoad's own extra resolution
         new, why = quality.decide({"scale": 1.0}, slow, 0.9, "quit", [], 90)
-        self.assertEqual(new["rate_cap"], 72)  # then the refresh rate
+        self.assertEqual((new.get("rate_cap"), new["scale"], why), (None, 1.0, ""))  # one bad evening changes nothing
+        new, why = quality.decide(new, slow, 0.9, "quit", [], 90)
+        self.assertEqual(new["rate_cap"], 72)  # the second in a row: then the refresh rate
         self.assertIn("72 Hz", why)
-        new, _ = quality.decide({"scale": 1.0, "rate_cap": 72}, windows((72.0, 5), (55.0, 20)), 0.9, "quit", [], 90)
+        slow = windows((72.0, 5), (55.0, 20))
+        new, _ = quality.decide(new, slow, 0.9, "quit", [], 90)
         self.assertEqual(new["scale"], 0.9)  # then below 1.0x, down to MIN_SCALE
-        self.assertEqual(quality.decide({"scale": 0.8, "rate_cap": 72}, windows((50.0, 25)), 0.9, "quit", [], 90)[1], "")
+        self.assertEqual(quality.decide({"scale": 0.8, "rate_cap": 72, "slow": 5}, slow, 0.9, "quit", [], 90)[1], "")
+
+    def play(self, auto, *sessions, own=(), asked=90):
+        """Several sessions one after the other, each (windows, GPU share, how it ended)."""
+        for fps, gpu, outcome in sessions:
+            auto, _ = quality.decide(auto, fps, gpu, outcome, own, asked)
+        return auto
+
+    STEADY, SLOW = (windows((90.2, 30)), 0.3, "quit"), (windows((90.0, 10), (70.0, 20)), 0.9, "quit")
+    STEADY72 = (windows((72.1, 30)), 0.3, "quit")
+
+    def test_a_step_that_went_wrong_is_not_taken_again(self):
+        auto = self.play({}, self.STEADY, self.STEADY)
+        self.assertEqual(auto["scale"], 1.2)
+        auto = self.play(auto, (windows((90.2, 30)), 0.3, "gpu_hang"))
+        self.assertEqual(auto["scale"], 1.0)
+        self.assertEqual(self.play(auto, *[self.STEADY] * 6)["scale"], 1.1)  # what ran, and never 1.2x again
+        auto = self.play(auto, self.STEADY, (windows((90.2, 30)), 0.3, "crashed"), *[self.STEADY] * 6)
+        self.assertEqual(auto["scale"], 1.0)
+        auto = self.play({}, self.STEADY, self.STEADY, self.SLOW, *[self.STEADY] * 6)  # too slow at 1.2x is the same
+        self.assertEqual(auto["scale"], 1.1)
+
+    def test_two_bad_evenings_must_follow_each_other(self):
+        self.assertFalse(self.play({"scale": 1.0, "ceiling": 1.0}, *[self.SLOW, self.STEADY] * 5).get("rate_cap"))
+
+    def test_the_games_own_rate_comes_back(self):
+        capped = self.play({"ceiling": 1.0}, self.SLOW, self.SLOW)
+        self.assertEqual(capped["rate_cap"], 72)
+        self.assertEqual(self.play(capped, *[self.STEADY72] * 2)["rate_cap"], 72)
+        auto = self.play(capped, *[self.STEADY72] * 3)
+        self.assertEqual((auto["rate_cap"], auto.get("scale", 1.0)), (0, 1.0))  # before any more resolution
+        again = self.play(auto, self.SLOW, self.SLOW)
+        self.assertEqual(again["rate_cap"], 72)
+        self.assertEqual(self.play(again, *[self.STEADY72] * 5)["rate_cap"], 72)  # it takes longer now
+        self.assertEqual(self.play(again, *[self.STEADY72] * 6)["rate_cap"], 0)
+        self.assertEqual(self.play({"scale": 1.0, "rate_cap": 72, "note": "from v1.6.1"}, *[self.STEADY72] * 3)["rate_cap"], 0)
+        # Not while the GPU has work enough at 72 Hz.
+        self.assertEqual(self.play(capped, *[(windows((72.1, 30)), 0.7, "quit")] * 9)["rate_cap"], 72)
+
+    def test_less_resolution_only_when_the_gpu_is_what_is_slow(self):
+        capped = {"rate_cap": 72}
+        for gpu in (0.3, None):  # the processor holds it up: blurry would not make it faster
+            self.assertEqual(self.play(capped, *[(windows((72.0, 5), (55.0, 20)), gpu, "quit")] * 4).get("scale", 1.0), 1.0)
+        self.assertEqual(self.play(capped, *[(windows((72.0, 5), (55.0, 20)), 0.6, "quit")] * 2)["scale"], 0.9)
+        # FrameLoad's own extra resolution always goes back.
+        self.assertEqual(self.play({"scale": 1.1}, (windows((72.0, 5), (55.0, 20)), 0.3, "quit"))["scale"], 1.0)
+
+    def test_a_game_that_draws_every_second_frame(self):
+        half = windows((36.1, 30))  # space warp: 36 of 72 Hz by design
+        for gpu in (0.3, 0.45, None):
+            self.assertEqual({k: v for k, v in self.play({}, *[(half, gpu, "quit")] * 5, asked=72).items() if k not in ("slow", "steady")}, {})
+        # The same picture, but its frames take 13 ms of the 11 it has: the GPU is what holds it up.
+        self.assertEqual(self.play({}, *[(windows((45.0, 30)), 0.58, "quit")] * 2)["rate_cap"], 72)
+
+    def test_a_resolution_for_all_games_is_the_players_choice(self):
+        dep = {"package": "p", "is_vr": True, "framebridge": True, "installed_by": "frameload", "settings": {},
+               "auto_quality": {"scale": 1.1, "rate_cap": 72, "note": "steady: resolution up to 1.1x"}, "game_refresh_rate": 90}
+        lines = [f"FrameBridge: pacing: {fps} fps" for fps in windows((90.2, 30))]
+
+        def update_dep(pkg, change):
+            change(dep)
+        for chosen in (1.3, 0.85):
+            with patch.object(TuningManager, "recommended_settings", return_value={}), patch.object(quality, "enabled", return_value=True), \
+                    patch.object(TuningManager, "get_global_tuning", side_effect=lambda: {**DEFAULTS, "scale": chosen}), \
+                    patch.object(TuningManager, "update_dep", side_effect=update_dep), patch.object(TuningManager, "apply_tuning_to_game"):
+                self.assertEqual(TuningManager.effective_settings(dep)["scale"], chosen)
+                self.assertEqual(TuningManager.display_rate({"refresh_rate": 0}, dep), 72)  # the rate is still automatic
+                self.assertEqual(quality.adjust("p", dep, lines, 0.2, "quit", 90), "")
+                self.assertEqual(quality.adjust("p", dep, lines, 0.2, "crashed", 90), "")
+                self.assertEqual(dep["auto_quality"]["scale"], 1.1)
+                shown = quality.shown(dep)
+                self.assertIsNone(shown["scale"])
+                self.assertIn("you chose for all games", shown["note"])
+        with patch.object(quality, "enabled", return_value=False):
+            self.assertIsNone(quality.shown(dep))
 
     def test_the_players_own_settings_are_never_touched(self):
         slow = windows((90.0, 10), (70.0, 20))

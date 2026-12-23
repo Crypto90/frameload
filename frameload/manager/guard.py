@@ -49,6 +49,8 @@ HMD_STATE_RE = re.compile(rb"\[CCVTrackedHmdDriver\] in State(\w+)")
 CONTAINER_PREFIX = "lepton-steamlaunch-"
 PSI_FULL_LIMIT = 20.0     # % of the last 10 s in which every task waited for memory
 PSI_SAMPLES = 3           # consecutive samples (2 s apart) above the limit
+KILL_WAIT = 1.0           # s the kernel gets to end a container
+OOM_BEFORE_END = 60       # s a session may go on after the kernel killed a process of it for memory
 LOW_MEMORY_SHARE = 0.03   # available memory below 3 % of RAM ...
 SWAP_FULL_SHARE = 0.85    # ... with swap (if any) this full
 RESERVE_BYTES = int(2.5 * 1024 ** 3)  # left to SteamVR, Steam and the system when a game is limited
@@ -64,9 +66,16 @@ FOCUS_WAIT_MAX = 120      # s a game in the background is waited for (a frozen o
 GPU_ALIVE = 0.05          # share of the GPU's time a drawing game keeps it busy, at least
 GPU_IDLE = 0.01           # below this a game draws nothing
 GPU_DRAW_TICKS = 3        # ticks in a row above GPU_ALIVE before a game without FrameBridge counts as drawing
+LOADING_WAIT_MAX = 120    # s a game without a new picture is waited for while it loads (reads files, computes)
+LOADING_WINDOW = 10       # s before the limit from which on that is looked at
+LOADING_READ = 512 * 1024  # bytes a second a loading game reads from the drive, at least (music and video read less)
+LOADING_CPU = 0.25        # or the share of a core its main thread uses
+HMD_LOG_MAX = 8 << 20     # bytes of vrserver.txt searched backwards for the headset's state
+HMD_LOG_BLOCK = 256 << 10
 SWEEP_SECONDS = 30        # how often ends the guard did not see are looked for
 ASLEEP = "the headset is asleep"
 STEAM_MENU = "the Steam menu is open"
+LOADING = "it is still loading"
 
 
 def snap_frozen_seconds(value: Any) -> int:
@@ -204,6 +213,34 @@ def container_cgroup(container: str, cgroup_root: str = "/sys/fs/cgroup", proc: 
     return None
 
 
+def kill_cgroup(cgroup: Optional[str], wait: float = KILL_WAIT) -> bool:
+    """Has the kernel end every process of a container, without podman, which can take half a minute when the headset
+    is short of memory. True once they are gone. Only for a container's own cgroup: where podman makes none, a game's
+    processes are in the one of whoever started it, which is Steam's."""
+    if not cgroup or "/libpod-" not in cgroup:
+        return False
+    try:
+        with open(os.path.join(cgroup, "cgroup.kill"), "w", encoding="utf-8") as f:
+            f.write("1")
+    except OSError:
+        return False
+    end = time.monotonic() + wait
+    while _cgroup_value(cgroup, "cgroup.events", "populated") not in (0, None):  # None: podman has removed it
+        if time.monotonic() > end:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def _cgroup_value(cgroup: str, name: str, key: str) -> Optional[int]:
+    """One number of a cgroup file with lines "<key> <number>", None when it is not there."""
+    try:
+        with open(os.path.join(cgroup, name), encoding="utf-8") as f:
+            return next((int(line.split()[1]) for line in f if line.startswith(key + " ")), None)
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def write_memory_limit(cgroup: str, limit: int) -> str:
     """Writes memory.max (and 1 GiB of swap) into a cgroup v2 folder; '' on success."""
     try:
@@ -253,20 +290,52 @@ def memory_critical(mem: Optional[Dict[str, int]], psi: Optional[Dict[str, float
     return ""
 
 
+class HmdLog:
+    """The headset's state from SteamVR's vrserver.txt, which has a line only when it changes. Read on from where the
+    last look ended, so the state stays known however much SteamVR logs after it."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.head = b""  # its first bytes, with the time SteamVR started: it begins a new file every time
+        self.pos = 0
+        self.state: Optional[str] = None
+
+    def read(self, path: str) -> Optional[str]:
+        with self.lock, open(path, "rb") as f:
+            head, size = f.read(200), f.seek(0, 2)
+            if not self.head or not head.startswith(self.head) or size < self.pos:
+                self.pos, self.state = 0, None
+            self.head = head
+            # Backwards from the end to the last look: the newest line decides, and a first look can be at many MB.
+            first, end, rest = max(self.pos, size - HMD_LOG_MAX), size, b""
+            if first > self.pos:
+                self.state = None  # what is skipped may have changed it
+            while end > first:
+                start = max(first, end - HMD_LOG_BLOCK)
+                f.seek(start)
+                data = f.read(end - start) + rest
+                if end == size:
+                    self.pos = start + data.rfind(b"\n") + 1 if b"\n" in data else first  # a line not yet whole: again
+                states = HMD_STATE_RE.findall(data)
+                if states:
+                    self.state = states[-1].decode("ascii", "replace")
+                    break
+                rest, end = data[:200], start  # a line cut by the block
+            return self.state
+
+
+_hmd_log = HmdLog()
+
+
 def hmd_state() -> Optional[str]:
     """The headset's state from SteamVR's vrserver.txt ("Active", "Standby", ...); None when unknown.
     The pattern is FramePort's (agent _hmd_state)."""
     for logs in (os.path.join(STEAM_DIR, "logs"), os.path.join(HOME, ".local/share/Steam/logs"),
                  os.path.join(HOME, ".steam/steam/logs")):
-        path = os.path.join(logs, "vrserver.txt")
         try:
-            with open(path, "rb") as f:
-                f.seek(0, 2)
-                f.seek(max(0, f.tell() - 256 * 1024))
-                states = HMD_STATE_RE.findall(f.read())
+            return _hmd_log.read(os.path.join(logs, "vrserver.txt"))
         except OSError:
             continue
-        return states[-1].decode("ascii", "replace") if states else None
     return None
 
 
@@ -276,9 +345,9 @@ def dashboard_visible() -> Optional[bool]:
     return steam_ui.dashboard_visible(timeout=3)
 
 
-def kernel_gpu_lines(since_wall: float) -> List[str]:
-    """Kernel lines about GPU hangs and faults since a session started (at most 20)."""
-    return records.gpu_hang_lines(records.kernel_lines(since_wall))[-20:]
+def kernel_gpu_lines(since_wall: float, package: str = "") -> List[str]:
+    """Kernel lines about GPU hangs since a session started that may be the game's (at most 20)."""
+    return records.gpu_hang_lines(records.kernel_lines(since_wall), package)[-20:]
 
 
 def gpu_share(samples: Deque[Tuple[float, Optional[int]]], now: float, window: float) -> Optional[float]:
@@ -406,6 +475,7 @@ class FreezeGuard:
                 session["gpu_samples"].clear()  # a new process starts its counter from zero
                 session["fds"], session["fds_at"] = {}, -1e9
             session["pids"], session["pids_at"] = new, now
+            session.setdefault("all_pids", set()).update(new)  # the kernel names a process it killed by its number
             pids = new
         fds = session.setdefault("fds", {})
         if now - session.get("fds_at", -1e9) >= (60 if any(fds.values()) else 10):
@@ -480,13 +550,49 @@ class FreezeGuard:
         return ok
 
     @classmethod
+    def cgroup_of(cls, package: Any) -> Optional[str]:
+        """The cgroup of a running game's container, noted when its session began; None when unknown."""
+        return (cls.sessions.get(package) or {}).get("cgroup")
+
+    @classmethod
+    def _end_now(cls, game: Dict[str, Any], stop: Callable[[str], Any], reason: str) -> bool:
+        """Ends a game because the headset is about to stall. The game goes first: nothing is asked, copied or
+        written before that. Through podman only when the kernel cannot do it."""
+        message = f"The headset was about to freeze: {reason}."
+        if kill_cgroup(cls.cgroup_of(game["package"])):
+            records.mark_stop(game["package"], "guard", "memory", message)
+            return True
+        return cls._stop(game, stop, "memory", message)
+
+    @staticmethod
+    def _loads(session: Dict[str, Any], now: float, proc: str) -> bool:
+        """Whether a game that shows no new picture has been working over the last LOADING_WINDOW seconds: a big level
+        takes longer than the limit from a microSD card. A hung game reads nothing and its main thread stands still."""
+        if not session.get("pids"):
+            return False
+        work = session.setdefault("work", deque(maxlen=32))
+        work.append((now, *perf.work_done(session["pids"], proc)))
+        while work[0][0] < now - LOADING_WINDOW - 1:
+            work.popleft()
+        (then, read, cpu), (_, read_now, cpu_now) = work[0], work[-1]
+        passed = now - then
+        return passed >= LOADING_WINDOW / 2 and \
+            (read_now - read >= LOADING_READ * passed or cpu_now - cpu >= LOADING_CPU * passed)
+
+    @classmethod
     def _judge(cls, game: Dict[str, Any], session: Dict[str, Any], now: float, cfg: Dict[str, Any],
-               stop: Callable[[str], Any]) -> List[Dict[str, Any]]:
+               stop: Callable[[str], Any], proc: str = "/proc") -> List[Dict[str, Any]]:
         """Decides about one running VR game whose picture may have frozen."""
         pkg, title, limit = game["package"], game["title"], cfg["frozen_seconds"]
         if session.get("frozen_reported"):
             return []
         samples = session["gpu_samples"]
+        loads = False
+        since = session.get("last_frame") or (session.get("gpu_drawing") and session.get("gpu_active_at"))
+        if since and now - since >= limit - LOADING_WINDOW:
+            loads = cls._loads(session, now, proc)
+        else:
+            session.pop("work", None)
         if session.get("last_frame"):  # FrameBridge reports its frames
             last = session["last_frame"]
             if now - last < limit:
@@ -518,14 +624,23 @@ class FreezeGuard:
         else:
             return []  # still loading: no frame yet
 
+        if loads and silent < LOADING_WAIT_MAX:
+            session["paused"] = LOADING
+            if session.get("loading_noted"):
+                return []
+            session["loading_noted"] = True
+            return [cls.record(pkg, title, "info", f"has shown no new picture for {silent} s, but it is still loading, "
+                                                   "so it keeps running.")]
         session["frozen_reported"] = True
         evidence = {"frame_age": silent, "gpu_share": None if share is None else round(share, 3),
                     "hmd": state, "focus": session.get("focus", ""), "framebridge": bool(session.get("last_frame"))}
-        kernel = kernel_gpu_lines(session.get("started_wall", time.time() - silent))
-        hung = " The headset's graphics processor hung while it ran." if kernel else ""
         stopped = False
         if cfg["stop_frozen"] and certain:
-            stopped = cls._stop(game, stop, "frozen", f"Its picture had not changed for {silent} s.{hung}")
+            stopped = cls._stop(game, stop, "frozen", f"Its picture had not changed for {silent} s.")
+        # The kernel's log is still there once the game is gone; the session's record names a hang by itself.
+        kernel = kernel_gpu_lines(session.get("started_wall", time.time() - silent), pkg)
+        hung = " The headset's graphics processor hung while it ran." if kernel else ""
+        if cfg["stop_frozen"] and certain:
             message = (f"was stopped: its picture had not changed for {silent} s.{hung}" if stopped else
                        f"could not be stopped after its picture had not changed for {silent} s. Press Stop.")
         elif session.get("last_frame"):
@@ -537,10 +652,15 @@ class FreezeGuard:
         return [cls.record(pkg, title, "frozen", message, stopped=stopped, evidence=evidence, kernel=kernel)]
 
     @classmethod
-    def _session_ended(cls, pkg: str, state: Dict[str, Any], now: float) -> None:
+    def _session_ended(cls, pkg: str, state: Dict[str, Any], now: float, ended: float = 0) -> None:
+        """ended: when its launcher was seen to be gone (unix time), 0 when the game was started again meanwhile."""
         last = state.get("last_frame")
-        guard_state = {"fps": state.get("fps"), "last_frame_age": int(now - last) if last else None,
-                       "drew": bool(last or state.get("gpu_drawing")), "limit": state.get("limit", ""),
+        # A game without FrameBridge whose GPU time could not be read: nobody knows whether it drew.
+        seen = last or state.get("gpu_history") or any(g["package"] == pkg and g.get("framebridge") for g in cls._games)
+        guard_state = {"start": state.get("start_id"), "ended": ended, "pids": sorted(state.get("all_pids") or ()),
+                       "oom_killed": now - state.get("oom_at", -1e9) <= OOM_BEFORE_END,
+                       "fps": state.get("fps"), "last_frame_age": int(now - last) if last else None,
+                       "drew": bool(last or state.get("gpu_drawing")) if seen else None, "limit": state.get("limit", ""),
                        "gpu": state.get("gpu"), "gpu_p80": share_percentile(state.get("gpu_history") or [], 0.8),
                        "memory": cls.memory_info(state, now)}
         cls.run_async(records.finalize, pkg, guard_state)
@@ -562,7 +682,7 @@ class FreezeGuard:
         for pkg in list(cls.sessions):
             if pkg not in live:
                 ended.add(pkg)
-                cls._session_ended(pkg, cls.sessions.pop(pkg), now)
+                cls._session_ended(pkg, cls.sessions.pop(pkg), now, wall)
         if now - cls._swept_at >= SWEEP_SECONDS:
             cls._swept_at = now
             cls.run_async(records.sweep, list(cls._games), set(live) | ended)
@@ -572,11 +692,16 @@ class FreezeGuard:
             cls._psi.clear()
             return recorded
 
+        end_now = stop
         if stop is None:
             from .launcher import GameLauncher
 
             def stop(pkg: str) -> Dict[str, Any]:  # the guard's own marker is already written
                 return GameLauncher.stop(pkg, by="")
+
+            def end_now(pkg: str) -> Dict[str, Any]:
+                game = next(g for g in running if g["package"] == pkg)
+                return {"stopped": GameLauncher._stop_container(f"{CONTAINER_PREFIX}{game['appid']}", game)}
         mem = perf.memory(proc)
         for game in running:
             start_id = launch_start(game)
@@ -594,12 +719,41 @@ class FreezeGuard:
                 if session.get("gpu_active_at"):
                     session["gpu_active_at"] = now
                 session["gpu_samples"].clear()
+
+        # Before anything that asks podman: that can take until its time limit when memory is short.
+        if cfg["enabled"]:
+            reason = memory_critical(mem, perf.memory_pressure(proc), cls._psi)
+            if reason and now - cls._last_stop > 30:
+                cls._last_stop = now
+                cls._psi.clear()
+                for game in running:
+                    ok = cls._end_now(game, end_now, reason)
+                    message = (f"stopped because {reason}; it would have frozen the headset" if ok else
+                               f"could not be stopped although {reason}. Press Stop.")
+                    recorded.append(cls.record(game["package"], game["title"], "memory", message, stopped=ok))
+                return recorded
+        else:
+            cls._psi.clear()
+
+        if any(game.get("vr", True) for game in running):
+            hmd_state()  # read along, so that it is known when a picture stops
+        for game in running:
+            session = cls.sessions[game["package"]]
             # Lepton creates the container a few seconds into the launch: keep trying for a minute.
-            if cfg["memory_limit"] and mem and session["limit"] != "applied" and 4 < now - session["started"] < 75 \
+            limit = cfg["memory_limit"] and session["limit"] != "applied"
+            if mem and (limit or not session.get("cgroup")) and 4 < now - session["started"] < 75 \
                     and now - session["limit_at"] >= 5:
                 session["limit_at"] = now
-                error = apply_memory_limit(f"{CONTAINER_PREFIX}{game['appid']}", mem["total"])
-                session["limit"] = "applied" if not error else error
+                name = f"{CONTAINER_PREFIX}{game['appid']}"
+                if limit:
+                    error = apply_memory_limit(name, mem["total"])
+                    session["limit"] = "applied" if not error else error
+                session["cgroup"] = container_cgroup(name)
+            if session.get("cgroup"):
+                kills = _cgroup_value(session["cgroup"], "memory.events", "oom_kill")
+                if kills is not None:
+                    if kills > session.setdefault("oom_kills", kills):
+                        session["oom_kills"], session["oom_at"] = kills, now
             cls._frames(game, session, now)
             # Lepton's copy of the log can die loudly ("Unexpected EOF") or silently: it ends after "Waiting for app"
             # and no FrameBridge line ever reaches it (SWORDS of GARGANTUA drew at 72 fps unseen). A FrameBridge game
@@ -635,23 +789,9 @@ class FreezeGuard:
                     session["gpu_active_at"] = now
                 session.setdefault("gpu_active_at", now)
 
-        if cfg["enabled"]:
-            reason = memory_critical(mem, perf.memory_pressure(proc), cls._psi)
-            if reason and now - cls._last_stop > 30:
-                cls._last_stop = now
-                cls._psi.clear()
-                for game in running:
-                    ok = cls._stop(game, stop, "memory", f"The headset was about to freeze: {reason}.")
-                    message = (f"stopped because {reason}; it would have frozen the headset" if ok else
-                               f"could not be stopped although {reason}. Press Stop.")
-                    recorded.append(cls.record(game["package"], game["title"], "memory", message, stopped=ok))
-                return recorded
-        else:
-            cls._psi.clear()
-
         for game in running:
             if game.get("vr", True):  # 2D apps have no frames to judge
-                recorded += cls._judge(game, cls.sessions[game["package"]], now, cfg, stop)
+                recorded += cls._judge(game, cls.sessions[game["package"]], now, cfg, stop, proc)
         return recorded
 
     @classmethod

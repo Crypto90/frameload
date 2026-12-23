@@ -15,7 +15,8 @@ from ..config import DATA_DIR
 from ..system import fsutil
 from .installed import InstalledManager, away
 
-LAYOUT_VERSION = 16  # 16: the version comes from the APK again; OBB files that are missing, cut off or replaced
+LAYOUT_VERSION = 16  # 16: the version comes from the APK again; OBB files that are missing, cut off or replaced;
+#     FrameBridge values that the dashboard did not show (from v1.2, v1.3 or a backup) go
 # 15: launch.sh says so when FrameLoad is just updating the game
 # 14: APKs judged again against Lepton's Android 11 (API 30)
 # 11: launch.sh sets the permissions a release's install.txt asks for (container_setup.txt)

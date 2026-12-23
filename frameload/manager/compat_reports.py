@@ -5,7 +5,7 @@ Two separate switches under System:
   says which games are installed) at most every few hours and keeps a copy.
 * recommended: the settings the list recommends for a game (foveation, graphics driver workaround and the like)
   apply to it under the player's own, from its install on, so a game known to hang starts with its fix.
-* share: after each finished session the headset sends one anonymous report: the game, when it ended and how
+* share: after each finished session that says something about the game the headset sends one anonymous report: the game, when it ended and how
   long it ran, whether it showed its picture, how it ended, the settings it used and the versions around it
   (payload() has every field), with a random id made once on this headset, plus the game's launcher icon while
   the list has the game but no icon for it. No name, account or log. Off until the player turns it on. A new
@@ -36,6 +36,10 @@ ICON_MAX_BYTES = 256 * 1024  # what the site takes (website/app/icons.php)
 NORMAL_ENDS = ("quit", "stopped_player", "stopped_frameload", "closed_by_steam")
 FAILED_STARTS = ("start_failed", "closed_early")
 MIN_PLAY_SECONDS = 120
+LOADING_SECONDS = 60  # a VR game that was stopped before that without a picture was still loading
+# Why a game could not start on this headset only (launchlog.RULES): no other player learns anything from it.
+LOCAL_CAUSES = ("podman ran out of kernel keyrings", "The game's files were not found", "Lepton was not found",
+                "The game's data files are missing")
 # The settings the list may recommend: ones that make a game run, never taste (resolution, refresh rate).
 RECOMMENDABLE = ("foveation", "gpu_driver", "hide_space_warp", "stable_local")
 
@@ -76,11 +80,33 @@ def _install_id() -> str:
         return compat["install_id"]
 
 
+def showed_picture(record: Dict[str, Any]) -> bool:
+    """Whether a session showed its picture. A 2D app reports no frames, but one that started has its window."""
+    if record.get("kind") == "2d":
+        return record.get("outcome") not in FAILED_STARTS
+    return bool((record.get("frames") or {}).get("drew"))
+
+
+def says_something(record: Dict[str, Any]) -> bool:
+    """Whether a session tells other players anything about the game. Not when the reason was this headset (a card that
+    was out, no Lepton), when the player stopped it while it loaded or closed a 2D app within two minutes, or when
+    nobody watched whether a VR game drew (FrameLoad did not run): that must not count against the game."""
+    outcome, duration = record.get("outcome"), int(record.get("duration") or 0)
+    if record.get("end_source") == ".launch_error" or (outcome == "start_failed" and record.get("cause") in LOCAL_CAUSES):
+        return False
+    if outcome not in NORMAL_ENDS:
+        return outcome != "unknown"
+    if record.get("kind") == "2d":
+        return duration >= MIN_PLAY_SECONDS
+    drew = (record.get("frames") or {}).get("drew")
+    return bool(drew) or (drew is not None and duration >= LOADING_SECONDS)
+
+
 def rating(record: Dict[str, Any]) -> str:
     """working, partial or broken: the same rule as the website (website/app/status.php)."""
     outcome = record.get("outcome", "")
     duration = int(record.get("duration") or 0)
-    drew = bool((record.get("frames") or {}).get("drew"))
+    drew = showed_picture(record)
     fixed = bool(record.get("auto_fix"))
     if outcome in FAILED_STARTS or not drew:
         return "partial" if duration >= 300 and outcome not in FAILED_STARTS else "broken"
@@ -145,7 +171,7 @@ def payload(record: Dict[str, Any], dep: Dict[str, Any]) -> Dict[str, Any]:
         "outcome": record.get("outcome", ""),
         "session_end": int(record.get("end") or 0),
         "duration": int(record.get("duration") or 0),
-        "drew": bool(frames.get("drew")),
+        "drew": showed_picture(record),
         "fps": frames.get("fps"),
         "auto_fix": record.get("auto_fix") or "",
         "settings": {k: effective[k] for k in ("scale", "refresh_rate", "foveation", "gpu_driver") if k in effective},
@@ -164,8 +190,8 @@ def payload(record: Dict[str, Any], dep: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def send(record: Dict[str, Any], dep: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Sends one session report now; None when sharing is off or it could not be sent."""
-    if not settings()["share"] or record.get("kind") not in (None, "vr", "2d"):
+    """Sends one session report now; None when sharing is off, the session says nothing or it could not be sent."""
+    if not settings()["share"] or record.get("kind") not in (None, "vr", "2d") or not says_something(record):
         return None
     try:
         body = json.dumps(payload(record, dep)).encode("utf-8")

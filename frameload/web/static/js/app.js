@@ -2339,6 +2339,8 @@ function openGameModal(id, mode = "catalog") {
       ${update}
       ${lepton ? `<button class="btn-secondary" onclick="openTuningModal(${arg})">Settings</button>` : ""}
       ${needsPort && game.port_failed && game.port_error ? `<span class="tuning-micro-note" style="flex-basis:100%; color:var(--accent-amber);">Last port failed: ${escapeHtml(game.port_error)}</span>` : ""}
+      ${game.old_adapter && !needsPort && !game.is_running ? `<button class="btn-secondary" onclick="closeModal(); portGame(${arg})">Port Again</button>
+        <span class="tuning-micro-note" style="flex-basis:100%;">An older FrameLoad ported this game. If it crashes while it loads, press Port Again: that takes a few minutes and keeps your saves.</span>` : ""}
       <button class="btn-secondary" onclick="openLogModal(${arg})">Launch Log</button>
       ${lepton && game.last_session && game.last_session.abnormal ? `<button class="btn-secondary" onclick="openSessionDialog(${arg})">What Happened</button>` : ""}
       <button class="btn-secondary" onclick="backupSaves(${arg})">Backup Saves</button>
@@ -4249,7 +4251,7 @@ async function restoreRecommendedTuning() {
   const pkg = state.tuningTarget;
   if (!pkg || pkg === "__global__") return;
   const ok = await confirmDialog("Restore recommended settings?",
-    "This game drops its own settings and uses the defaults under System plus what the compatibility list recommends for it.",
+    "This game drops its own settings and uses the defaults under System plus what the compatibility list recommends for it. Automatic quality begins again, too.",
     { yes: "Restore" });
   if (!ok) return;
   try {

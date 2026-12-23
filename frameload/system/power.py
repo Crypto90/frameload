@@ -3,18 +3,28 @@
 An inhibitor taken with systemd-inhibit blocks automatic sleep (and idle) for as long as its child
 process runs. The child is `cat` reading a pipe from this process, so the inhibitor also ends if
 FrameLoad's server dies. Whether Steam's own sleep timer on the Frame respects logind inhibitors
-has not been confirmed on the headset; status() says whether one is held, and taking the headset
-off (displays off) is not affected either way.
+has not been confirmed on the headset. So FrameLoad looks for itself: the kernel's boot clock runs on
+while the system sleeps and its monotonic clock does not, and what they drift apart while an inhibitor is
+held is time the headset slept anyway. The self-test says so (history()). status() says whether one is
+held; taking the headset off (displays off) is not affected either way.
 """
 from __future__ import annotations
 
 import contextlib
 import itertools
+import json
+import os
 import shutil
 import subprocess
 import threading
 import time
 from typing import Any, Dict, Iterator, Optional
+
+from ..config import DATA_DIR
+from .fsutil import write_json
+
+HISTORY_FILE = os.path.join(DATA_DIR, "keep_awake.json")  # {"held": seconds, "slept": seconds, "last_slept": time}
+SLEPT_LEAST = 5.0  # seconds the clocks must have drifted apart to count as sleep
 
 # Work that runs inside a request (installing a file picked in the Install File tab or sent from
 # another device), by ticket. The downloader and porting jobs report their own state.
@@ -23,8 +33,28 @@ _work_lock = threading.Lock()
 _tickets = itertools.count(1)
 
 
+def asleep_seconds() -> Optional[float]:
+    """How long the system has slept since it booted; None where the kernel does not tell."""
+    try:
+        return time.clock_gettime(time.CLOCK_BOOTTIME) - time.clock_gettime(time.CLOCK_MONOTONIC)
+    except (AttributeError, OSError):
+        return None
+
+
+def history() -> Dict[str, float]:
+    """How long FrameLoad has kept the headset awake so far, and how much of that it slept all the same."""
+    try:
+        with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return {key: float(data.get(key) or 0) for key in ("held", "slept", "last_slept")}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {"held": 0.0, "slept": 0.0, "last_slept": 0.0}
+
+
 class KeepAwake:
     _lock = threading.Lock()
+    _since: Optional[float] = None  # time.monotonic() when the present inhibitor was taken
+    _asleep = 0.0                   # asleep_seconds() then
     _proc: Optional[subprocess.Popen] = None
     _reason = ""
     manual_until = 0.0  # epoch seconds; float("inf") = until switched off
@@ -49,11 +79,34 @@ class KeepAwake:
                 ["systemd-inhibit", "--what=sleep:idle", "--who=FrameLoad", f"--why={reason}", "--mode=block", "cat"],
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             cls._reason = reason
+            cls._since, cls._asleep = time.monotonic(), asleep_seconds() or 0.0
         except OSError:
             cls._proc = None
 
     @classmethod
+    def _note(cls, done: bool) -> None:
+        """Keeps what happened while the inhibitor was held: when it goes, and at once when the headset slept."""
+        if cls._since is None or not cls.held():  # systemd-inhibit ended by itself: nothing was promised since
+            cls._since = None
+            return
+        slept = (asleep_seconds() or 0.0) - cls._asleep
+        if slept < SLEPT_LEAST:
+            slept = 0.0
+            if not done:
+                return
+        kept, held = history(), time.monotonic() - cls._since
+        if slept:
+            print(f"[FrameLoad] The headset slept for {slept:.0f} s although FrameLoad kept it awake ({cls._reason}).")
+        try:
+            write_json(HISTORY_FILE, {"held": round(kept["held"] + held), "slept": round(kept["slept"] + slept),
+                                      "last_slept": round(time.time()) if slept else kept["last_slept"]})
+        except OSError:
+            pass
+        cls._since, cls._asleep = (None, 0.0) if done else (time.monotonic(), cls._asleep + slept)
+
+    @classmethod
     def _release(cls) -> None:
+        cls._note(done=True)
         proc, cls._proc, cls._reason = cls._proc, None, ""
         if proc is None:
             return
@@ -71,6 +124,7 @@ class KeepAwake:
     def update(cls, busy_reason: str = "") -> None:
         """Holds the inhibitor while there is work (busy_reason) or the manual switch is on."""
         with cls._lock:
+            cls._note(done=False)
             manual = cls.manual_until > time.time()
             if not manual:
                 cls.manual_until = 0.0

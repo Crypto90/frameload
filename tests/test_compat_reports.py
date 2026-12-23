@@ -85,6 +85,36 @@ class TestCompatReports(unittest.TestCase):
         self.assertEqual(compat_reports.rating(record(outcome="start_failed", frames={})), "broken")
         self.assertEqual(compat_reports.rating(record(frames={"drew": False}, duration=600)), "partial")
 
+    def test_a_2d_app_can_work(self):
+        app = {"kind": "2d", "frames": {"drew": None}, "outcome": "quit"}  # it reports no frames
+        self.assertEqual(compat_reports.rating(record(**app)), "working")
+        self.assertTrue(compat_reports.payload(record(**app, settings={}), {"package": PKG})["drew"])
+        self.assertEqual(compat_reports.rating(record(**{**app, "outcome": "crashed"}, duration=20)), "broken")
+        early = record(**{**app, "outcome": "closed_early"}, duration=5, settings={})
+        self.assertEqual((compat_reports.rating(early), compat_reports.payload(early, {"package": PKG})["drew"]), ("broken", False))
+
+    def test_what_says_nothing_about_the_game_is_not_sent(self):
+        compat_reports.save_settings({"share": True})
+        no, unknown = {"drew": False}, {"drew": None}
+        for sent, session in (
+                (False, record(frames=no, duration=30)),  # Stop while it was loading
+                (True, record(frames=no, duration=90)),   # it never came out of its loading screen
+                (False, record(frames=unknown, duration=3600, outcome="quit")),  # FrameLoad did not run
+                (True, record(frames=unknown, duration=40, outcome="crashed")),
+                (True, record(duration=30)),
+                (False, record(kind="2d", frames=unknown, duration=60, outcome="quit")),
+                (True, record(kind="2d", frames=unknown, duration=130, outcome="quit")),
+                (True, record(kind="2d", frames=unknown, duration=5, outcome="closed_early")),
+                (False, record(outcome="start_failed", frames=no, duration=3, cause="The game's files were not found")),
+                (False, record(outcome="start_failed", frames=no, duration=0, cause="Game files missing at /run/media/deck/SD",
+                               end_source=".launch_error")),
+                (True, record(outcome="start_failed", frames=no, duration=3, cause="Android refused to install the APK")),
+                (False, record(outcome="unknown", frames={}))):
+            with self.subTest(session):
+                self.sent.clear()
+                compat_reports.send(dict(session, settings={}), {"package": PKG})
+                self.assertEqual(len(self.sent), int(sent))
+
     def test_nothing_is_sent_until_the_player_shares(self):
         dep = {"package": PKG, "title": "Red Matter 2", "version_code": "75", "engine": "Unreal", "framebridge": True}
         self.assertIsNone(compat_reports.send(record(), dep))

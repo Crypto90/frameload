@@ -199,7 +199,8 @@ def main() -> None:
     stop_parser = subparsers.add_parser("stop", help="Stop a running game (or all of them)")
     stop_parser.add_argument("package", nargs="?", default="", help="Package name; leave out to stop every running game")
 
-    subparsers.add_parser("doctor", help="Check that this Steam Frame has everything FrameLoad needs")
+    doctor = subparsers.add_parser("doctor", help="Check that this Steam Frame has everything FrameLoad needs")
+    doctor.add_argument("--full", action="store_true", help="Also print names and addresses of this headset (not for posting)")
     subparsers.add_parser("sync-shortcuts", help="Write every installed game's Steam shortcut again, and FrameLoad's own if it is missing")
 
     host_parser = subparsers.add_parser("allow-host", help="Let the dashboard be opened under an extra host name")
@@ -390,7 +391,7 @@ def main() -> None:
         elif args.command == "doctor":
             from .system.doctor import format_report, run_checks
             report = run_checks()
-            print(format_report(report))
+            print(format_report(report, args.full))
             sys.exit(1 if report["state"] == "fail" else 0)
         elif args.command == "allow-host":
             hosts = allow_host(args.name, args.remove)

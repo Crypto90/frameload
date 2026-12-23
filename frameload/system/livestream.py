@@ -242,15 +242,17 @@ class LiveStream:
                 "qualities": list(QUALITY), "default_quality": DEFAULT_QUALITY}
 
     @classmethod
-    def start(cls, quality: str) -> None:
+    def start(cls, quality: str, switch: bool = False) -> None:
+        """switch: somebody chose this quality just now, so everyone gets it. Else a running stream stays as it is:
+        two viewers with different saved qualities would restart it for each other for ever."""
         from .screenshot import device
 
         quality = quality if quality in QUALITY else DEFAULT_QUALITY
         with cls.starting:
             with cls.lock:
-                if cls.quality == quality and cls.proc is not None and cls.proc.poll() is None:
+                if (cls.quality == quality or not switch) and cls.proc is not None and cls.proc.poll() is None:
                     return
-                old = cls._detach()  # a viewer asked for another quality: everyone gets it
+                old = cls._detach()
             cls._end_encoder(old)
             path = device()
             if not path:
@@ -293,6 +295,11 @@ class LiveStream:
         with cls.lock:
             if proc is cls.proc:
                 cls._end_viewers()
+        # The encoder ended by itself. What its script started in the background (`sleep infinity`) has not.
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=3)
+        with contextlib.suppress(OSError):  # nothing was left
+            os.killpg(proc.pid, signal.SIGKILL)
 
     @staticmethod
     def _end_viewer(q: "queue.Queue[Optional[bytes]]") -> None:
@@ -374,10 +381,11 @@ class LiveStream:
         cls._end_encoder(proc)
 
     @classmethod
-    def subscribe(cls, quality: str, wait: float = 12.0) -> Tuple[bytes, List[bytes], "queue.Queue[Optional[bytes]]"]:
-        """Starts the stream if needed and waits for its init segment. Returns (init, fragments since the last
+    def subscribe(cls, quality: str, switch: bool = False,
+                  wait: float = 12.0) -> Tuple[bytes, List[bytes], "queue.Queue[Optional[bytes]]"]:
+        """Starts the stream if needed (see start) and waits for its init segment. Returns (init, fragments since the last
         keyframe, queue of the following ones; None in it = the end)."""
-        cls.start(quality)
+        cls.start(quality, switch)
         deadline = time.time() + wait
         while time.time() < deadline:
             with cls.lock:

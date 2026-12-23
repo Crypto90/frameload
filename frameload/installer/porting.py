@@ -572,34 +572,76 @@ def port_as_quest3(log: Log, frameport_version: str) -> List[str]:
     return done
 
 
+# Runs with FrameLoad's own adapter, and nobody has tried it with FramePort's yet: ported again only when the player asks.
+KEEP_OLD_ADAPTER = ("co.yomune.gargantua",)
+
+
+def note_old_adapters(frameport_version: str) -> List[str]:
+    """Marks the games that still carry FrameLoad's own adapter (old_adapter on the game: its page offers to port it
+    again) once FramePort has a better one. Reads each APK once. Returns the titles of the marked ones."""
+    from ..manager.installed import InstalledManager
+    from . import framebridge_patch
+
+    if _version_tuple(frameport_version or "") < framebridge_patch.OWN_FIX_SINCE:
+        return []
+    marked = []
+    for game in InstalledManager.list_installed():
+        dep = InstalledManager.get_game(game["package"]) or {}
+        if dep.get("kind") != "quest" or dep.get("installed_by") != "frameload" or not dep.get("framebridge"):
+            continue
+        if "old_adapter" not in dep:
+            apk = os.path.join(dep.get("base") or dep.get("anchor") or "", "lepton-app", "game.apk")
+            dep["old_adapter"] = framebridge_patch.has_patch(apk, framebridge_patch.OUR_MARKER)
+            try:
+                _set_flags(game["package"], old_adapter=dep["old_adapter"])
+            except OSError:
+                pass
+        if dep["old_adapter"]:
+            marked.append(dep.get("title", game["package"]))
+    return marked
+
+
 def stuck_games(frameport_version: str) -> List[Dict[str, Any]]:
-    """Games FrameLoad ported whose last session never showed a picture and whose build lacks FrameLoad's FrameBridge
-    patch (framebridge_patch.py): ported again with it once per patched build (SWORDS of GARGANTUA)."""
+    """Games FrameLoad ported that another adapter can help: ported again with it once (per patched build, or per
+    FramePort version since that has the fix itself). Those whose last session never showed a picture and whose build
+    cannot end a frame the game never began (SWORDS of GARGANTUA), and those with FrameLoad's own adapter that never
+    showed one either, or are Unreal games it can crash."""
     from ..manager import sessions
     from ..manager.installed import InstalledManager, away
     from . import framebridge_patch
 
-    build = framebridge_patch.find_build(frameport_version) if frameport_version else None
-    if not build:
+    if not frameport_version:
         return []
+    own_fix = _version_tuple(frameport_version) >= framebridge_patch.OWN_FIX_SINCE
+    build = framebridge_patch.find_build(frameport_version)
+    if not build and not own_fix:
+        return []
+    tag = build["tag"] if build else f"frameport-{frameport_version}"
     found = []
     for game in InstalledManager.list_installed():
         dep = InstalledManager.get_game(game["package"]) or {}
         if away(dep) or dep.get("kind") != "quest" or dep.get("installed_by") != "frameload" or not dep.get("framebridge") \
-                or dep.get("patch_ported_with") == build["tag"]:
+                or dep.get("patch_ported_with") == tag:
             continue
         record = sessions.last_record(game["package"]) or {}
-        if not record or (record.get("frames") or {}).get("drew") or record.get("outcome") in ("start_failed", "interrupted"):
+        if not record or record.get("outcome") in ("start_failed", "interrupted"):
             continue
-        base = dep.get("base") or dep.get("anchor") or ""
-        if framebridge_patch.has_patch(os.path.join(base, "lepton-app", "game.apk")):
-            continue
-        found.append({"package": game["package"], "title": dep.get("title", game["package"]), "tag": build["tag"]})
+        # Known to have drawn nothing for a while: not one that was stopped while it loaded, or that nobody watched.
+        never = (record.get("frames") or {}).get("drew") is False and int(record.get("duration") or 0) >= 60
+        if own_fix and dep.get("old_adapter"):
+            crashes = record.get("outcome") == "crashed" and record.get("signal") == "SIGSEGV" \
+                and "unreal" in str(dep.get("engine")).lower()
+            helps = (never or crashes) and game["package"] not in KEEP_OLD_ADAPTER
+        else:
+            base = dep.get("base") or dep.get("anchor") or ""
+            helps = never and not framebridge_patch.has_patch(os.path.join(base, "lepton-app", "game.apk"))
+        if helps:
+            found.append({"package": game["package"], "title": dep.get("title", game["package"]), "tag": tag})
     return found
 
 
 def port_with_patch(log: Log, frameport_version: str) -> List[str]:
-    """Ports the stuck games again with the patched adapter, one at a time and never while a game runs."""
+    """Ports the stuck games again, one at a time and never while a game runs."""
     from ..manager.installed import InstalledManager
 
     done = []
@@ -607,7 +649,7 @@ def port_with_patch(log: Log, frameport_version: str) -> List[str]:
         if any(g.get("is_running") for g in InstalledManager.list_installed()):
             log("A game is running: the others are ported again later.")
             break
-        log(f"Porting {game['title']} again with FrameLoad's FrameBridge fixes (it never showed a picture)...")
+        log(f"Porting {game['title']} again: a newer FrameBridge can help it (it showed no picture, or crashed)...")
         try:
             port_installed_game(game["package"], log)
             done.append(game["package"])
@@ -693,6 +735,7 @@ def background_maintenance() -> Optional[Dict[str, Any]]:
     """Run shortly after FrameLoad starts: sets porting up the first time and keeps FramePort current,
     so nobody has to press a button. Only on a Steam Frame, and only when allowed in the settings."""
     from ..system.steamos import is_steam_frame
+    from . import framebridge_patch
 
     if not auto_setup_enabled() or not is_steam_frame():
         return None
@@ -707,13 +750,16 @@ def background_maintenance() -> Optional[Dict[str, Any]]:
         # Games already in the library (installed by an older version, or downloaded) are ported too.
         return PortingJobs.start("port", lambda log: {"ported": port_pending(log)}, queue=True)
     version = current["version"]
+    note_old_adapters(version)
     if is_auto() and not PortingJobs.active() and quest2_games(version) \
             and not any(g.get("is_running") for g in _installed()):
         return PortingJobs.start("port", lambda log: {"ported": port_as_quest3(log, version)}, queue=True)
     if is_auto() and not PortingJobs.active() and stuck_games(version) \
             and not any(g.get("is_running") for g in _installed()):
         return PortingJobs.start("port", lambda log: {"ported": port_with_patch(log, version)}, queue=True)
-    if not current["managed"] or is_recent(state.get("last_update_check"), UPDATE_CHECK_SECONDS, now):
+    # An older FramePort needs FrameLoad's own adapter for some games, and its successor has a better one: no week's wait.
+    wait = UPDATE_CHECK_SECONDS if _version_tuple(version) >= framebridge_patch.OWN_FIX_SINCE else RETRY_SECONDS
+    if not current["managed"] or is_recent(state.get("last_update_check"), wait, now):
         return None
     _save_state(last_update_check=now)
     try:

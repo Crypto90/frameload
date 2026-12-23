@@ -328,6 +328,7 @@ class InstalledManager:
                         "compat": dep.get("compat", {}) if isinstance(dep.get("compat"), dict) else {},
                         "port_failed": bool(dep.get("port_failed", False)),
                         "port_error": dep.get("port_error", ""),
+                        "old_adapter": bool(dep.get("old_adapter")),  # porting.note_old_adapters
                         # Which app source it came from ({"source": "file"} for a file); None for installs
                         # made before FrameLoad recorded it.
                         "origin": dep.get("origin") if isinstance(dep.get("origin"), dict) else None,
@@ -369,9 +370,9 @@ class InstalledManager:
     @staticmethod
     def _get_running_lepton_containers() -> List[str]:
         try:
-            res = subprocess.run(["podman", "ps", "--format", "{{.Names}}"], capture_output=True, text=True)
+            res = subprocess.run(["podman", "ps", "--format", "{{.Names}}"], capture_output=True, text=True, timeout=15)
             if res.returncode == 0:
                 return res.stdout.split()
-        except OSError:
+        except (OSError, subprocess.SubprocessError):  # stuck: the library is shown without what runs
             pass
         return []

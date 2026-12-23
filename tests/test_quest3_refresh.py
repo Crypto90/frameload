@@ -88,6 +88,71 @@ class TestHeadsetIdentity(unittest.TestCase):
         self.assertIn("running", logged[0])
 
 
+class TestOldAdapter(unittest.TestCase):
+    """Games ported with FrameLoad's own build of FramePort 1.4.0's adapter, now that FramePort's has the fix itself."""
+
+    OURS = b"\x7fELF wait_balance: a waited frame was not begun within 500 ms; began and ended it empty"
+    FRAMEPORTS = b"\x7fELF wait_balance: ended the frame the game never began"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.deps, self.records, self.builds = {}, {}, {"1.4.0": {"tag": "framebridge-1.4.0-p2"}}
+        installed = "frameload.manager.installed.InstalledManager."
+        for p in (patch(installed + "list_installed", side_effect=lambda: [{"package": p, "is_running": False} for p in self.deps]),
+                  patch(installed + "get_game", side_effect=lambda p: dict(self.deps[p])),
+                  patch.object(porting, "_set_flags", side_effect=lambda p, **flags: self.deps[p].update(flags)),
+                  patch.object(sessions, "last_record", side_effect=self.records.get),
+                  patch("frameload.installer.framebridge_patch.find_build", side_effect=self.builds.get)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def game(self, package, adapter, engine="Unreal", **record):
+        base = os.path.join(self.tmp, package)
+        os.makedirs(os.path.join(base, "lepton-app"))
+        with zipfile.ZipFile(os.path.join(base, "lepton-app", "game.apk"), "w") as zf:
+            zf.writestr("lib/arm64-v8a/libopenxr_loader_generic.so", adapter)
+        self.deps[package] = {"package": package, "title": package, "kind": "quest", "installed_by": "frameload",
+                              "framebridge": True, "base": base, "engine": engine}
+        if record:
+            self.records[package] = {"duration": 300, "frames": {"drew": True}, "outcome": "quit", **record}
+
+    CRASH = {"outcome": "crashed", "signal": "SIGSEGV"}
+    BLACK = {"frames": {"drew": False}}
+
+    def test_only_games_the_old_adapter_may_harm_are_ported_again_by_themselves(self):
+        self.game("a.crashes", self.OURS, **self.CRASH)
+        self.game("b.runs", self.OURS, outcome="quit")
+        self.game("c.unity.crash", self.OURS, engine="Unity", **self.CRASH)
+        self.game("d.black", self.OURS, **self.BLACK)
+        self.game("e.new.crash", self.FRAMEPORTS, **self.CRASH)
+        self.game("f.new.black", self.FRAMEPORTS, **self.BLACK)
+        self.game("g.unpatched.black", b"\x7fELF", **self.BLACK)
+        self.game("h.stopped.while.loading", b"\x7fELF", duration=20, **self.BLACK)
+        self.game("i.nobody.watched", b"\x7fELF", frames={"drew": None})
+        self.game("co.yomune.gargantua", self.OURS, **self.CRASH)  # runs with it, never tried without
+        self.game("j.never.played", self.OURS)
+
+        # FramePort 1.4.0: as before, only what never drew and has no patch, once per build.
+        self.assertEqual(porting.note_old_adapters("1.4.0"), [])
+        self.assertEqual([g["package"] for g in porting.stuck_games("1.4.0")], ["g.unpatched.black"])
+        self.assertEqual(porting.stuck_games("1.3.0"), [])
+
+        marked = ["a.crashes", "b.runs", "c.unity.crash", "d.black", "co.yomune.gargantua", "j.never.played"]
+        self.assertEqual(porting.note_old_adapters("1.4.2"), marked)  # their pages offer Port Again
+        self.assertFalse(self.deps["e.new.crash"]["old_adapter"])
+        with patch("frameload.installer.framebridge_patch.has_patch", side_effect=AssertionError("read again")):
+            self.assertEqual(porting.note_old_adapters("1.4.2"), marked)
+        found = porting.stuck_games("1.4.2")
+        self.assertEqual([g["package"] for g in found], ["a.crashes", "d.black", "g.unpatched.black"])
+        self.assertEqual({g["tag"] for g in found}, {"frameport-1.4.2"})
+        with patch.object(porting, "port_installed_game", side_effect=porting.PortingError("no")) as port:
+            porting.port_with_patch(lambda line: None, "1.4.2")
+            self.assertEqual(port.call_count, 3)
+        self.assertEqual(porting.stuck_games("1.4.2"), [])  # once, whatever came of it
+        self.assertEqual(len(porting.stuck_games("1.4.3")), 3)
+
+
 class TestRefreshRate(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
