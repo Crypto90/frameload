@@ -532,7 +532,7 @@ exec bash "$2"
         self.assertTrue(placing.is_running("linux.tool"))
         before = sorted(os.listdir(self.app("linux.tool")))
         for change in (lambda: Uninstaller.uninstall("linux.tool"), lambda: StorageManager.move_game("linux.tool", CARD)):
-            with self.assertRaisesRegex(placing.GameRunning, "My Tool is running. Close it, then try again"):
+            with self.assertRaisesRegex(placing.GameRunning, "My Tool is running. Close it, then try again.*restart the headset"):
                 change()
         self.assertEqual(sorted(os.listdir(self.app("linux.tool"))), before)
         self.assertEqual(os.listdir(self.libraries[CARD]), [])

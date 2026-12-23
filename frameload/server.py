@@ -1163,7 +1163,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 # The update restarts FrameLoad's service; a game FrameLoad started itself runs inside it.
                 self.send_json({"success": False, "running": playing,
                                 "error": f"Close {', '.join(playing)} first: updating restarts FrameLoad, which "
-                                         "can end a game it started."})
+                                         "can end a game it started. If it does not close, restart the headset."})
                 return
             res = UpdateManager.perform_app_update()
             self.send_json(res)
