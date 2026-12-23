@@ -6,6 +6,7 @@ import glob
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -483,6 +484,18 @@ exec bash "$2"
         self.assertEqual(self.start("win.game").returncode, 0)
         self.assertGreater(time.monotonic() - begin, 2.4)
         self.assertRegex(read(self.app("win.game", "launch.log")).decode(), r"the game ends\n.*exit status 0\n$")
+
+    def test_a_program_that_was_started_twice_does_not_run_for_ever(self):
+        """Proton takes long to show anything, so Play is pressed again."""
+        self.install(self.put("Game.exe", data="sleep 1\n"))
+        runs = []
+        for _ in range(2):
+            run = subprocess.Popen(["bash", self.app("win.game", "launch.sh")], env=self.env, start_new_session=True)
+            self.addCleanup(lambda run=run: run.poll() is None and (os.killpg(run.pid, signal.SIGKILL), run.wait()))
+            runs.append(run)
+            time.sleep(0.5)  # else they look for each other at the same moment
+        self.assertEqual([run.wait(10) for run in runs], [0, 0])
+        self.assertFalse(placing.is_running("win.game"))
 
     def test_being_stopped_reaches_the_program(self):
         tool = self.put("tool.sh", data=SCRIPT + "trap 'echo saved; exit 0' TERM\necho up\nwhile :; do sleep 0.1; done\n")

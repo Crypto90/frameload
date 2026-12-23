@@ -68,8 +68,10 @@ else
 fi
 """ + programs.LAUNCH_RUN + r"""rc=0
 run "${{start[@]}}" || rc=$?
-# A launcher that starts the game and closes leaves it running: this ends when nothing of it runs any more.
-while env -u STEAM_COMPAT_DATA_PATH grep -qszxF "STEAM_COMPAT_DATA_PATH=$STEAM_COMPAT_DATA_PATH" /proc/[0-9]*/environ; do
+# A launcher that starts the game and closes leaves it running: this ends when nothing of it runs any more. What this
+# script starts itself from here on does not count: after a second press of Play two of them would wait for each other.
+export -n STEAM_COMPAT_DATA_PATH
+while grep -qszxF "STEAM_COMPAT_DATA_PATH=$STEAM_COMPAT_DATA_PATH" /proc/[0-9]*/environ; do
     sleep 2
 done
 exit "$rc"
