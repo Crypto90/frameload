@@ -6,6 +6,8 @@ import shutil
 import sys
 import tempfile
 import unittest
+import zlib
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -13,6 +15,7 @@ from axml_builder import LABEL_RES_ID, build_arsc, build_axml, manifest, ref, wr
 
 from frameload.installer.apk_analysis import inspect_apk  # noqa: E402
 from frameload.installer.axml import AxmlError, read_manifest, resolve_string_resource  # noqa: E402
+from frameload.installer.lepton_quest import LeptonInstaller  # noqa: E402
 
 VR = "com.oculus.intent.category.VR"
 INFO = "android.intent.category.INFO"
@@ -66,6 +69,15 @@ class TestManifestParsing(unittest.TestCase):
                 read_manifest(data[:cut])
             except AxmlError:
                 pass  # refusing is fine; crashing with another exception is not
+
+    def test_no_damage_raises_anything_but_axml_error(self):
+        data = build_axml(manifest("com.example.game", categories=(LAUNCHER, VR)))
+        for at in range(8, len(data) - 1):
+            for damage in (b"\xff\xff", b"\x00\x00", b"\x08\x00", b"\x01\x01"):
+                try:
+                    read_manifest(data[:at] + damage + data[at + 2:])
+                except AxmlError:
+                    pass
 
     def test_resolves_label_from_resource_table(self):
         arsc = build_arsc("Beat Saber")
@@ -175,6 +187,32 @@ class TestCompatVerdict(unittest.TestCase):
         self.assertFalse(a.manifest_parsed)
         self.assertEqual(a.package_name, "com.vendor.title")
         self.assertIn("manifest", self.codes(a))
+        # It may be a good app: not called ready, nor said to be unable to run.
+        self.assertEqual((a.compat["level"], a.compat["label"]), ("likely", "Could not be checked"))
+
+    def test_a_file_without_a_manifest_is_no_app(self):
+        a = inspect_apk(self.apk(name="com.vendor.title.apk"))
+        self.assertEqual((a.compat["level"], self.codes(a)), ("blocked", {"not_an_app"}))
+        with self.assertRaisesRegex(ValueError, "not an Android app.*Nothing was installed"):
+            LeptonInstaller.install_quest_game("com.vendor.title", "Title", self.apk(name="com.vendor.title.apk"),
+                                               target_anchor=self.tmp)
+        self.assertEqual(os.listdir(self.tmp), ["com.vendor.title.apk"])
+
+    def test_huge_or_broken_entries_are_not_read(self):
+        path = self.apk(manifest_node=manifest("org.example.big", label=ref(LABEL_RES_ID)), arsc=build_arsc("Big"))
+        with patch("frameload.installer.apk_analysis.MAX_RESOURCES_BYTES", 10):
+            self.assertEqual((inspect_apk(path).label, inspect_apk(path).manifest_parsed), ("", True))
+        with patch("frameload.installer.apk_analysis.MAX_MANIFEST_BYTES", 10):
+            self.assertFalse(inspect_apk(path).manifest_parsed)
+        with patch("zipfile.ZipFile.read", side_effect=zlib.error("bad data")):
+            self.assertFalse(inspect_apk(path).manifest_parsed)
+
+    def test_pictures_that_cannot_be_made_do_not_fail_the_install(self):
+        path = self.apk(manifest_node=manifest("org.example.art"))
+        with patch("frameload.installer.artwork.extract_apk_icon", side_effect=RecursionError("deep")), \
+                patch("frameload.installer.lepton_quest.register_game_in_steam", return_value={"success": True}):
+            res = LeptonInstaller.install_quest_game("org.example.art", "Art", path, target_anchor=os.path.join(self.tmp, "lib"))
+        self.assertTrue(res["success"])
 
     def test_missing_file(self):
         with self.assertRaises(FileNotFoundError):

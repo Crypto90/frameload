@@ -10,11 +10,15 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 import tempfile
 import urllib.parse
 import unittest
 import zipfile
 from unittest.mock import patch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from axml_builder import manifest, write_apk  # noqa: E402
 
 from frameload.installer.linux_native import LinuxNativeInstaller
 from frameload.installer.windows_proton import WindowsProtonInstaller
@@ -197,8 +201,7 @@ class TestNewMergedFeatures(unittest.TestCase):
     def test_flat_app_gets_lepton_window_marker(self):
         target_anchor = os.path.join(self.tmp_dir, "flat_anchor")
         apk_path = os.path.join(self.tmp_dir, "flat_app.apk")
-        with zipfile.ZipFile(apk_path, "w") as zf:
-            zf.writestr("classes.dex", b"dex")
+        write_apk(apk_path, manifest("com.test.flatapp"))
 
         with patch("frameload.installer.lepton_quest.register_game_in_steam", return_value={"success": True}):
             res = LeptonInstaller.install_quest_game(

@@ -56,6 +56,7 @@ class ColorArgumentParser(argparse.ArgumentParser):
 from .catalog.vrp_mirror import VrpMirror
 from .config import MIRROR_OFF, mirror_enabled, server_port
 from .installer.package_loader import PackageLoader
+from .installer.programs import SameName
 from .manager.installed import InstalledManager
 from .manager.launcher import GameLauncher
 from .manager.mods import ModManager
@@ -157,6 +158,11 @@ def main() -> None:
     install_parser.add_argument("--obb", default=None, help="Path to OBB file or folder")
     install_parser.add_argument("--device", default=None, help="Target storage device (e.g. internal or ext_microsd)")
     install_parser.add_argument("--flat", action="store_true", help="Force flat 2D window mode")
+    install_parser.add_argument("--program", default="", help="Windows and Linux folders or ZIPs: the file to start, as a path inside it")
+    install_parser.add_argument("--exe-only", action="store_true", help="Install a Windows .exe without the folder it needs around it")
+    same_name = install_parser.add_mutually_exclusive_group()
+    same_name.add_argument("--replace", metavar="PACKAGE", default=None, help="It is a new version of this installed Windows or Linux app")
+    same_name.add_argument("--beside", action="store_true", help="It is another program than the installed one of the same name")
 
     # Inject Mod
     mod_parser = subparsers.add_parser("inject-mod", help="Inject custom songs, mods, or DLC packs into an installed game")
@@ -268,13 +274,20 @@ def main() -> None:
                 print(f" - {item['name']} ({item['size_formatted']}) [{item['package_name']}]")
         elif args.command == "install":
             print_info(f"Installing from source: {args.source}...")
-            res = PackageLoader.install_source(
-                source_path=args.source,
-                title=args.title,
-                obb_path=args.obb,
-                device_id=args.device,
-                force_flat=args.flat or None,
-            )
+            try:
+                res = PackageLoader.install_source(
+                    source_path=args.source,
+                    title=args.title,
+                    obb_path=args.obb,
+                    device_id=args.device,
+                    force_flat=args.flat or None,
+                    program=args.program,
+                    whole_folder=False if args.exe_only else None,
+                    replaces="" if args.beside else args.replace,
+                )
+            except SameName as e:
+                print_err(f"{e} Or add --replace {e.choices[0]['package']} (a new version of it) or --beside (another program).")
+                sys.exit(1)
             if res.get("success"):
                 print_ok("Installation complete!")
             else:

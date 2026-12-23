@@ -89,6 +89,8 @@ class Uninstaller:
                                        "Delete it by hand."}
 
         # 1. Stop container if running (noted, so its session is not taken for a crash)
+        from ..installer import placing
+        placing.require_closed(dep)
         if appid:
             from . import sessions
             sessions.mark_stop(package_name, "frameload", "uninstall", "It was uninstalled.")

@@ -49,6 +49,8 @@ def read_record(dep_path: str, place: Dict[str, Any]) -> Optional[Dict[str, Any]
                 dep[key] = str(value)
     if not isinstance(dep.get("time", 0), (int, float)):
         del dep["time"]
+    if "time" not in dep and isinstance(dep.get("installed_at"), (int, float)):
+        dep["time"] = dep["installed_at"]  # Windows and Linux apps installed by v1.6.1 and older
     if "appid" in dep:
         try:
             dep["appid"] = int(dep["appid"] or 0)

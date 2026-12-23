@@ -251,6 +251,13 @@ class GameLauncher:
         dep = InstalledManager.get_game(package_name)
         if not dep:
             return {"success": False, "error": "Game not found"}
+        from ..installer import placing
+        try:
+            placing.require_closed(dep)
+        except GameBusy:
+            return {"success": False, "package": package_name, "stopped": False,
+                    "error": f"{dep.get('title', package_name)} is not an Android app, so FrameLoad cannot stop it. "
+                             "Close it in its own window, or with Exit in Steam's menu."}
         appid = dep.get("appid")
         name = f"{CONTAINER_PREFIX}{appid}"
         if not appid or name not in GameLauncher.running_containers():

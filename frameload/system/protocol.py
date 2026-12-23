@@ -147,11 +147,12 @@ class ProtocolHandler:
             from . import power
             # Like the Install File tab: the headset stays awake while a large game is copied.
             with power.busy(f"Installing {item['title'] or os.path.basename(item['path'])}"):
-                result = PackageLoader.install_source(source_path=item["path"], title=item["title"],
-                                                      device_id=item.get("device") or None)
+                options = {"title": item["title"], "device_id": item.get("device") or None}
+                result = PackageLoader.install_parts_in_background(item["path"], lambda: None, **options) \
+                    or PackageLoader.install_source(source_path=item["path"], **options)
             # Like an install from the dashboard: a Quest game is ported unless automatic porting is off.
             try:
-                result["porting"] = porting.auto_port(result)
+                result["porting"] = result.get("porting") or porting.auto_port(result)
             except Exception as e:  # the install itself succeeded
                 result["porting"] = {"needed": True, "started": False, "reason": "error", "error": str(e)}
             return {"success": True, "action": "sideload", "result": result}

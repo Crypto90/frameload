@@ -54,6 +54,7 @@ from .installer import hand_tracking, placing, porting, release_script
 from .system import perf, power
 from .installer.lepton_quest import LeptonInstaller, find_release_obb
 from .installer.package_loader import PackageLoader
+from .installer.programs import SameName
 from .manager import files as file_manager
 from .manager import compat_reports, github_reports, launchlog
 from .manager import sessions
@@ -1173,7 +1174,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
         elif path == "/api/local/inspect":
             source_path = body.get("source_path") or body.get("apk_path", "")
             try:
-                res = PackageLoader.inspect_source(source_path)
+                res = PackageLoader.inspect_source(source_path, **program_choices(body))
                 # Where the app is installed already: the form chooses that drive.
                 places = placing.installed_places(res.get("package_name"))
                 res["installed_on"] = {k: places[0][k] for k in ("device_id", "device_name")} if places else None
@@ -1199,23 +1200,32 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 # Copying a large game takes a while: the headset must not fall asleep in the middle.
                 with power.busy(f"Installing {title or os.path.basename(source_path.rstrip('/'))}"):
                     refresh_keep_awake(self.downloader)
-                    res = PackageLoader.install_source(
-                        source_path=source_path,
+                    options = dict(
                         title=title,
                         obb_path=obb_path,
                         device_id=device_id,
                         force_flat=force_flat,
                         target_anchor=StorageManager.resolve_anchor(device_id) if second_copy else None,
+                        **program_choices(body),
                     )
-                try:
-                    res["porting"] = porting.auto_port(res)
-                except Exception as e:  # the install itself succeeded
-                    res["porting"] = {"needed": True, "started": False, "reason": "error", "error": str(e)}
-                file_manager.discard_upload(source_path)  # a received upload has served its purpose
+
+                    def discard() -> None:
+                        file_manager.discard_upload(source_path)  # a received upload has served its purpose
+
+                    res = PackageLoader.install_parts_in_background(source_path, discard, **options) or {}
+                    if not res:
+                        res = PackageLoader.install_source(source_path=source_path, **options)
+                        try:
+                            res["porting"] = porting.auto_port(res)
+                        except Exception as e:  # the install itself succeeded
+                            res["porting"] = {"needed": True, "started": False, "reason": "error", "error": str(e)}
+                        discard()
                 res["steam"] = steam_session.status()
             except placing.InstalledElsewhere as e:
                 refusal = {"error": str(e), "code": "installed_elsewhere", "device_id": e.device_id}
                 status = HTTPStatus.CONFLICT
+            except SameName as e:
+                refusal, status = {"error": str(e), "code": "same_name", "same_name": e.choices}, HTTPStatus.CONFLICT
             except GameBusy as e:
                 refusal, status = {"error": str(e), "code": "game_busy"}, HTTPStatus.CONFLICT
             except Exception as e:
@@ -1625,6 +1635,14 @@ def change_error(e: Exception) -> HTTPStatus:
     if isinstance(e, GameBusy):
         return HTTPStatus.CONFLICT  # something else is being done to it: the message says what
     return HTTPStatus.BAD_REQUEST if isinstance(e, ValueError) else HTTPStatus.INTERNAL_SERVER_ERROR
+
+
+def program_choices(body: Dict[str, Any]) -> Dict[str, Any]:
+    """What the Install File form asks about a Windows or Linux program (PackageLoader.install_source)."""
+    whole_folder, replaces = body.get("whole_folder"), body.get("replaces")
+    return {"program": str(body.get("program") or ""),
+            "whole_folder": whole_folder if isinstance(whole_folder, bool) else None,
+            "replaces": replaces if isinstance(replaces, str) else None}
 
 
 def on_download_complete(task) -> None:

@@ -33,6 +33,7 @@ SAMPLES = {
     "The game crashed": ["E AndroidRuntime: FATAL EXCEPTION: main", "F libc : Fatal signal 11 (SIGSEGV), code 1",
                          "I Zygote : Process 1234 exited due to signal 6 (Aborted)"],
     "Closed by its launcher": ["Signal SIGTERM received, killing container..."],
+    "The program stopped with an error": ["[FrameLoad] 2026-12-23 10:00:00 ended with exit status 3"],
     "The game was running": ["I FrameBridge: FrameBridge: pacing: 72.0 fps, displayTime vs predicted: avg 1.2 ms"],
     "The container stopped early": ["Early-exit"],
     "Lepton stopped copying the game's log": ["logcat: Unexpected EOF!", "Logcat read failure"],

@@ -16,7 +16,7 @@ from ..system.fsutil import write_json
 from ..system.shortcuts import register_game_in_steam, shortcut_appid
 from ..system.steamos import lepton_status
 from . import placing
-from .apk_analysis import ApkAnalysis, headset_identity, inspect_apk
+from .apk_analysis import ApkAnalysis, headset_identity, inspect_apk, refuse_what_is_no_app
 from .artwork import ArtworkManager
 
 FLATSCREEN_MARKER = "lepton-show-flatscreen"
@@ -280,6 +280,7 @@ class LeptonInstaller:
         caller has settled on. Raises placing.GameRunning while the app runs. A failed install changes nothing.
         """
         analysis = inspect_apk(apk_path)
+        refuse_what_is_no_app(analysis)
         if expected_package and analysis.manifest_parsed and analysis.package_name != expected_package:
             raise ValueError(f"The downloaded app ({analysis.package_name}) is not the one the catalog listed "
                              f"({expected_package}); nothing was installed.")
@@ -326,8 +327,11 @@ class LeptonInstaller:
             os.makedirs(os.path.join(data_dir, "external/Android/data", package_name, sub), exist_ok=True)
 
         from .artwork import extract_apk_icon, steam_icon
-        extract_apk_icon(dest_apk, art_dir)
-        ArtworkManager.ensure_artwork(package_name, title, art_dir, icon_url=icon_url)
+        try:
+            extract_apk_icon(dest_apk, art_dir)
+            ArtworkManager.ensure_artwork(package_name, title, art_dir, icon_url=icon_url)
+        except Exception as e:  # the new version is in place: its pictures must not stop it here
+            print(f"[FrameLoad] No artwork for {title}: {e}")
 
         launch_script = os.path.join(anchor, "launch.sh")
         appid = shortcut_appid(f'"{launch_script}"', title)
@@ -393,6 +397,7 @@ class LeptonInstaller:
             "is_vr": is_vr,
             "kind": dep["kind"],
             "anchor": anchor,
+            "base": base,
             "device_id": place.device_id,
             "obb_files": obb_count,
             "compat": analysis.compat,
