@@ -362,5 +362,43 @@ const osk = { updateUI() {}, """ + switch + """ };
                                        "warning"]])
 
 
+class TestWhoIsAsking(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_the_pairing_code_on_the_headset(self):
+        """It goes when it was used or has expired, and says who entered wrong ones."""
+        watch = declaration(read(WEB, "static", "js", "app.js"), "watchPairingCode")
+        script = """
+const parts = {}, out = [];
+const document = { getElementById: id => parts[id] };
+const clearInterval = () => { ended = true; };
+let ended, reloads, answer, pairingWatch = 1;
+const loadAccess = () => { reloads += 1; };
+async function apiGet(url) { if (!answer) throw new Error(url); return answer; }
+""" + watch + """
+(async () => {
+  for (answer of [null, { active: true, withdrawn: "", refused: [] }, { active: true, withdrawn: "", refused: ["192.168.1.66"] },
+                  { active: false, withdrawn: "", refused: [] }, { active: false, withdrawn: "192.168.1.9", refused: ["192.168.1.9"] }]) {
+    for (const id of ["access-code", "access-code-note", "access-code-box"]) parts[id] = { textContent: "123456", style: { display: "block" } };
+    ended = false; reloads = 0;
+    await watchPairingCode();
+    out.push([ended, reloads, parts["access-code-box"].style.display, parts["access-code"].textContent, parts["access-code-note"].textContent]);
+  }
+  process.stdout.write(JSON.stringify(out));
+})();
+"""
+        lost, waiting, refused, used, withdrawn = json.loads(run_node(script))
+        self.assertEqual((lost, waiting), ([False, 0, "block", "123456", "123456"],) * 2)
+        self.assertEqual(refused[:4], [False, 0, "block", "123456"])
+        self.assertRegex(refused[4], r"192\.168\.1\.66.*others can still use")
+        self.assertEqual(used[:3], [True, 1, "none"])
+        self.assertEqual(withdrawn[:4], [True, 1, "block", ""])
+        self.assertRegex(withdrawn[4], r"192\.168\.1\.9.*no longer works")
+
+    def test_an_install_link_says_who_chose_its_name(self):
+        page = read(WEB, "templates", "index.html")
+        dialog = page[page.index('id="link-modal"'):]
+        self.assertIn("The name above was chosen by whoever made the link.", dialog[:dialog.index("answerLink(true)")])
+
+
 if __name__ == "__main__":
     unittest.main()

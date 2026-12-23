@@ -2,21 +2,23 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import html
 import ipaddress
 import json
 import mimetypes
 import os
 import queue
+import shutil
 import socket
-import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.parse
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 # Ensure repository root is in sys.path and package context is established
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -46,7 +48,7 @@ from .catalog.app_sources import BUILTIN as BUILTIN_SOURCE_IDS
 from .catalog.app_sources import AppSources, RepoCatalog, RepoUnavailable, app_origin, switch_refusal
 from .catalog.downloader import DownloadConflict, Downloader
 from .catalog.vrp_mirror import VrpMirror
-from .config import ANCHOR_DIR, Config, DATA_DIR, MIRROR_OFF, SettingsNotSaved, has_own_mirror, mirror_enabled
+from .config import ANCHOR_DIR, Config, DATA_DIR, MIRROR_OFF, SettingsNotSaved, mirror_enabled
 from .installer.artwork import image_extension
 from .installer import hand_tracking, placing, porting, release_script
 from .system import perf, power
@@ -76,6 +78,12 @@ from .system.steamos import (
 
 WEB_DIR = os.path.join(os.path.dirname(__file__), "web")
 MAX_BODY_BYTES = 4 * 1024 * 1024
+SEND_BYTES = 64 * 1024
+REQUEST_TIMEOUT = 30  # seconds in which nothing arrives, or a piece of SEND_BYTES does not get out: the client has gone
+UPLOAD_TIMEOUT = 300  # the same for an upload from a paired device: a phone's Wi-Fi may pause for a while
+MAX_CONNECTIONS = 128  # open at once from all other devices together, and from one of them; the headset has no limit
+MAX_CONNECTIONS_PER_DEVICE = 32
+LIVE_RECHECK = 5  # seconds after which Live View looks again whether its viewer is still paired
 
 # POSTs that act on one game and need its package, besides everything under /api/installed/ (see require_package).
 ONE_GAME_ROUTES = frozenset({
@@ -115,14 +123,20 @@ def is_trusted_host(host_header: str) -> bool:
         _local_names = frozenset({"localhost", node, f"{node}.local", socket.getfqdn().lower()})
     if host in _local_names:
         return True
-    # Names the owner added with `frameload allow-host`. That command runs in another process, so the
-    # file is read again here (only for names that are not this machine's own).
+    # Names the owner added with `frameload allow-host`. That command writes the file itself when it cannot reach this
+    # server, so the file is read again here (only for names that are not this machine's own).
     cfg = Config.get()
     cfg.load()
     return host in {str(h).lower() for h in cfg["server"].get("allowed_hosts", [])}
 
 
 class FrameLoadApiHandler(SimpleHTTPRequestHandler):
+    # Chromium checks its copy of the page (ETag) only when that came with HTTP/1.1. Every answer still ends its
+    # connection (end_headers).
+    protocol_version = "HTTP/1.1"
+    timeout = REQUEST_TIMEOUT
+    answered = False  # whether the headers of this request's answer are out
+
     def __init__(self, *args, **kwargs):
         self.app_sources = AppSources.get()
         self.downloader = Downloader.get()
@@ -156,9 +170,8 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
         if origin is not None:
             if urllib.parse.urlparse(origin).netloc.lower() != host.strip().lower():
                 return False
-        if self.command == "POST" and self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
-            return False
-        return True
+        # What a browser says about where a request comes from; other programs and older browsers do not send it.
+        return self.headers.get("Sec-Fetch-Site", "same-origin") in ("same-origin", "none")
 
     def client_is_local(self) -> bool:
         return access.is_loopback(self.client_address[0])
@@ -172,10 +185,56 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
 
     def authorized(self) -> bool:
         """The headset itself, or a device that was paired with a code shown on the headset."""
-        return self.client_is_local() or access.is_valid(self.session_token())
+        return self.client_is_local() or access.is_valid(self.session_token(), self.client_address[0])
 
     def do_HEAD(self) -> None:
-        self.do_GET()
+        self.answer(self.handle_head)
+
+    def do_GET(self) -> None:
+        self.answer(self.handle_get)
+
+    def do_POST(self) -> None:
+        self.answer(self.handle_post)
+
+    def answer(self, route: Callable[[], None]) -> None:
+        """Carries out a request. Whatever goes wrong in its route, the client gets an answer."""
+        self.answered = False
+        try:
+            route()
+        except SettingsNotSaved as e:  # from any route that changes a setting
+            self.send_json({"success": False, "error": str(e)}, status=HTTPStatus.INSUFFICIENT_STORAGE)
+        except Exception as e:
+            if self.answered and isinstance(e, (ConnectionError, TimeoutError)):
+                return  # the client has gone
+            traceback.print_exc()
+            if not self.answered:
+                self._headers_buffer = []  # of an answer the route had begun
+                self.send_json({"success": False, "error": "Something went wrong inside FrameLoad, so this was not "
+                                                           "finished. System > FrameLoad Log says what."},
+                               status=HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def handle_expect_100(self) -> bool:
+        self.wfile.write(b"HTTP/1.1 100 Continue\r\n\r\n")  # without end_headers: this is not the answer yet
+        return True
+
+    def end_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        # The dashboard is never shown inside another page.
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+        self.send_header("Connection", "close")
+        self.answered = True
+        super().end_headers()
+
+    def handle_head(self) -> None:
+        """The headers of a page or a file. The API has none to give: many of its GETs do some work."""
+        if not urllib.parse.urlparse(self.path).path.startswith("/api/"):
+            self.handle_get()
+            return
+        self.send_response(HTTPStatus.METHOD_NOT_ALLOWED)
+        self.send_header("Allow", "GET, POST")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def do_OPTIONS(self) -> None:
         # No CORS headers: cross-origin preflights fail, same-origin requests never send one.
@@ -183,7 +242,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def do_GET(self) -> None:
+    def handle_get(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         params = urllib.parse.parse_qs(parsed.query)
@@ -389,19 +448,19 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
   <rect x="220" y="820" width="160" height="32" rx="16" fill="rgba(255,255,255,0.05)"/>
   <text x="300" y="842" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="14" fill="rgba(255,255,255,0.6)" text-anchor="middle">FrameLoad</text>
 </svg>"""
-            try:
-                self.send_response(HTTPStatus.OK)
-                self.send_header("Content-Type", "image/svg+xml")
-                self.send_header("Cache-Control", "public, max-age=86400")
-                self.end_headers()
-                self.wfile.write(svg_content.encode("utf-8"))
-            except BrokenPipeError:
-                pass
+            # Not kept by the browser: the cover may arrive with the next sync.
+            self.send_body(svg_content.encode("utf-8"), "image/svg+xml", cache="no-cache")
         elif path == "/api/downloads":
             self.send_json({"tasks": self.downloader.get_all_tasks(), "pending_links": PendingLinks.all(),
                             "porting_job": porting.PortingJobs.active_id()})
         elif path == "/api/steam/status":
             self.send_json(steam_session.status())
+        elif path == "/api/access/code":
+            # Asked while the headset shows a code: whether it still works. Never the code itself.
+            if not self.client_is_local():
+                self.send_json({"error": "This can only be done on the headset."}, status=HTTPStatus.FORBIDDEN)
+                return
+            self.send_json(access.code_state())
         elif path == "/api/access/devices":
             port = self.server.server_address[1]
             self.send_json({"devices": access.devices(), "local": self.client_is_local(), "port": port,
@@ -638,37 +697,6 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 "auto_trigger": kb_cfg.get("auto_trigger", True),
                 "mode": kb_cfg.get("mode", "auto"),
             })
-        elif path == "/api/diagnostics/mirror":
-            if not mirror_enabled():
-                self.send_json({"success": False, "error": MIRROR_OFF}, status=HTTPStatus.CONFLICT)
-                return
-            if has_own_mirror():  # this checks FrameLoad's default mirror, which is not in use then
-                self.send_json({"success": False, "error": "You use a mirror of your own. Test it with Test Connection "
-                                                           "in System > Mirror Manager."}, status=HTTPStatus.CONFLICT)
-                return
-            base_url = "https://go.srcdl1.xyz"
-            api_key = "a329d018062813601d60cc6936a4f75ffde4a1ef38349a9973eb9720f9e8a457"
-            rclone = os.path.expanduser("~/.local/share/frameload/bin/rclone")
-            logs = []
-            
-            # Test rclone
-            cmd = [rclone, "size", ":http:/meta.7z", "--http-url", base_url, "--config", os.devnull, "--header", f"X-API-Key: {api_key}", "-vv"]
-            res = subprocess.run(cmd, capture_output=True, text=True)
-            logs.append("--- rclone size ---")
-            logs.append("Exit Code: " + str(res.returncode))
-            for line in res.stderr.splitlines():
-                if "ERROR" in line or "NOTICE" in line or "403" in line or "success" in line.lower():
-                    logs.append(line)
-            
-            # Test curl
-            logs.append("\\n--- curl test ---")
-            curl_cmd = ["curl", "-I", f"{base_url}/meta.7z", "-H", f"X-API-Key: {api_key}", "-A", "rclone/v1.72.1", "-s", "-m", "10"]
-            c_res = subprocess.run(curl_cmd, capture_output=True, text=True)
-            logs.append("Exit Code: " + str(c_res.returncode))
-            logs.append(c_res.stdout)
-            logs.append(c_res.stderr)
-            
-            self.send_json({"success": True, "logs": "\\n".join(logs)})
         elif path == "/" or path == "/index.html":
             self.serve_index()
         elif path == "/live":
@@ -686,12 +714,6 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             self.serve_file(static_file, mime or "application/octet-stream")
         else:
             self.send_error(HTTPStatus.NOT_FOUND)
-
-    def do_POST(self) -> None:
-        try:
-            self.handle_post()
-        except SettingsNotSaved as e:  # from any route that changes a setting
-            self.send_json({"success": False, "error": str(e)}, status=HTTPStatus.INSUFFICIENT_STORAGE)
 
     def require_package(self, path: str, body: Dict[str, Any]) -> bool:
         """A request that acts on one game has to name it. Without a package nothing is done and the answer is 400."""
@@ -722,13 +744,18 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             self.discard_body()
             self.send_json({"error": "pairing_required"}, status=HTTPStatus.UNAUTHORIZED)
             return
-        body = self.read_json_body()
+        body = self.read_json_body(1024 if path == "/api/pair" else MAX_BODY_BYTES)
         if body is None:
             return
         if path == "/api/pair":
-            token = access.redeem(str(body.get("code", "")), str(body.get("label", "")))
+            try:
+                token = access.redeem(str(body.get("code", "")), str(body.get("label", "")), self.client_address[0])
+            except OSError:
+                self.send_json({"error": "The headset could not save this. Free some space on its drive, then try again."},
+                               status=HTTPStatus.INSUFFICIENT_STORAGE)
+                return
             if not token:
-                time.sleep(0.6)  # slows guessing; the code is withdrawn after a few wrong tries anyway
+                time.sleep(0.6)  # slows guessing; after a few wrong tries this device has to wait for the next code anyway
                 self.send_json({"error": "That code is wrong or has expired. Get a new one on the headset."},
                                status=HTTPStatus.FORBIDDEN)
                 return
@@ -748,10 +775,17 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
         if not self.require_package(path, body):
             return
 
-        if path in ("/api/access/code", "/api/access/revoke"):
-            # Only someone at the headset can let another device in or remove one.
+        if path in ("/api/access/code", "/api/access/revoke", "/api/access/hosts"):
+            # Only someone at the headset can let another device in or remove one, or trust another host name.
             if not self.client_is_local():
                 self.send_json({"error": "This can only be done on the headset."}, status=HTTPStatus.FORBIDDEN)
+            elif path == "/api/access/hosts":  # `frameload allow-host`
+                name = body.get("name")
+                try:
+                    hosts = access.allow_host(name if isinstance(name, str) else "", body.get("remove") is True)
+                    self.send_json({"success": True, "hosts": hosts})
+                except ValueError as e:
+                    self.send_json({"success": False, "error": str(e)}, status=HTTPStatus.BAD_REQUEST)
             elif path == "/api/access/code":
                 self.send_json(access.new_code())
             elif body.get("id") and isinstance(body["id"], str):
@@ -808,16 +842,25 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 answer["message"] = MIRROR_OFF
             self.send_json(answer)
         elif path == "/api/mirrors/enabled":
-            # The VR game mirror is off until the player turns it on (System > Mirror Manager).
+            # The VR game mirror is off until the player turns it on (System > Mirror Manager). Like an app source, only
+            # someone at the headset can add it; anyone may turn it off.
             if not isinstance(body.get("enabled"), bool):
                 self.send_json({"error": "enabled must be true or false"}, status=HTTPStatus.BAD_REQUEST)
+                return
+            if body["enabled"] and not self.client_is_local():
+                self.send_json({"error": "The VR game mirror can only be turned on at the headset itself."},
+                               status=HTTPStatus.FORBIDDEN)
                 return
             warning = self.mirror.set_enabled(body["enabled"])
             canceled = 0 if body["enabled"] else self.downloader.cancel_mirror_tasks()
             self.send_json({"success": True, "enabled": mirror_enabled(), "canceled_downloads": canceled,
                             "saved": not warning, "message": warning})
         elif path == "/api/mirrors/apply":
-            # Accept a vrp-public.json dict with baseUri + password
+            # Accept a vrp-public.json dict with baseUri + password, at the headset only: this turns the mirror on
+            if not self.client_is_local():
+                self.send_json({"error": "A mirror config can only be applied at the headset itself."},
+                               status=HTTPStatus.FORBIDDEN)
+                return
             config_json = body.get("config", body)  # supports {config:{...}} or direct
             if isinstance(config_json, str):
                 try:
@@ -838,59 +881,6 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             messages = []
             ok = self.mirror.install_rclone(lambda m: messages.append(m))
             self.send_json({"success": ok, "messages": messages})
-        elif path == "/api/config/mirror":  # Legacy endpoint kept for compatibility
-            base_url = body.get("base_url", "").strip()
-            password = body.get("password", "").strip()
-            result = self.mirror.apply_mirror_config({"baseUri": base_url, "password": password})
-            self.send_json(result)
-        elif path == "/api/catalog/import":
-            if not mirror_enabled():  # the list's games can only be downloaded from a mirror
-                self.send_json({"error": MIRROR_OFF}, status=HTTPStatus.CONFLICT)
-                return
-            content = body.get("content", "")
-            format_type = body.get("format", "gamelist")
-            if format_type == "json":
-                try:
-                    data = json.loads(content)
-                    if isinstance(data, list):
-                        new_games = []
-                        for item in data:
-                            if isinstance(item, dict):
-                                g = CatalogGame(
-                                    name=item["name"],
-                                    release_name=item["release_name"],
-                                    package_name=item["package_name"],
-                                    version_code=str(item.get("version_code", "1")),
-                                    last_updated=item.get("last_updated", ""),
-                                    size_bytes=int(item.get("size_bytes", 0)),
-                                    id=item.get("id", ""),
-                                    thumbnail_url=item.get("thumbnail_url", ""),
-                                    kind=item.get("kind", "quest")
-                                )
-                                new_games.append(g)
-                        if new_games:
-                            self.mirror.games = new_games
-                            self.mirror.games_by_id = {g.id: g for g in new_games}
-                            self.mirror.games_by_pkg = {g.package_name: g for g in new_games}
-                            self.mirror.save_cache()
-                            self.send_json({"success": True, "total_games": len(self.mirror.games)})
-                            return
-                    elif isinstance(data, dict) and "baseUri" in data:
-                        self.mirror.base_url = data["baseUri"].rstrip("/")
-                        if "password" in data:
-                            b64 = data["password"]
-                            self.mirror.password = base64.b64decode(b64).decode("utf-8", errors="replace") if b64 else ""
-                        self.send_json({"success": True, "base_url": self.mirror.base_url})
-                        return
-                    self.send_json({"error": "Unsupported JSON format"}, status=HTTPStatus.BAD_REQUEST)
-                except Exception as e:
-                    self.send_json({"error": f"Invalid JSON: {e}"}, status=HTTPStatus.BAD_REQUEST)
-            else:
-                gamelist_path = os.path.join(DATA_DIR, "VRP-GameList.txt")
-                with open(gamelist_path, "w", encoding="utf-8") as f:
-                    f.write(content)
-                success = self.mirror.parse_gamelist_file(gamelist_path)
-                self.send_json({"success": success, "total_games": len(self.mirror.games)})
         elif path == "/api/downloads/queue":
             game_id = str(body.get("game_id", ""))
             device_id = body.get("device_id")
@@ -1302,7 +1292,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             success = install_lepton_request()
             self.send_json({"success": success})
         elif path == "/api/system/keyboard":
-            action = body.get("action", "show")
+            action = body.get("action")
             auto_trigger = body.get("auto_trigger")
             mode = body.get("mode")
 
@@ -1316,12 +1306,18 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                         kb_cfg["mode"] = str(mode)
                     cfg["keyboard"] = kb_cfg
 
-            from .system.steamos import trigger_steam_keyboard
-            res = trigger_steam_keyboard(action=action)
-            self.send_json(res)
+            if action in ("show", "hide"):
+                from .system.steamos import trigger_steam_keyboard
+                self.send_json(trigger_steam_keyboard(action=action))
+            else:  # only the settings: the keyboard stays as it is
+                kb_cfg = Config.get().get("keyboard", {})
+                self.send_json({"success": True, "auto_trigger": kb_cfg.get("auto_trigger", True),
+                                "mode": kb_cfg.get("mode", "auto")})
         elif path == "/api/system/fix_keyring":
-            fixes = ensure_host_podman_fixes()
-            self.send_json({"success": True, "fixes": fixes})
+            try:
+                self.send_json({"success": True, "fixes": ensure_host_podman_fixes(strict=True)})
+            except ValueError as e:
+                self.send_json({"success": False, "error": str(e)})
         elif path == "/api/system/uninstall-app":
             confirm = body.get("confirm", "")
             if confirm != "UNINSTALL":
@@ -1330,21 +1326,18 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             purge_games = bool(body.get("purge_games", False))
             keep_backups = bool(body.get("keep_backups", False))
 
-            def _deferred_uninstall():
-                time.sleep(1.0)
-                # This server runs inside frameload.service: the uninstaller stops it as its very last step.
-                # The page has gone by then, so what was kept (a game whose backup failed, keys that could
-                # not be copied) goes to the service's journal.
+            # This server runs inside frameload.service, so the service is stopped only when the answer is out.
+            try:
                 summary = Uninstaller.uninstall_frameload_app(purge_games=purge_games, keep_backups=keep_backups,
                                                               stop_service_last=True)
-                print("[FrameLoad] Uninstalled: " + json.dumps(summary), flush=True)
-                os._exit(0)
-
-            threading.Thread(target=_deferred_uninstall, daemon=True).start()
-            self.send_json({
-                "success": True,
-                "message": "FrameLoad uninstallation initiated. The daemon is shutting down and all traces are being removed."
-            })
+            except Exception as e:
+                traceback.print_exc()
+                self.send_json({"success": False, "error": f"FrameLoad could not be removed completely: {e}"},
+                               status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                return
+            print("[FrameLoad] Uninstalled: " + json.dumps(summary), flush=True)
+            self.send_json({"success": True, "summary": summary})
+            threading.Thread(target=end_after_uninstall, daemon=True).start()
         else:  # /api/config too: it is only read here, and each setting that can be changed has its own route
             self.send_error(HTTPStatus.NOT_FOUND)
 
@@ -1386,7 +1379,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
         except Exception as e:  # a connection that broke off mid-way, and the like
             self.send_json({"error": f"The repository could not be read: {e}"}, status=HTTPStatus.BAD_GATEWAY)
 
-    def read_json_body(self) -> Optional[Dict[str, Any]]:
+    def read_json_body(self, limit: int = MAX_BODY_BYTES) -> Optional[Dict[str, Any]]:
         """The request's JSON object; {} for a request without a body. A body that is too large, was cut off or
         is not a JSON object is answered here and gives None: taken as {}, it would ask for something else."""
         try:
@@ -1397,7 +1390,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             length = -1
         if length == 0:
             return {}
-        if length > MAX_BODY_BYTES:
+        if length > limit:
             self.discard_body()
             self.send_json({"error": "This request is too large."}, status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
             return None
@@ -1419,6 +1412,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             self.discard_body()
             self.send_json({"error": "pairing_required"}, status=HTTPStatus.UNAUTHORIZED)
             return
+        self.connection.settimeout(UPLOAD_TIMEOUT)
         try:
             length = int(self.headers.get("Content-Length", 0))
             result = file_manager.receive_upload(
@@ -1428,8 +1422,10 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             self.discard_body()  # refused before any of it was read
             self.send_json({"error": str(e)}, status=HTTPStatus.BAD_REQUEST)
         except OSError as e:
-            self.close_connection = True  # part of the body may still be unread
-            self.send_json({"error": str(e)}, status=HTTPStatus.INSUFFICIENT_STORAGE)
+            if isinstance(e, (ConnectionError, TimeoutError)):
+                self.send_json({"error": "The upload was interrupted. Send the file again."}, status=HTTPStatus.BAD_REQUEST)
+            else:
+                self.send_json({"error": str(e)}, status=HTTPStatus.INSUFFICIENT_STORAGE)
 
     def serve_index(self, template: str = "index.html") -> None:
         """The dashboard (or the Live View), already in the saved look, so it does not flash the default one first."""
@@ -1441,16 +1437,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
         if not self.client_is_local():  # a paired PC or phone: it gets what only makes sense away from the headset
             page = page.replace('<html lang="en"', '<html lang="en" data-remote="1"', 1)
         body = page.encode("utf-8")
-        try:
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-cache")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
-            self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        self.send_checked(f'"{hashlib.sha256(body).hexdigest()[:32]}"', lambda: body, "text/html; charset=utf-8")
 
     def discard_body(self, limit: int = 4 * 1024 * 1024) -> None:
         """Reads a refused request's body, so the client gets the answer rather than a reset
@@ -1462,41 +1449,48 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             length = 0
         if 0 < length <= limit:
             try:
-                self.rfile.read(length)
+                while length > 0 and (piece := self.rfile.read(min(length, SEND_BYTES))):
+                    length -= len(piece)
             except OSError:
                 pass
         elif length > limit:
             self.close_connection = True
 
-    def send_json(self, data: Any, status: HTTPStatus = HTTPStatus.OK, headers: Optional[Dict[str, str]] = None) -> None:
+    def send_body(self, body: bytes, content_type: str, status: HTTPStatus = HTTPStatus.OK, cache: str = "no-store",
+                  headers: Optional[Dict[str, str]] = None) -> None:
+        """A whole answer; a HEAD request gets it without the body."""
         try:
-            body = json.dumps(data).encode("utf-8")
             self.send_response(status)
             for name, value in (headers or {}).items():
                 self.send_header(name, value)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", cache)
             self.end_headers()
-            self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+            if self.command != "HEAD":
+                for start in range(0, len(body), SEND_BYTES):  # in pieces: the timeout counts for each of them
+                    self.wfile.write(body[start:start + SEND_BYTES])
+        except (ConnectionError, TimeoutError):
+            pass  # the client has gone
+
+    def send_checked(self, tag: str, read: Callable[[], bytes], content_type: str) -> None:
+        """A page or a file. The browser keeps it, but asks with every use whether tag is still the current one."""
+        known = [t.strip().removeprefix("W/") for t in self.headers.get("If-None-Match", "").split(",")]
+        if tag not in known:
+            self.send_body(read(), content_type, cache="no-cache", headers={"ETag": tag})
+            return
+        self.send_response(HTTPStatus.NOT_MODIFIED)
+        self.send_header("ETag", tag)
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+
+    def send_json(self, data: Any, status: HTTPStatus = HTTPStatus.OK, headers: Optional[Dict[str, str]] = None) -> None:
+        self.send_body(json.dumps(data).encode("utf-8"), "application/json; charset=utf-8", status, headers=headers)
 
     def send_text(self, text: str, filename: str) -> None:
         """A plain-text download (a session report)."""
-        body = text.encode("utf-8")
-        try:
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
-            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
-            self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        self.send_body(text.encode("utf-8"), "text/plain; charset=utf-8",
+                       headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
     def stream_live(self, quality: str) -> None:
         """Fragmented MP4 of the headset view for as long as the viewer stays (system/livestream.py)."""
@@ -1514,14 +1508,18 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             self.send_header("Content-Type", "video/mp4")
             self.send_header("X-Codecs", LiveStream.status().get("codecs") or "")
             self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             for chunk in [init] + gop:
                 self.wfile.write(chunk)
+            checked = time.monotonic()
             while True:
                 chunk = feed.get(timeout=30)
                 if chunk is None:
                     break
+                if time.monotonic() - checked > LIVE_RECHECK:
+                    if not self.authorized():  # the device was removed on the headset
+                        break
+                    checked = time.monotonic()
                 self.wfile.write(chunk)
         except (BrokenPipeError, ConnectionResetError, OSError, queue.Empty):
             pass
@@ -1529,22 +1527,14 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             LiveStream.unsubscribe(feed)
 
     def serve_file(self, file_path: str, content_type: str) -> None:
-        try:
-            with open(file_path, "rb") as f:
-                content = f.read()
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(content)))
-            self.send_header("Cache-Control", "no-cache")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
-            self.wfile.write(content)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
-        except Exception as e:
-            self.send_error(HTTPStatus.INTERNAL_SERVER_ERROR, str(e))
+        with open(file_path, "rb") as f:
+            info = os.fstat(f.fileno())
+            tag = f'"{info.st_mtime_ns:x}-{info.st_ctime_ns:x}-{info.st_size:x}"'
+            self.send_checked(tag, f.read, content_type)
 
     def log_error(self, format: str, *args: Any) -> None:
+        if format.startswith("Request timed out"):
+            return  # browsers open connections ahead and may never use them
         msg = format % args if args else format
         sys.stderr.write(f"{RED}✖ [HTTP Error] {msg}{RESET}\n")
 
@@ -1562,6 +1552,31 @@ class FrameLoadHTTPServer(ThreadingHTTPServer):
     # connections let some of them be dropped or reset (seen on Windows as stalled or reset loads).
     request_queue_size = 64
     daemon_threads = True
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self._remote: Dict[Any, str] = {}  # open connections of other devices -> their address
+        self._remote_lock = threading.Lock()
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        """Every connection takes a thread and a file, and the system gives FrameLoad about 1,000 files: other devices
+        get only so many at once, so the headset can always reach it."""
+        address = client_address[0]
+        if not access.is_loopback(address):
+            with self._remote_lock:
+                open_now = list(self._remote.values())
+                full = len(open_now) >= MAX_CONNECTIONS or open_now.count(address) >= MAX_CONNECTIONS_PER_DEVICE
+                if not full:
+                    self._remote[request] = address
+            if full:
+                self.shutdown_request(request)
+                return
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request: Any) -> None:
+        with self._remote_lock:
+            self._remote.pop(request, None)
+        super().shutdown_request(request)
 
 
 SKINS = ("a", "b", "c", "d", "e", "f")  # static/css/skins/<id>.css; "a" (Big Picture) is the default
@@ -1590,6 +1605,12 @@ def refresh_keep_awake(downloader: Any) -> None:
         power.KeepAwake.update(power.busy_reason(downloader) if keep_awake_while_busy() else "")
     except Exception as e:
         print(f"[FrameLoad] Keep-awake check failed: {e}")
+
+
+def end_after_uninstall() -> None:
+    time.sleep(1)  # the answer has to get out first
+    Uninstaller.stop_own_service()
+    os._exit(0)
 
 
 def change_error(e: Exception) -> HTTPStatus:
@@ -1665,10 +1686,11 @@ def on_download_complete(task) -> None:
 
 
 def run_server(host: str = "0.0.0.0", port: int = 5050) -> None:
-    # A log line with a character the console cannot encode must not take the server down.
+    # A log line with a character the console cannot encode must not take the server down, and the last lines before
+    # an end have to be in the log.
     for stream in (sys.stdout, sys.stderr):
         try:
-            stream.reconfigure(errors="replace")
+            stream.reconfigure(errors="replace", line_buffering=True)
         except (AttributeError, ValueError):
             pass
 
@@ -1700,6 +1722,8 @@ def run_server(host: str = "0.0.0.0", port: int = 5050) -> None:
         print(f"{YELLOW}[FrameLoad] config.json: porting.frameport_cli ({ignored_frameport_command()}) is not used any more. "
               f"If you set it yourself, rename it to porting.frameport_command.{RESET}")
     file_manager.clean_stale_uploads()
+    if shutil.which("podman"):  # Lepton's containers run under rootless podman
+        ensure_host_podman_fixes()
 
     def record_missed_sessions() -> None:
         """Sessions that ended while FrameLoad was not running, and ones the headset's restart cut off."""

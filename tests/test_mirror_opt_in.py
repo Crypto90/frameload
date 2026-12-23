@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import sys
 import tempfile
 import threading
@@ -34,6 +35,20 @@ GAME = {"name": "Test Game", "release_name": "Test Game v1+1.0", "package_name":
 CUSTOM = {"baseUri": "https://mirror.example.net/", "password": "c2VjcmV0"}
 GAMELIST = "Name;Release;Package;Version;Updated;Size\nSynced Game;Synced Game v1;com.synced.game;1;2026-10-01;5\n"
 WEB = os.path.join(os.path.dirname(config_module.__file__), "web")
+
+
+real_getaddrinfo = socket.getaddrinfo
+
+
+def getaddrinfo(host, port, *args, **kwargs):
+    """No name server in these tests: a mirror's name is on the internet, one under home.arpa is in the local network."""
+    if host.endswith("example.net"):
+        host = "93.184.216.34"
+    elif host.endswith("home.arpa"):
+        host = "192.168.1.9"
+    elif host.endswith("example.org"):
+        raise socket.gaierror("Name or service not known")
+    return real_getaddrinfo(host, port, *args, **kwargs)
 
 
 class MirrorCase(unittest.TestCase):
@@ -62,7 +77,7 @@ class MirrorCase(unittest.TestCase):
                               ("frameload.catalog.vrp_mirror.DATA_DIR", self.tmp),
                               ("frameload.catalog.vrp_mirror.CATALOG_CACHE_FILE", self.cache),
                               ("frameload.catalog.vrp_mirror.GAMELIST_FILE", os.path.join(self.tmp, "VRP-GameList.txt")),
-                              ("urllib.request.urlopen", refuse)):
+                              ("socket.getaddrinfo", getaddrinfo), ("urllib.request.urlopen", refuse)):
             self.patch(target, value)
         for name in ("rclone_available", "install_rclone", "fetch_meta_archive", "download_game_directory",
                      "test_connection"):
@@ -310,16 +325,19 @@ class TestNothingIsContactedWhileOff(MirrorCase):
     def test_the_command_line(self):
         for command in (["sync"], ["search", "game"]):
             said = io.StringIO()
-            with patch("sys.argv", ["frameload", *command]), redirect_stdout(said), redirect_stderr(said):
+            with patch("sys.argv", ["frameload", *command]), redirect_stdout(said), redirect_stderr(said), \
+                    self.assertRaises(SystemExit) as end:
                 cli.main()
+            self.assertEqual(end.exception.code, 1)
             self.assertIn("mirror is off", said.getvalue(), command)
         self.assertEqual(self.contacted, [])
 
     def test_a_link_cannot_sync_or_enable_it(self):
-        result = ProtocolHandler.handle_url("frameload://sync")
-        self.assertFalse(result["success"])
-        self.assertIn("off", result["error"])
-        self.assertFalse(mirror_enabled())
+        for on in (False, True):  # not even while it is on: a web page can open a link
+            self.config.raw["mirrors"]["enabled"] = on
+            result = ProtocolHandler.handle_url("frameload://sync")
+            self.assertEqual((result["success"], result["error"]), (False, "Unknown action: sync"))
+            self.assertEqual(mirror_enabled(), on)
         self.assertEqual(self.contacted, [])
 
     def test_a_queued_download_is_refused(self):
@@ -444,17 +462,59 @@ class TestApi(MirrorCase):
         self.assertFalse(mirror_enabled())
 
     def test_endpoints_that_reach_the_mirror_refuse_while_it_is_off(self):
-        with patch("frameload.server.subprocess.run") as run:
-            self.assertEqual(self.call("GET", "/api/diagnostics/mirror")[0], 409)
-            self.config.raw["mirrors"].update(enabled=True, custom_mirrors=[{"base_uri": "https://mirror.example.net"}])
-            self.assertEqual(self.call("GET", "/api/diagnostics/mirror")[0], 409)  # it checks the default mirror
-            self.config.raw["mirrors"].update(enabled=None, custom_mirrors=[])
-            run.assert_not_called()
         sync = self.call("POST", "/api/catalog/sync", {"kind": "vr"})[1]
         self.assertEqual((sync["success"], "off" in sync["message"]), (False, True))
-        self.assertEqual(self.call("POST", "/api/catalog/import", {"format": "json", "content": json.dumps(CUSTOM)})[0], 409)
         self.assertEqual(self.call("POST", "/api/downloads/queue", {"game_id": "g1"})[0], 404)
         self.assertEqual(self.contacted, [])
+
+    def test_only_the_headset_turns_it_on(self):
+        """Any paired device may turn it off, but only someone at the headset can turn it on or choose its address."""
+        with patch.object(server_module.FrameLoadApiHandler, "client_is_local", return_value=False), \
+                patch.object(server_module.FrameLoadApiHandler, "authorized", return_value=True):
+            for path, body in (("/api/mirrors/enabled", {"enabled": True}), ("/api/mirrors/apply", CUSTOM),
+                               ("/api/mirrors/apply", {"config": CUSTOM})):
+                status, answer = self.call("POST", path, body)
+                self.assertEqual((status, "headset itself" in answer["error"]), (403, True), path)
+            self.assertFalse(mirror_enabled() or config_module.has_own_mirror())
+            for path, body in (("/api/mirrors/enabled", {"enabled": False}), ("/api/mirrors/clear", {})):
+                self.config.raw["mirrors"]["enabled"] = True
+                self.assertEqual(self.call("POST", path, body)[0], 200)
+                self.assertFalse(mirror_enabled())
+        self.assertTrue(self.call("POST", "/api/mirrors/apply", {"config": CUSTOM})[1]["success"])
+        self.assertTrue(mirror_enabled())
+
+    def test_a_config_needs_an_https_address_on_the_internet(self):
+        before = copy.deepcopy(self.config.raw["mirrors"])
+        for address in ("http://mirror.example.net", "https://127.0.0.1:8080", "https://192.168.1.5/", "https://[::1]/",
+                        "https://nas.home.arpa/", "https://me:pw@mirror.example.net/", "https://nowhere.example.org/",
+                        "file:///etc", "mirror.example.net", "https://", "https://mirror.example.net:x/", "", "  ", None, 5):
+            status, answer = self.call("POST", "/api/mirrors/apply", {"config": {"baseUri": address, "password": "x"}})
+            self.assertEqual((status, answer["success"]), (200, False), address)
+            self.assertTrue(answer["error"], address)
+        for config in ([], "[]", "no JSON", 5, None):
+            self.assertFalse(self.call("POST", "/api/mirrors/apply", {"config": config})[1]["success"], config)
+        self.assertEqual(self.config.raw["mirrors"], before)
+        self.assertEqual(self.call("POST", "/api/mirrors/apply", {"baseUri": " https://mirror.example.net:8443/vr/ "})[1]["base_url"],
+                         "https://mirror.example.net:8443/vr")
+
+    def test_a_config_from_before_that_rule_still_works(self):
+        self.config.raw["mirrors"]["custom_mirrors"] = [{"base_uri": "http://nas.home.arpa/vr", "password": "x"}]
+        self.assertTrue(mirror_enabled())
+        self.assertEqual(VrpMirror().base_url, "http://nas.home.arpa/vr")
+
+    def test_routes_that_nothing_used_are_gone(self):
+        self.assertEqual(self.status("GET", "/api/diagnostics/mirror"), 404)
+        self.assertEqual(self.status("POST", "/api/catalog/import", {"content": GAMELIST}), 404)
+        self.assertEqual(self.status("POST", "/api/config/mirror", {"base_url": CUSTOM["baseUri"], "password": "x"}), 404)
+        self.assertFalse(config_module.has_own_mirror())
+
+    def status(self, method, path, body=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request(method, path, json.dumps(body) if body is not None else None, {"Content-Type": "application/json"})
+            return conn.getresponse().status
+        finally:
+            conn.close()
 
     def test_turning_it_off_cancels_only_downloads_from_the_mirror(self):
         downloader = Downloader.get()
@@ -491,6 +551,18 @@ class TestDashboard(unittest.TestCase):
         native = [line.strip() for line in script.splitlines()
                   if re.search(r"(?<![\w.])(window\.)?(confirm|alert|prompt)\(", line) and not line.strip().startswith("//")]
         self.assertEqual(len(native), 1, native)
+
+    def test_a_paired_device_is_told_that_the_headset_turns_it_on(self):
+        with open(os.path.join(WEB, "templates", "index.html"), encoding="utf-8") as f:
+            page = f.read()
+        for text in ("The mirror can only be turned on at the headset itself.", "A mirror config can only be applied at the headset itself."):
+            self.assertRegex(page, r'<p class="[^"]*\bremote-only"[^>]*>' + re.escape(text))
+        self.assertRegex(page, r'<button class="[^"]*\bheadset-only" onclick="applyMirrorConfig\(\)"')
+        form = page.index('<div class="headset-only"')
+        self.assertLess(form, page.index('id="mirror-config-input"'))
+        self.assertNotIn("</div>", page[form:page.index('id="mirror-config-input"')])  # so the field is inside of it
+        with open(os.path.join(WEB, "static", "css", "style.css"), encoding="utf-8") as f:
+            self.assertIn('html[data-remote="1"] .headset-only { display: none !important; }', f.read())
 
 
 if __name__ == "__main__":

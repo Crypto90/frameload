@@ -234,6 +234,26 @@ class TestViewers(unittest.TestCase):
             self.wait_until(lambda: self.procs[-1].poll() is not None)
             self.wait_until(lambda: len(gone) == 2)  # both server threads are done, the stuck one after its time limit
 
+    def test_a_removed_device_sees_nothing_more(self):
+        from frameload.system import access
+        server = FrameLoadHTTPServer(("127.0.0.1", 0), FrameLoadApiHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with patch.object(access, "PAIRED_FILE", os.path.join(self.tmp, "paired.json")), \
+                patch.object(FrameLoadApiHandler, "client_is_local", return_value=False), \
+                patch("frameload.server.LIVE_RECHECK", 0.2):
+            token = access.redeem(access.new_code()["code"], "Phone")
+            request = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/api/live/stream?quality=720p",
+                                             headers={"Cookie": f"{access.COOKIE_NAME}={token}"})
+            with urllib.request.urlopen(request, timeout=10) as phone:
+                started = time.time()
+                while time.time() - started < 0.6:  # it stays paired, so it goes on
+                    self.assertTrue(phone.read(len(self.fragment)))
+                access.revoke()
+                self.within(5, phone.read)  # up to the end, which comes now
+        self.assertTrue(live.LiveStream.status()["running"])  # other viewers would go on
+
 
 if __name__ == "__main__":
     unittest.main()

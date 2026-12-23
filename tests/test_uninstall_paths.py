@@ -172,15 +172,26 @@ class TestDashboardUninstall(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def test_service_is_disabled_first_and_stopped_last(self):
+    def test_service_is_disabled_first_and_stopped_only_when_the_page_has_its_answer(self):
         calls = []
         with patch("frameload.manager.uninstaller.subprocess.run", side_effect=lambda cmd, **kw: calls.append(cmd)), \
                 patch("frameload.installer.porting.backup_signing_keys", return_value=""):
             Uninstaller.uninstall_frameload_app(keep_backups=True, remove_install_dir=False, stop_service_last=True)
         systemctl = [c[2:] for c in calls if c[:2] == ["systemctl", "--user"]]
         self.assertEqual(systemctl[0], ["disable", "frameload.service"])
-        self.assertEqual(systemctl[-1], ["stop", "--no-block", "frameload.service"])
-        self.assertEqual(sum(1 for c in systemctl if c[0] == "stop"), 1)
+        self.assertNotIn("stop", [c[0] for c in systemctl])
+
+    def test_a_slow_systemctl_does_not_end_it_half_way(self):
+        unit = os.path.join(self.home, ".config", "systemd", "user", "frameload.service")
+        os.makedirs(os.path.dirname(unit))
+        open(unit, "w").close()
+        with patch("frameload.manager.uninstaller.subprocess.run", side_effect=subprocess.TimeoutExpired("systemctl", 5)), \
+                patch("frameload.installer.porting.backup_signing_keys", return_value=""):
+            res = Uninstaller.uninstall_frameload_app(remove_install_dir=False, stop_service_last=True)
+            Uninstaller.stop_own_service()
+        self.assertFalse(os.path.exists(unit))
+        self.assertTrue(res["data_purged"])
+        self.assertIn("timed out", " ".join(res["details"]))
 
     def test_keys_that_could_not_be_saved_are_not_deleted(self):
         with patch("frameload.manager.uninstaller.subprocess.run"), \
