@@ -1,5 +1,6 @@
 """Stop, when podman does not answer: never "stopped" or "not running" about a game that may still run."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import os
 import subprocess

@@ -1,0 +1,4 @@
+# Only for a folder that ended up inside the document root, which should be public/ alone (README.md).
+<FilesMatch "^(config.*\.php|README\.md|\..*)$">
+  Require all denied
+</FilesMatch>

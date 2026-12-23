@@ -1,6 +1,7 @@
 """The player's Steam library: what FrameLoad may change in shortcuts.vdf and the grid folder, and what it may not,
 also when several FrameLoad processes or Steam itself write at the same time."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import contextlib
 import json

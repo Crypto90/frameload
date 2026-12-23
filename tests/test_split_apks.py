@@ -1,5 +1,6 @@
 """Apps that come in parts (split APKs): never installed half, put together by FramePort where its tools are ready."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import json
 import os

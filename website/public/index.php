@@ -3,7 +3,7 @@ declare(strict_types=1);
 require __DIR__ . '/../app/bootstrap.php';
 require __DIR__ . '/../app/layout.php';
 
-$games = games_with_status();
+$games = list_games();
 $counts = array_fill_keys(array_keys(STATUSES), 0);
 $reports = 0;
 foreach ($games as $game) {
@@ -11,14 +11,14 @@ foreach ($games as $game) {
     $reports += $game['reports'];
 }
 
-page_start('FrameLoad', 'Install and play Quest games and Android apps on the Valve Steam Frame, entirely on the headset. Community compatibility list included.', 'compat');
+page_start('FrameLoad', 'Install and play the Quest games and Android apps you own on the Valve Steam Frame, entirely on the headset. With a compatibility list from players.', 'compat', '/');
 ?>
 <section class="hero">
   <div class="hero-bg" aria-hidden="true"><img src="/assets/img/hero.jpg" alt="" width="1376" height="768" fetchpriority="high"></div>
   <div class="wrap hero-inner">
     <p class="eyebrow">For the Valve Steam Frame</p>
     <h1>Your Quest library,<br><span class="grad">on the Steam Frame.</span></h1>
-    <p class="lead">FrameLoad installs, ports and launches Quest games and Android apps right inside the headset. No PC, no phone, no cable: browse, download and play from one window in VR.</p>
+    <p class="lead">FrameLoad installs, ports and launches the Quest games and Android apps you own, right inside the headset. No PC, no phone, no cable: install, tune and play from one window in VR.</p>
     <div class="hero-actions">
       <a class="btn btn-primary" href="#compatibility">See what runs</a>
       <a class="btn btn-ghost" href="#install">Install FrameLoad</a>
@@ -35,7 +35,7 @@ page_start('FrameLoad', 'Install and play Quest games and Android apps on the Va
   <article class="feature">
     <div class="feature-icon" aria-hidden="true">⬇</div>
     <h2>Install in the headset</h2>
-    <p>Browse the catalog, download and install with the controller. OBB data, install scripts and Steam artwork are handled for you.</p>
+    <p>Open the APK of a game you own, or pick a free app from F-Droid, and install it with the controller. Its data files and Steam artwork are handled for you.</p>
   </article>
   <article class="feature">
     <div class="feature-icon" aria-hidden="true">⚙</div>
@@ -53,7 +53,7 @@ page_start('FrameLoad', 'Install and play Quest games and Android apps on the Va
   <div class="section-head">
     <div>
       <h2>Compatibility list</h2>
-      <p class="muted">Tested by the FrameLoad team and rated from anonymous session reports of headsets that share them. Each headset's latest session counts once, from 24 hours after it was sent, and results show from <?= STATUS_MIN_HEADSETS ?> headsets on.</p>
+      <p class="muted">Tested by the FrameLoad team and rated from anonymous session reports of headsets that share them. Each headset's latest session counts once, from 24 hours after it was sent; one that ended normally within two minutes is only a short look and is passed over. Results show from <?= STATUS_MIN_HEADSETS ?> headsets on.</p>
     </div>
   </div>
 
@@ -92,7 +92,7 @@ page_start('FrameLoad', 'Install and play Quest games and Android apps on the Va
       <button type="button" class="sort" data-sort="reports">Reports</button>
     </div>
     <?php foreach ($games as $game): $settings = settings_text($game['settings']); ?>
-      <a class="row game" href="/game.php?package=<?= h(rawurlencode($game['package'])) ?>"
+      <a class="row game" href="<?= h(game_path($game['package'])) ?>"
          data-status="<?= h($game['status']) ?>" data-search="<?= h(strtolower($game['title'] . ' ' . $game['package'])) ?>"
          data-title="<?= h(strtolower($game['title'])) ?>" data-rank="<?= array_search($game['status'], array_keys(STATUSES), true) ?>"
          data-note="<?= h(strtolower($game['note'] ?: STATUSES[$game['status']]['blurb'])) ?>"
@@ -133,7 +133,7 @@ page_start('FrameLoad', 'Install and play Quest games and Android apps on the Va
         <code id="install-cmd"><?= h(INSTALL_COMMAND) ?></code>
         <button class="btn btn-small btn-primary" type="button" data-copy="#install-cmd">Copy</button>
       </div>
-      <p class="muted small">Then start FrameLoad from your Steam library. It updates itself from inside the headset.</p>
+      <p class="muted small">Then start FrameLoad from your Steam library. It updates itself from inside the headset. It comes with no games: bring the ones you own.</p>
     </div>
     <img class="install-shot" src="/assets/img/library.jpg" alt="FrameLoad's library view in the headset" width="1600" height="900" loading="lazy">
   </div>
@@ -141,6 +141,6 @@ page_start('FrameLoad', 'Install and play Quest games and Android apps on the Va
 
 <section class="share wrap">
   <h2>Help the list grow</h2>
-  <p class="muted">In FrameLoad, open <strong>System</strong> and turn on <strong>Share compatibility reports</strong>. After each session your headset sends the game (name, version, engine), when it ended and how long it ran, whether it showed its picture, its frame rate, how it ended, a fix FrameLoad made, its settings, whether it contains FrameBridge, and the versions of FrameLoad, SteamOS and Lepton, with a random id made on the headset; the game's icon goes along while the list has none. No name, account or log is sent. A report counts 24 hours after it was sent. Only results per game are published, and only once <?= STATUS_MIN_HEADSETS ?> headsets have reported it. The site keeps your headset's random id and your connection's address only as one-way hashes (the address just to stop abuse, for a day). The <a href="/api.php">reporting API</a> is open.</p>
+  <p class="muted">In FrameLoad, open <strong>System</strong> and turn on <strong>Share compatibility reports</strong>. After each session your headset sends the game (name, version, engine), when it ended and how long it ran, whether it showed its picture, its frame rate, how it ended, a fix FrameLoad made, its settings, whether it contains FrameBridge, and the versions of FrameLoad, SteamOS and Lepton, with a random id made on the headset; the game's icon goes along while the list has none. No name, account or log is sent. A report counts 24 hours after it was sent. Only results per game are published, and only once <?= STATUS_MIN_HEADSETS ?> headsets have reported it. The list keeps your headset's random id and your connection's address only as one-way hashes (the address just to stop abuse, for a day). As for every visit, the web server's own log has the address, for <?= max(1, (int)operator()['log_days']) ?> days. The <a href="/api.php">reporting API</a> is open.</p>
 </section>
 <?php page_end();

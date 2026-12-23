@@ -1,5 +1,6 @@
 """How the server answers: always, to nobody for ever, and without sending again what the browser has."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import http.client
 import json

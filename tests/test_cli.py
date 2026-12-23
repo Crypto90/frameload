@@ -1,5 +1,6 @@
 """The frameload command: which server it talks to, and that a failure is one for scripts too."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import io
 import json

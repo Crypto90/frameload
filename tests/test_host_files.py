@@ -1,5 +1,6 @@
 """Files FrameLoad shares with the system: podman's containers.conf, and the log of a server without systemd."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import os
 import re

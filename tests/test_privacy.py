@@ -1,5 +1,6 @@
 """redact(): what a report, an issue on GitHub or the printed self-test must not contain, and what must stay readable."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import os
 import sys

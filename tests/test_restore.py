@@ -1,6 +1,7 @@
 """Save backups: restoring gives exactly the state of the backup or changes nothing, what FrameLoad keeps by itself and
 for how long, and the dashboard's list."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import http.client
 import io

@@ -147,7 +147,6 @@ function overview(PDO $pdo): void
     $any = part('Icons to look at: icon-approve or icon-remove', $icons) || $any;
 
     $results = $settings = $used = [];
-    $derived = derived_settings($pdo);
     foreach ($games as $package => $game) {
         if ($game['curated'] !== null && $game['reports'] >= STATUS_MIN_HEADSETS
             && ($game['community'] !== $game['curated'] || $game['status'] !== $game['curated'])) {
@@ -159,11 +158,13 @@ function overview(PDO $pdo): void
             continue;
         }
         $team = team_settings($game['settings']);
-        if ($team && isset($derived[$package]) && $derived[$package]['settings'] != $team) {
-            $settings[] = sprintf('%s  "%s": team %s, reports %s', $package, $game['title'], values($team),
-                values($derived[$package]['settings']));
+        if ($team && $game['learnt'] !== null && $game['learnt'] != $team) {
+            $settings[] = sprintf('%s  "%s": team %s, reports %s', $package, $game['title'], values($team), values($game['learnt']));
         }
     }
+    $left = array_diff_key($games, list_with_room($games));
+    $any = part('Not on the list for lack of room, FrameLoad could not read a longer one: hide or block what should not be there',
+        array_map(fn($game) => "{$game['package']}  \"{$game['title']}\", {$game['reports']} headsets", $left)) || $any;
     $any = part("Reports that see a team result differently: test again, then change app/seed.php", $results) || $any;
     $any = part("Settings learnt from reports that differ from the team's: not used unless you put them into app/seed.php",
         $settings) || $any;
@@ -267,6 +268,7 @@ function main(array $args): int
         return 1;
     }
     if ($command === 'new') {
+        list_changed($pdo); // also what was changed in the database by hand shows from now on
         overview($pdo);
         return 0;
     }
@@ -289,17 +291,20 @@ function main(array $args): int
             return 1;
         }
         $pdo->prepare('UPDATE games SET title = ?, title_open = 0 WHERE package = ?')->execute([$title, $package]);
+        list_changed($pdo);
         say("$package: now \"$title\"");
         return 0;
     }
     $failed = 0;
     foreach ($args as $package) {
         try {
-            say("$package: " . decide($pdo, $command, $package));
+            $done = decide($pdo, $command, $package);
         } catch (RuntimeException $e) {
-            say("$package: " . $e->getMessage());
+            $done = $e->getMessage();
             $failed = 1;
         }
+        list_changed($pdo); // before the owner reads that it is done; a command that failed may have done a part
+        say("$package: $done");
     }
     return $failed;
 }

@@ -1,5 +1,6 @@
 """Mods and custom songs: where a zip's files land, and folders that belong to the game's container."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import os
 import stat

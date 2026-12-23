@@ -1,5 +1,6 @@
 """Windows and Linux programs: what is unpacked and started, which app it is, its launcher, and closing it."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import glob
 import json

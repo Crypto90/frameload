@@ -3,7 +3,7 @@ declare(strict_types=1);
 require __DIR__ . '/../app/bootstrap.php';
 require __DIR__ . '/../app/layout.php';
 
-$package = (string)($_GET['package'] ?? '');
+$package = text($_GET['package'] ?? '');
 $game = valid_package($package) ? (games_with_status([$package])[$package] ?? null) : null;
 if (!$game) {
     http_response_code(404);
@@ -14,7 +14,8 @@ if (!$game) {
 }
 
 $settings = settings_text($game['settings']);
-page_start($game['title'], "{$game['title']} on the Steam Frame: " . STATUSES[$game['status']]['label'] . '. ' . ($game['note'] ?: ''), 'compat');
+page_start($game['title'], "{$game['title']} on the Steam Frame: " . STATUSES[$game['status']]['label'] . '. ' . ($game['note'] ?: ''), 'compat',
+           game_path($package), icon_url($package) ?? '/assets/img/hero.jpg');
 ?>
 <section class="wrap game-page">
   <a class="back" href="/#compatibility">← Compatibility list</a>
@@ -35,7 +36,7 @@ page_start($game['title'], "{$game['title']} on the Steam Frame: " . STATUSES[$g
         <h3>Best settings</h3>
         <ul class="tags tags-block"><?php foreach ($settings as $s): ?><li class="tag"><?= h($s) ?></li><?php endforeach; ?></ul>
         <p class="muted"><?= $game['settings_source'] === 'reports'
-            ? 'Learnt from headsets\' reports: the settings at least ' . SETTINGS_MIN_HEADSETS . ' headsets played well with, for this game\'s newest version. FrameLoad applies them by itself, matched to the installed version.'
+            ? 'Learnt from headsets\' reports: the settings at least ' . SETTINGS_MIN_HEADSETS . ' headsets played well with, for this game\'s newest version that enough headsets played. FrameLoad applies them by itself, matched to the installed version.'
             : 'From the team\'s test. FrameLoad applies them by itself.' ?></p>
         <p class="muted small">Set them in FrameLoad: the game's page, then Settings.</p>
       <?php endif; ?>
@@ -57,7 +58,8 @@ page_start($game['title'], "{$game['title']} on the Steam Frame: " . STATUSES[$g
         </div>
         <p class="muted small"><?= $game['reports'] ?> headsets in the last 120 days<?= $game['fps'] ? ', about ' . $game['fps'] . ' fps' : '' ?>. Each report counts 24 hours after it was sent. <?= $game['curated'] !== null
             ? 'The team\'s test decides the status. It changes only once at least ' . TEAM_MIN_HEADSETS . ' headsets have reported another result.'
-            : 'They decide the status, and with ' . STATUS_MIN_HEADSETS . ' or more on the newest version, that version\'s alone.' ?></p>
+            : 'They decide the status' . ($game['status_version'] !== null ? ', those of version ' . h($game['status_version'])
+                . ' alone: the newest one that enough headsets played' : '') . '.' ?></p>
         <?php if (count($game['status_by_version']) > 1 || $game['status_version'] !== null): ?>
         <h3>By version</h3>
         <ul class="tags tags-block">
@@ -67,7 +69,7 @@ page_start($game['title'], "{$game['title']} on the Steam Frame: " . STATUSES[$g
         </ul>
         <?php endif; ?>
       <?php else: ?>
-        <p class="muted">Fewer than <?= STATUS_MIN_HEADSETS ?> headsets have reports of this game that count, so there are no results to show yet. Play it with <em>Share compatibility reports</em> turned on in FrameLoad, and your session counts here 24 hours after it was sent.</p>
+        <p class="muted">Fewer than <?= STATUS_MIN_HEADSETS ?> headsets have reports of this game that count, so there are no results to show yet. Play it for at least two minutes with <em>Share compatibility reports</em> turned on in FrameLoad, and your session counts here 24 hours after it was sent.</p>
       <?php endif; ?>
     </article>
   </div>
