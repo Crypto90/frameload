@@ -781,7 +781,7 @@ class TestUpdater(TempCase):
         with open(self.tarball(entries), "rb") as f:
             data = f.read()
         name = "frameload-v9.9.9-standalone.tar.gz"
-        status = {"latest_tag": "v9.9.9", "download_url": f"https://example.org/{name}",
+        status = {"checked": True, "latest_tag": "v9.9.9", "download_url": f"https://example.org/{name}",
                   "checksums_url": "https://example.org/SHA256SUMS"}
         sums = sums or f"{hashlib.sha256(data).hexdigest()}  {name}\n".encode()
         with patch.object(updates, "ROOT_DIR", root), patch.object(updates, "_fetch", return_value=sums), \
@@ -826,7 +826,7 @@ class TestUpdater(TempCase):
             self.assertFalse([n for n in os.listdir(root) if n.startswith(".")], why)
             self.restart.assert_not_called()
 
-        self.patch(updates.UpdateManager, "check_app_update", return_value={"latest_tag": "v9.9.9", "download_url": "x"})
+        self.patch(updates.UpdateManager, "check_app_update", return_value={"checked": True, "latest_tag": "v9.9.9", "download_url": "x"})
         self.patch(updates, "ROOT_DIR", root)
         self.assertFalse(updates.UpdateManager.perform_app_update()["success"])  # no checksums: refuse
 

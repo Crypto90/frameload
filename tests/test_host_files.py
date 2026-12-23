@@ -97,6 +97,14 @@ class TestServerLog(TempCase):
         self.assertEqual((answer["source"], answer["lines"]), ("server.log", ["old 1", "old 2", "new 1", "Main process exited"]))
         self.assertEqual(answer["lifecycle"], ["Main process exited"])
 
+        def systemd(cmd, main_pid=0):
+            return f"MainPID={main_pid}\n" if cmd[0] == "systemctl" else "" if "-k" in cmd else "what the service said\n"
+        with patch.object(applog, "SERVER_LOG", log):
+            with patch.object(applog, "_run", side_effect=systemd):  # this server was started without the service
+                self.assertEqual(applog.read()["lines"][-1], "Main process exited")
+            with patch.object(applog, "_run", side_effect=lambda cmd: systemd(cmd, os.getpid())):
+                self.assertEqual((applog.read()["source"], applog.read()["lines"]), ("journal", ["what the service said"]))
+
     @unittest.skipUnless(shutil.which("bash"), "needs bash")
     def test_a_restart_keeps_what_the_last_run_wrote(self):
         """run.sh's own lines, with a stand-in for the server."""

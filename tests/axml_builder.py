@@ -130,13 +130,15 @@ def manifest(package: str, *, version_code: int = 7, version_name: str = "1.2.3"
 def write_apk(path: str, manifest_node: Optional[Node] = None, libs: Iterable[str] = (), abi: str = "arm64-v8a",
               arsc: Optional[bytes] = None, raw_manifest: Optional[bytes] = None, **axml_options: Any) -> str:
     with zipfile.ZipFile(path, "w") as zf:
+        def add(name: str, data: bytes) -> None:
+            zf.writestr(zipfile.ZipInfo(name), data)  # without the time of day: the same APK twice has the same bytes
         if raw_manifest is not None:
-            zf.writestr("AndroidManifest.xml", raw_manifest)
+            add("AndroidManifest.xml", raw_manifest)
         elif manifest_node is not None:
-            zf.writestr("AndroidManifest.xml", build_axml(manifest_node, **axml_options))
+            add("AndroidManifest.xml", build_axml(manifest_node, **axml_options))
         if arsc is not None:
-            zf.writestr("resources.arsc", arsc)
+            add("resources.arsc", arsc)
         for lib in libs:
-            zf.writestr(f"lib/{abi}/{lib}", b"\x7fELF")
-        zf.writestr("classes.dex", b"dex")
+            add(f"lib/{abi}/{lib}", b"\x7fELF")
+        add("classes.dex", b"dex")
     return path

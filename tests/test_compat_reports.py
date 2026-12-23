@@ -64,7 +64,8 @@ class TestCompatReports(unittest.TestCase):
 
         for p in (patch.object(compat_reports.Config, "get", return_value=self.config),
                   patch.object(compat_reports, "_urlopen", side_effect=urlopen),
-                  patch.object(compat_reports, "CACHE_FILE", os.path.join(self.tmp, "compat_list.json"))):
+                  patch.object(compat_reports, "CACHE_FILE", os.path.join(self.tmp, "compat_list.json")),
+                  patch.object(compat_reports, "UNSENT_FILE", os.path.join(self.tmp, "unsent.json"))):
             p.start()
             self.addCleanup(p.stop)
 
@@ -79,7 +80,7 @@ class TestCompatReports(unittest.TestCase):
             self.assertIn(said, last["error"])
             self.assertNotIn(never, last["error"])
 
-    def test_rating_matches_the_website(self):
+    def test_what_a_session_is_rated(self):  # test_website.py compares the rule with the website's
         self.assertEqual(compat_reports.rating(record()), "working")
         self.assertEqual(compat_reports.rating(record(duration=40)), "partial")
         self.assertEqual(compat_reports.rating(record(auto_fix="foveation_off")), "partial")
@@ -141,17 +142,19 @@ class TestCompatReports(unittest.TestCase):
             body = compat_reports.payload(record(outcome="gpu_hang", settings={"foveation": "gaze", "gpu_driver": "default"}), dep)
         self.assertEqual(body["settings"], {"foveation": "gaze", "gpu_driver": "default"})
 
-    def write_art(self, state):
+    def write_art(self, kind):
+        """An icon tile that is a downloaded cover, and the launcher icon out of the APK (artwork.apk_icon_kind)."""
         art = os.path.join(self.tmp, "game", "artwork")
         os.makedirs(art, exist_ok=True)
-        with open(os.path.join(art, "icon.png"), "wb") as f:
-            f.write(b"\x89PNG\r\n\x1a\nicon")
+        for name in ("icon", "apk_icon"):
+            with open(os.path.join(art, f"{name}.png"), "wb") as f:
+                f.write(b"\x89PNG\r\n\x1a\n" + (b"icon" if name == "apk_icon" else b"cover"))
         with open(os.path.join(art, "artwork.json"), "w") as f:
-            json.dump({"icon": state}, f)
+            json.dump({"icon": "composed", "apk_icon": kind}, f)
         return {"package": PKG, "title": "Red Matter 2", "anchor": os.path.join(self.tmp, "game")}
 
     def test_the_icon_goes_along_only_while_the_list_wants_one(self):
-        dep = self.write_art("composed")
+        dep = self.write_art("full")
         with patch("frameload.manager.tuning.TuningManager.effective_settings", return_value={}):
             compat_reports._state["list"] = {PKG: {"status": "working", "icon": None}}
             body = compat_reports.payload(record(), dep)
@@ -164,12 +167,47 @@ class TestCompatReports(unittest.TestCase):
             compat_reports._state["list"] = {}  # the site takes icons of listed games only
             self.assertNotIn("icon", compat_reports.payload(record(), dep))
             compat_reports._state["list"] = {PKG: {"status": "working", "icon": None}}
-            # A placeholder FrameLoad drew from the title is not the game's icon.
-            self.assertNotIn("icon", compat_reports.payload(record(), self.write_art("generated")))
+            # Its APK has no icon FrameLoad can read: a cover or a drawn placeholder is not the game's icon.
+            self.assertNotIn("icon", compat_reports.payload(record(), self.write_art("unknown")))
+
+    def test_a_report_that_did_not_get_through_goes_after_the_next_one(self):
+        compat_reports.save_settings({"share": True})
+        dep = self.write_art("full")
+        compat_reports._state["list"] = {PKG: {"status": "working", "icon": None}}
+        fail = [OSError("no network")]
+
+        def urlopen(request, timeout):
+            if fail[0]:
+                raise fail[0]
+            self.sent.append(json.loads(request.data))
+            return FakeResponse(b'{"ok": true, "rating": "working"}')
+        now = int(time.time())
+        refused = compat_reports.urllib.error.HTTPError("u", 422, "no", {}, None)
+        with patch.object(compat_reports, "_urlopen", side_effect=urlopen), \
+                patch("frameload.manager.tuning.TuningManager.effective_settings", return_value={}):
+            def play(ended):
+                return compat_reports.send(record(end=ended), dep)
+            self.assertIsNone(play(now - 20 * 86400))  # kept, and too old by the time the site answers
+            self.assertIsNone(play(now - 300))
+            self.assertIn("after the next session", compat_reports.settings()["last_report"]["error"])
+            fail[0] = refused  # the site read it and does not want it
+            self.assertIsNone(play(now - 200))
+            fail[0] = None
+            play(now - 100)
+            self.assertEqual([r["session_end"] for r in self.sent], [now - 100, now - 300])
+            self.assertNotIn("icon", self.sent[1])
+            play(now)
+            self.assertEqual(len(self.sent), 3)  # each once
+            fail[0] = OSError("no network")
+            for n in range(compat_reports.UNSENT_MAX + 5):
+                play(now + n)
+            self.assertEqual(len(compat_reports._unsent()), compat_reports.UNSENT_MAX)
+            compat_reports.save_settings({"share": False})  # the player does not want them sent any more
+            self.assertFalse(os.path.exists(compat_reports.UNSENT_FILE))
 
     def test_a_report_does_not_fetch_the_list_again(self):
         compat_reports.save_settings({"share": True})
-        dep = self.write_art("composed")
+        dep = self.write_art("full")
         compat_reports._state.update(list={PKG: {"status": "working", "icon": None}}, fetched=time.time())
         said = {"rating": "working", "status": "working", "icon": "too many icons, try later"}
 

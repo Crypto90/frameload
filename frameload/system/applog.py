@@ -68,21 +68,22 @@ def kernel_oom() -> List[str]:
 def unit_state() -> Dict[str, str]:
     """systemd's view of the service: how its last run ended, how often it was restarted, since when it runs."""
     text = _run(["systemctl", "--user", "show", "frameload.service", "-p",
-                 "Result,NRestarts,ExecMainStartTimestamp,ExecMainStatus,ActiveState"])
+                 "Result,NRestarts,ExecMainStartTimestamp,ExecMainStatus,ActiveState,MainPID"])
     return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
 
 
 def read() -> Dict[str, Any]:
     from ..manager.sessions import redact
 
-    log = journal()
-    source = "journal"
-    if not log:
-        log, source = server_log(), "server.log"
+    unit = unit_state()
+    log, source = journal(), "journal"
+    if not log or unit.get("MainPID") != str(os.getpid()):  # not the service: the journal has only what an earlier one said
+        own = server_log()
+        log, source = (own, "server.log") if own else (log, source)
     lifecycle = [ln for ln in log if LIFECYCLE_RE.search(ln) and ("systemd[" in ln or source != "journal")][-30:]
     return {
         "source": source if log else "",
-        "unit": unit_state(),
+        "unit": unit,
         "lifecycle": [redact(ln) for ln in lifecycle],
         "oom": [redact(ln) for ln in kernel_oom()],
         "lines": [redact(ln) for ln in log],

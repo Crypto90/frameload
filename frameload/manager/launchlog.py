@@ -73,7 +73,7 @@ RULES = [
 DASHBOARD_RESULTS = {
     "no-frames": ("info", "FrameLoad saw no VR picture from the game",
                   "So Steam's menu and FrameLoad's window were left in front of it. If you only heard the game, press "
-                  "Show {title} in FrameLoad (in its header or on the game's page). If the headset then stays black, "
+                  "Show on {title}'s page in FrameLoad. If the headset then stays black, "
                   "the game itself does not draw."),
     "player": ("info", "You opened Steam's menu yourself",
                "FrameLoad stops closing Steam's menu once you press the Steam button, so it stayed open."),

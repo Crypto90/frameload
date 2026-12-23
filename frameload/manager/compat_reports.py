@@ -43,8 +43,13 @@ LOCAL_CAUSES = ("podman ran out of kernel keyrings", "The game's files were not 
                 "The game's data files are missing")
 # The settings the list may recommend: ones that make a game run, never taste (resolution, refresh rate).
 RECOMMENDABLE = ("foveation", "gpu_driver", "hide_space_warp", "stable_local")
+# Reports that did not get through (no network, the site was down): sent after the next one that does.
+UNSENT_FILE = os.path.join(DATA_DIR, "compat_unsent.json")
+UNSENT_MAX = 20
+UNSENT_DAYS = 14
 
 _lock = threading.Lock()
+_sending = threading.Lock()  # one report at a time: the ones that did not get through are in one file
 _state: Dict[str, Any] = {"list": None, "etag": "", "fetched": 0.0, "tried": 0.0, "fetching": False, "last_report": None}
 
 
@@ -67,6 +72,8 @@ def save_settings(body: Dict[str, Any]) -> Dict[str, Any]:
         if key in body:
             compat[key] = bool(body[key])
     cfg["compat"] = compat
+    if not compat.get("share"):
+        _write_unsent([])
     return settings()
 
 
@@ -128,14 +135,12 @@ def _os_build() -> str:
 
 
 def game_icon(dep: Dict[str, Any]) -> Optional[str]:
-    """The game's icon as base64, for a list that has none: its Steam icon when that is the APK's own
-    launcher icon or a downloaded one, never a placeholder FrameLoad drew from the title."""
-    from ..installer.artwork import read_state, steam_icon
+    """The game's icon as base64, for a list that has none: only the launcher icon out of its own APK, never a
+    downloaded cover or a picture FrameLoad drew."""
+    from ..installer.artwork import apk_icon_kind, slot_file
 
     art_dir = os.path.join(dep.get("anchor") or dep.get("base") or "", "artwork")
-    if read_state(art_dir).get("icon") not in ("composed", "downloaded"):
-        return None
-    path = steam_icon(art_dir)
+    path = slot_file(art_dir, "apk_icon") if apk_icon_kind(art_dir) in ("full", "foreground") else None
     try:
         if not path or os.path.getsize(path) > ICON_MAX_BYTES:
             return None
@@ -194,21 +199,25 @@ def send(record: Dict[str, Any], dep: Dict[str, Any]) -> Optional[Dict[str, Any]
     """Sends one session report now; None when sharing is off, the session says nothing or it could not be sent."""
     if not settings()["share"] or record.get("kind") not in (None, "vr", "2d") or not says_something(record):
         return None
+    with _sending:
+        return _send(record, dep)
+
+
+def _send(record: Dict[str, Any], dep: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     try:
         sent = payload(record, dep)
-        body = json.dumps(sent).encode("utf-8")
     except SettingsNotSaved as e:  # without a lasting id this headset would count as a new one each time
         _state["last_report"] = {"time": int(time.time()), "package": record.get("package"), "error": str(e)}
         return None
-    request = urllib.request.Request(f"{SERVER}/api/v1/report.php", data=body, method="POST", headers={
-        "Content-Type": "application/json", "User-Agent": f"FrameLoad/{__version__}"})
     try:
-        with _urlopen(request, TIMEOUT) as response:
-            answer = json.loads(response.read(65536).decode("utf-8"))
+        answer = _post(sent)
     except Exception as e:
         error = str(e)[:200]
         if isinstance(e, urllib.error.HTTPError) and e.code == 403:  # its owner blocked the game
             error = "The compatibility list takes no reports for this game. You do not need to do anything."
+        elif _may_work_later(e):
+            _write_unsent([*_unsent(), {k: v for k, v in sent.items() if k != "icon"}])
+            error += ". It is sent after the next session."
         _state["last_report"] = {"time": int(time.time()), "package": record.get("package"), "error": error}
         return None
     _state["last_report"] = {"time": int(time.time()), "package": record.get("package"),
@@ -218,7 +227,53 @@ def send(record: Dict[str, Any], dep: Dict[str, Any]) -> Optional[Dict[str, Any]
     entry = (_state["list"] or {}).get(sent["package"])
     if "icon" in sent and isinstance(entry, dict) and not str(answer.get("icon")).startswith("too many"):
         entry["icon"] = "sent"
+    _send_unsent()
     return answer
+
+
+def _post(sent: Dict[str, Any]) -> Dict[str, Any]:
+    request = urllib.request.Request(f"{SERVER}/api/v1/report.php", data=json.dumps(sent).encode("utf-8"), method="POST",
+                                     headers={"Content-Type": "application/json", "User-Agent": f"FrameLoad/{__version__}"})
+    with _urlopen(request, TIMEOUT) as response:
+        return json.loads(response.read(65536).decode("utf-8"))
+
+
+def _may_work_later(e: Exception) -> bool:
+    """Not when the site read the report and refused it: it would again."""
+    return not isinstance(e, urllib.error.HTTPError) or e.code == 429 or e.code >= 500
+
+
+def _unsent() -> List[Dict[str, Any]]:
+    try:
+        with open(UNSENT_FILE, "r", encoding="utf-8") as f:
+            kept = json.load(f)
+        since = time.time() - UNSENT_DAYS * 86400
+        return [r for r in kept if isinstance(r, dict) and int(r.get("session_end") or 0) > since]
+    except (OSError, TypeError, ValueError):
+        return []
+
+
+def _write_unsent(reports: List[Dict[str, Any]]) -> None:
+    try:
+        if reports:
+            write_json(UNSENT_FILE, reports[-UNSENT_MAX:])
+        elif os.path.exists(UNSENT_FILE):
+            os.remove(UNSENT_FILE)
+    except OSError as e:
+        print(f"[FrameLoad] Could not keep a compatibility report for later: {e}")
+
+
+def _send_unsent() -> None:
+    """Sends the kept reports, now that the site answers. The site knows a session it has already."""
+    left = _unsent()
+    while left:
+        try:
+            _post(left[0])
+        except Exception as e:
+            if _may_work_later(e):
+                break
+        left.pop(0)
+    _write_unsent(left)
 
 
 def report(record: Dict[str, Any], dep: Dict[str, Any]) -> None:

@@ -324,11 +324,11 @@ class UpdateManager:
         status = UpdateManager.check_app_update(force=True)
         tag = str(status.get("latest_tag", ""))
 
+        if not status.get("checked"):
+            return {"success": False, "error": "GitHub could not be asked for the latest release. Nothing was changed. "
+                                               "Check the network, then try again."}
         if is_git:
             # 1. Update via git pull. Local edits belong to whoever made them: they are named, never stashed.
-            if not status.get("checked"):
-                return {"success": False, "error": "GitHub could not be asked for the latest release. Nothing was changed. "
-                                                   "Check the network, then try again."}
             update_log = f"FrameLoad {status['current_version']} is the newest release."
             if status["has_update"]:
                 try:

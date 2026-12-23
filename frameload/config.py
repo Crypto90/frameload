@@ -59,9 +59,6 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "delete_cache_after_install": True,
     },
     "game_defaults": {},
-    "steam": {
-        "add_grid_artwork": True,
-    },
     # Whether covers for installed games are looked for on GitHub (installer/artwork.py).
     "artwork": {"look_online": True},
     # The dashboard's look (System > Appearance): a..f, and Daylight's light or dark version.

@@ -135,7 +135,7 @@ page_start('FrameLoad', 'Install and play the Quest games and Android apps you o
       </div>
       <p class="muted small">Then start FrameLoad from your Steam library. It updates itself from inside the headset. It comes with no games: bring the ones you own.</p>
     </div>
-    <img class="install-shot" src="/assets/img/library.jpg" alt="FrameLoad's library view in the headset" width="1600" height="900" loading="lazy">
+    <img class="install-shot" src="/assets/img/library.jpg" alt="FrameLoad's library" width="1280" height="800" loading="lazy">
   </div>
 </section>
 

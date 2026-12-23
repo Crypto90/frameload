@@ -533,7 +533,7 @@ class TestLaunchLogExplains(TempCase):
         self.write("game", "dashboard.log", data="no VR frames logged; dashboard left as it is\nresult: no-frames\n")
         self.dep["xr_runtime"] = "openxr"
         advice = launchlog.read_log("a.b")["findings"][0]["advice"]
-        self.assertIn("Show Neon Drift", advice)
+        self.assertIn("press Show on Neon Drift's page", advice)
         self.assertIn("not ported", advice)
 
         # A dashboard.log from an earlier start says nothing about this one.

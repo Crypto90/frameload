@@ -1909,7 +1909,8 @@ function openPlayOverlay(pkg = null, opts = {}) {
   stats.innerHTML = PLAY_STATS.map(([key, label]) =>
     `<div class="play-stat" data-stat="${key}"><span class="play-stat-label">${label}</span><strong class="play-stat-value">–</strong><span class="play-stat-note"></span></div>`).join("");
   renderPlayOverlay();
-  const first = ["play-resume", "play-stop", "play-back"].map(id => document.getElementById(id))
+  // While it starts there is no Resume yet, and a second quick press on Play must not stop the start.
+  const first = ["play-resume", ...(opts.launching ? ["play-back", "play-stop"] : ["play-stop", "play-back"])].map(id => document.getElementById(id))
     .find(b => b && b.style.display !== "none" && !b.disabled);
   openDialog("play-overlay", first);
   renderStopChip();

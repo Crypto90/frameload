@@ -967,6 +967,9 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 self.send_json({"error": str(e)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
         elif path == "/api/tuning/global":
             settings = body.get("settings", body)
+            if not isinstance(settings, dict):
+                self.send_json({"error": "settings has to be an object"}, status=HTTPStatus.BAD_REQUEST)
+                return
             try:
                 from .manager import quality
                 if "auto_quality" in body:  # System > default settings > Automatic quality

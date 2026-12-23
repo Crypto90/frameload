@@ -14,7 +14,7 @@ import shutil
 import socket
 from typing import Any, Dict, List
 
-from ..config import ANCHOR_DIR, HOME, STEAM_DIR
+from ..config import ANCHOR_DIR, HOME, STEAM_DIR, server_port
 from .privacy import redact
 from .steamos import CONTAINERS_CONF, get_os_release, is_steam_frame, is_steam_running, lepton_status, storage_info
 
@@ -219,7 +219,7 @@ def run_checks() -> Dict[str, Any]:
 
     node = socket.gethostname()
     checks.append(_check("Dashboard address", INFO,
-                         f"Reachable by IP address, http://localhost:5050 or http://{node}.local:5050. "
+                         f"Reachable by IP address, http://localhost:{server_port()} or http://{node}.local:{server_port()}. "
                          "Other host names: frameload allow-host <name>."))
 
     worst = FAIL if any(c["state"] == FAIL for c in checks) else (WARN if any(c["state"] == WARN for c in checks) else OK)

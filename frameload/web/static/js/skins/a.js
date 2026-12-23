@@ -6,7 +6,6 @@
   let clockTimer = null;
   let shelfObserver = null;
   let realOpenGameModal = null;
-  let appState = null;
 
   const RUN_SVG = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.2v13.6L19 12z" fill="currentColor"/></svg>';
   const REFRESH_SVG = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.3-4.6L4 8.5M4 4v4.5h4.5M4 13a8 8 0 0 0 14.3 4.6L20 15.5M20 20v-4.5h-4.5"/></svg>';
@@ -214,22 +213,12 @@
   // The game page leads with the wide hero picture instead of the square cover.
   function heroOpenGameModal(id, mode) {
     const result = realOpenGameModal.apply(this, arguments);
-    const cover = document.getElementById("modal-game-cover");
     const banner = document.getElementById("modal-cover-banner");
     if (banner) banner.classList.toggle("a-hero", mode === "installed");
-    if (cover && mode === "installed") {
-      const game = ((appState && appState.installed) || []).find(g => g.package === id);
-      if (game) {
-        const fallback = cover.src;
-        cover.onerror = () => { cover.onerror = null; cover.src = fallback; };
-        cover.src = `/api/installed/artwork/${encodeURIComponent(game.package)}?slot=hero`;
-      }
-    }
     return result;
   }
 
   function mount(ctx) {
-    appState = ctx.state;
     const header = document.querySelector(".app-header");
     if (header && !document.getElementById("a-status")) {
       const box = document.createElement("div");

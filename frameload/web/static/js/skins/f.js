@@ -407,9 +407,6 @@
     const game = mode === "installed" && lastCtx ? (lastCtx.state.installed || []).find(g => g.package === id) : null;
     banner.classList.toggle("f-hero", !!game);
     if (game) {
-      const fallback = cover.src;
-      cover.onerror = () => { cover.onerror = null; cover.src = fallback; };
-      cover.src = lastCtx.art(game, "hero");
       const ic = document.createElement("img");
       ic.className = "f-modal-ic";
       ic.alt = "";
