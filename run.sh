@@ -62,11 +62,15 @@ start_daemon_if_needed() {
         return 0
     fi
 
-    # Try starting via systemd user service first
-    if systemctl --user is-enabled frameload.service >/dev/null 2>&1; then
+    # Try starting via systemd user service first (it is always on port 5050)
+    if [[ "$PORT" == 5050 ]] && systemctl --user is-enabled frameload.service >/dev/null 2>&1; then
         systemctl --user start frameload.service 2>/dev/null || true
-        for _ in {1..6}; do
+        # It can take a while after a start of the headset. A second server would take its port, so this waits as long
+        # as the service runs or is being started, up to 20 seconds.
+        local until=$((SECONDS + 20))
+        while (( SECONDS < until )); do
             if is_server_alive; then return 0; fi
+            [[ "$(systemctl --user is-active frameload.service 2>/dev/null)" =~ ^(active|activating)$ ]] || break
             sleep 0.5
         done
     fi
