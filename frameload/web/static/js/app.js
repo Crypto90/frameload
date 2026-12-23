@@ -930,6 +930,7 @@ async function loadCatalog(page = 1, append = false) {
 
   const request = append ? state.catalog.request || 0 : (state.catalog.request = (state.catalog.request || 0) + 1);
   if (!append) {
+    state.catalog.opening = request;  // the next pages wait for the first one: answers can overtake each other
     clearTimeout(state.catalog.retry);
     state.catalog.retry = null;
     state.catalog.page = 1;
@@ -944,6 +945,7 @@ async function loadCatalog(page = 1, append = false) {
   try {
     const data = await catalogPage(page, 40);
     if (request !== state.catalog.request) return true;  // the source or search changed meanwhile
+    if (append && page !== state.catalog.page + 1) return true;  // it is here already
 
     noteMirror(data);
     const newItems = data.items || [];
@@ -972,7 +974,10 @@ async function loadCatalog(page = 1, append = false) {
         container.innerHTML = catalogPageHTML(newItems, installedPkgs);
       }
     }
-    if (!append) state.catalog.drawnWith = installedPackages();
+    if (!append) {
+      state.catalog.drawnWith = installedPackages();
+      goOnAtTheEnd();
+    }
 
     if (window.gamepadNav) window.gamepadNav.updateFocusables();
     return true;
@@ -989,7 +994,8 @@ async function loadCatalog(page = 1, append = false) {
     console.error("Error loading catalog:", err);
     return false;
   } finally {
-    state.catalog.loadingMore = false;
+    if (append) state.catalog.loadingMore = false;
+    else if (request === state.catalog.opening) state.catalog.opening = null;
   }
 }
 
@@ -1037,7 +1043,7 @@ function catalogSyncChoice() {
 }
 
 async function loadMoreCatalog() {
-  if (state.catalog.loadingMore || !state.catalog.hasMore) return;
+  if (state.catalog.loadingMore || state.catalog.opening || !state.catalog.hasMore) return;
   clearTimeout(state.catalog.retry);
   state.catalog.retry = null;
   state.catalog.loadingMore = true;
@@ -1057,8 +1063,13 @@ async function loadMoreCatalog() {
   }
   state.catalog.failures = 0;
   showCatalogLoader("");
-  // The observer only reports changes: when a short page leaves the end of the list in view, keep going.
-  requestAnimationFrame(() => { if (catalogEndInView()) loadMoreCatalog(); });
+  goOnAtTheEnd();
+}
+
+// The observer only reports changes: when a short page leaves the end of the list in view, keep going. The new cards have
+// their real height only after the next frame (content-visibility).
+function goOnAtTheEnd() {
+  requestAnimationFrame(() => requestAnimationFrame(() => { if (catalogEndInView()) loadMoreCatalog(); }));
 }
 
 function catalogEndInView() {
