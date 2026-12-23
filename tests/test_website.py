@@ -106,7 +106,7 @@ class TestWebsite(unittest.TestCase):
                         ignore=shutil.ignore_patterns("config.php", "*.sqlite*", "icons", "cache", "secret.php", "*.jpg"))
         self.config("'reports_per_hour_per_ip' => 100000")
         self.data = os.path.join(self.site, "data")
-        self.clock = int(time.time())
+        self.clock = int(time.time()) - 3000
         self.headers = {}
         self.errors = os.path.join(self.tmp, "php.log")
         self.addCleanup(self.no_php_errors)
@@ -145,7 +145,7 @@ class TestWebsite(unittest.TestCase):
         return json.loads(self.call("/api/v1/compat.php")[1])["games"].get(package)
 
     def report(self, package, headset, **kw):
-        self.clock -= 1  # each a session of its own
+        self.clock += 1  # each a session of its own, after the one before
         body = {"install_id": str(uuid.uuid5(uuid.NAMESPACE_DNS, headset)), "package": package, "title": "A Game",
                 "version_code": "75", "outcome": "stopped_player", "session_end": self.clock, "duration": 600,
                 "drew": True, "fps": 90.0, "settings": DEFAULTS, "frameload_version": "1.6.0"}
@@ -311,6 +311,18 @@ class TestWebsite(unittest.TestCase):
         self.a_day_passes()
         game = self.listed(package)
         self.assertEqual((game["votes"], game["status"]), ({"working": 0, "partial": 0, "broken": 3}, "broken"))
+
+    def test_an_older_session_that_arrives_later_does_not_replace_the_newer_one(self):
+        """FrameLoad sends a report that did not get through after the next one that does."""
+        self.start()
+        package, now = "org.some.game", int(time.time())
+        for i in range(5):
+            self.report(package, f"h{i}", session_end=now - 60, settings=OFF)
+            self.report(package, f"h{i}", session_end=now - 7200, settings=OFF, **BAD)
+        self.a_day_passes()
+        game = self.listed(package)
+        self.assertEqual((game["status"], game["votes"]), ("working", {"working": 5, "partial": 0, "broken": 0}))
+        self.assertEqual((game["status_by_version"]["75"]["status"], game["settings"]), ("working", OFF))
 
     def test_learnt_settings_need_five_headsets(self):
         self.start()
@@ -709,6 +721,13 @@ class TestWebsite(unittest.TestCase):
         self.assertEqual(errors[2], "too many icons, try later")
         self.assertNotIn("too many", errors[0] + errors[1])
 
+    def test_a_proxy_is_known_by_its_address_however_the_server_writes_it(self):
+        code = (f"$_SERVER = ['REMOTE_ADDR' => $argv[1], 'HTTP_X_FORWARDED_FOR' => '192.0.2.1'];"
+                f"require '{self.site}/app/bootstrap.php'; echo client_ip();")
+        self.config("'trusted_proxies' => ['127.0.0.1']")
+        for caller, sender in (("127.0.0.1", "192.0.2.1"), ("::ffff:127.0.0.1", "192.0.2.1"), ("::ffff:192.0.2.9", "192.0.2.9")):
+            self.assertEqual(subprocess.run(["php", "-r", code, caller], capture_output=True, text=True, timeout=20).stdout, sender)
+
     def test_nobody_is_believed_about_their_address_without_a_proxy(self):
         self.config("'reports_per_hour_per_ip' => 3")
         self.start()
@@ -769,6 +788,19 @@ class TestWebsite(unittest.TestCase):
         self.database("DELETE FROM meta WHERE key = 'curated_hash'")  # the list is applied again
         self.assertEqual([self.listed(p) is None for p in packages], [False, True, True])
 
+    def test_deleting_an_unofficial_port_does_not_put_it_back(self):
+        self.start()
+        package = "com.portalVR.source"
+        self.reports(package, range(3))
+        self.assertIn("3 reports", self.admin("delete", package))
+        self.assertEqual(self.database("SELECT COUNT(*) FROM reports"), [(0,)])
+        self.reports(package, range(3))
+        self.a_day_passes()
+        self.assertIsNone(self.listed(package))
+        self.admin("block", package)
+        self.admin("delete", package)
+        self.assertEqual(self.report(package, "h9")[0], 403)  # still blocked
+
     def test_the_teams_other_settings_are_in_every_versions(self):
         self.start()
         self.change_seed(("     ['min_frameload' => '1.4.1']],", "     ['min_frameload' => '1.4.1', 'hide_space_warp' => true]],"))
@@ -790,8 +822,12 @@ class TestWebsite(unittest.TestCase):
             self.assertIn(install, [hmac.new(public.encode(), f"install:{uuid.uuid5(uuid.NAMESPACE_DNS, public + str(n))}".encode(),
                                              hashlib.sha256).hexdigest() for n in range(4)])  # so no headset counts twice
         self.assertEqual(self.database("SELECT COUNT(DISTINCT ip_hash) FROM reports"), [(1,)])
-        self.assertEqual(glob.glob(self.data + "/secret*"), [self.data + "/secret.php"])
-        self.assertEqual(os.stat(self.data + "/secret.php").st_mode & 0o777, 0o600)
+        for options in ((), ("-d", "disable_functions=link,symlink")):  # as many hosts have it
+            self.assertEqual(glob.glob(self.data + "/secret*"), [self.data + "/secret.php"])
+            self.assertEqual(os.stat(self.data + "/secret.php").st_mode & 0o777, 0o600)
+            os.remove(self.data + "/secret.php")
+            self.start(options=options)
+            self.assertEqual(self.report(TEAM, "h0")[0], 200)
 
     def test_an_engines_default_icon_is_refused_and_a_games_own_is_not(self):
         self.start()
@@ -870,6 +906,18 @@ class TestWebsite(unittest.TestCase):
         with open(self.errors, encoding="utf-8") as f:
             self.assertIn("file is not a database", f.read())
         os.remove(self.errors)
+
+    def test_a_database_that_cannot_be_changed_is_not_waited_for(self):
+        path = os.path.join(self.data, "frameload.sqlite")
+        db = sqlite3.connect(path)
+        db.executescript(OLD_SCHEMA)
+        db.close()
+        code = (f"require '{self.site}/app/bootstrap.php'; $pdo = new PDO('sqlite:{path}', null, null, "
+                "[PDO::SQLITE_ATTR_OPEN_FLAGS => PDO::SQLITE_OPEN_READONLY]); $start = microtime(true);"
+                "try { write_ahead($pdo); } catch (PDOException $e) { echo $e->getMessage(), '|', microtime(true) - $start; }")
+        said, seconds = subprocess.run(["php", "-r", code], capture_output=True, text=True, timeout=20).stdout.split("|")
+        self.assertIn("readonly", said)
+        self.assertLess(float(seconds), 2)
 
     def test_the_owners_tool_says_what_is_wrong(self):
         self.start()

@@ -14,6 +14,7 @@ Two separate switches under System:
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import threading
@@ -257,8 +258,9 @@ def _write_unsent(reports: List[Dict[str, Any]]) -> None:
     try:
         if reports:
             write_json(UNSENT_FILE, reports[-UNSENT_MAX:])
-        elif os.path.exists(UNSENT_FILE):
-            os.remove(UNSENT_FILE)
+        if not reports or not settings()["share"]:  # looked at after writing: the player may switch it off meanwhile
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(UNSENT_FILE)
     except OSError as e:
         print(f"[FrameLoad] Could not keep a compatibility report for later: {e}")
 
@@ -266,7 +268,7 @@ def _write_unsent(reports: List[Dict[str, Any]]) -> None:
 def _send_unsent() -> None:
     """Sends the kept reports, now that the site answers. The site knows a session it has already."""
     left = _unsent()
-    while left:
+    while left and settings()["share"]:
         try:
             _post(left[0])
         except Exception as e:
