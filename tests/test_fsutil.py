@@ -132,5 +132,11 @@ class TestGameChange(unittest.TestCase):
                 pass
 
 
+class TestNotedTimes(unittest.TestCase):
+    def test_a_time_in_the_future_was_noted_by_a_wrong_clock(self):
+        for noted, recent in ((1000, True), (901, True), (900, False), (0, False), (1001, False), (None, False), ("990", False)):
+            self.assertEqual(fsutil.is_recent(noted, 100, now=1000), recent, noted)
+
+
 if __name__ == "__main__":
     unittest.main()

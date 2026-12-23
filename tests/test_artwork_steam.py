@@ -3,18 +3,22 @@ under the id Steam actually uses."""
 from __future__ import annotations
 
 import base64
+import io
 import os
 import shutil
 import struct
 import sys
 import tempfile
+import time
 import unittest
+import urllib.error
 import zipfile
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from axml_builder import _string_pool, build_axml, manifest, ref  # noqa: E402
+from frameload.config import Config  # noqa: E402
 from frameload.installer import artwork  # noqa: E402
 from frameload.installer.artwork import ArtworkManager, gradient_png  # noqa: E402
 from frameload.installer.axml import read_manifest, resource_files  # noqa: E402
@@ -138,6 +142,77 @@ class TestPlaceholders(Case):
         for slot, data in (("trailer", PNG_SMALL), ("icon", b"\xff\xd8\xff jpeg"), ("hero", b"<svg/>")):
             with self.assertRaises(ValueError):
                 artwork.save_composed(self.art, slot, data)
+
+
+class TestCoverFromTheInternet(Case):
+    COVER = b"\xff\xd8\xff\xe0 a real cover"
+
+    def setUp(self):
+        super().setUp()
+        self.answer, self.asked = None, []
+        for target, value in ((artwork, os.path.join(self.tmp, "thumbs")),):
+            p = patch.object(target, "THUMB_DIR", value)
+            p.start()
+            self.addCleanup(p.stop)
+        p = patch("urllib.request.urlopen", self.urlopen)
+        p.start()
+        self.addCleanup(p.stop)
+        artwork._misses.clear()
+        self.addCleanup(artwork._misses.clear)
+
+    def urlopen(self, req, timeout=0):
+        self.asked.append(req.full_url)
+        if isinstance(self.answer, bytes):
+            return io.BytesIO(self.answer)
+        raise self.answer or urllib.error.URLError(OSError(101, "Network is unreachable"))
+
+    def install(self):
+        ArtworkManager.ensure_artwork("com.art.game", "Art Game", self.art)
+        return artwork.read_state(self.art)["poster"]
+
+    def poster(self):
+        [name] = [n for n in os.listdir(self.art) if n.startswith("poster.")]
+        with open(os.path.join(self.art, name), "rb") as f:
+            return f.read()
+
+    def test_a_game_installed_offline_gets_its_cover_later(self):
+        self.assertEqual(self.install(), "generated")
+        self.assertEqual(os.listdir(self.tmp), ["artwork"])  # no note that there is none
+        for slot in ("poster", "banner", "hero", "logo"):
+            artwork.save_composed(self.art, slot, PNG_LARGE)  # the dashboard was opened
+        self.assertEqual(self.install(), "composed")  # still offline: the drawn one stays
+        self.assertEqual(self.poster(), PNG_LARGE)
+        self.assertEqual(len(self.asked), 2)  # and nobody waits for the network again so soon
+
+        artwork._misses.clear()  # ten minutes later, or after a restart
+        self.answer = self.COVER
+        self.assertEqual(self.install(), "downloaded")
+        self.assertEqual(self.poster(), self.COVER)
+        self.assertEqual(sorted(artwork.artwork_info(self.art, "com.art.game")["pending"]), ["banner", "hero", "icon"])
+        self.asked.clear()
+        self.assertEqual(self.install(), "downloaded")
+        self.assertEqual(self.asked, [])
+
+    def test_a_cover_that_does_not_exist_is_not_looked_for_every_time(self):
+        self.answer = urllib.error.HTTPError("https://x/y", 404, "Not Found", {}, None)
+        self.install()
+        self.assertEqual(len(self.asked), 2)
+        artwork._misses.clear()  # a restart
+        self.install()
+        self.assertEqual(len(self.asked), 2)
+        marker = os.path.join(self.tmp, "thumbs", "com.art.game.miss")
+        for noted in (time.time() - artwork.MISS_TTL - 60, time.time() + 365 * 86400):  # a week ago; by a wrong clock
+            os.utime(marker, (noted, noted))
+            artwork._misses.clear()
+            self.asked.clear()
+            self.install()
+            self.assertEqual(len(self.asked), 2)
+
+    def test_nobody_is_asked_when_the_player_switched_it_off(self):
+        with patch.dict(Config.get()["artwork"], look_online=False):
+            self.assertEqual(self.install(), "generated")
+        self.assertEqual(self.asked, [])
+        self.assertFalse(artwork._misses)  # switched on again, it is looked for at once
 
 
 class TestIconSource(Case):

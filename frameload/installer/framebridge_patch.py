@@ -26,7 +26,7 @@ import urllib.request
 from typing import Any, Callable, Dict, Optional
 
 from ..config import CACHE_DIR
-from ..system.fsutil import write_json
+from ..system.fsutil import is_recent, write_json
 
 ADAPTER = "libopenxr_loader_generic.so"
 ORIGINAL_SUFFIX = ".frameload-original"
@@ -73,7 +73,7 @@ def find_build(version: str, now: Optional[float] = None) -> Optional[Dict[str, 
     except (OSError, ValueError):
         cached = {}
     hit = cached.get(version)
-    if isinstance(hit, dict) and now - float(hit.get("time", 0)) < CACHE_SECONDS:
+    if isinstance(hit, dict) and is_recent(hit.get("time"), CACHE_SECONDS, now):
         return hit.get("build")
     build = None
     try:

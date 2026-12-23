@@ -512,6 +512,16 @@
           <p class="tuning-micro-note" style="margin-top:6px;">Then nothing of FrameLoad stays in front of the game. Open FrameLoad again from your Steam library: downloads, installs and ports keep running, and Stop still works.</p>
         </div>
 
+        <!-- Covers for games without a picture (installer/artwork.py) -->
+        <div class="sys-card">
+          <h3 style="font-size:1.05rem; color:var(--accent-cyan); margin-bottom:12px;">Game Covers</h3>
+          <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:12px; line-height:1.5;">
+            For a game without a cover, FrameLoad looks for one on GitHub. The address it asks for holds the game's package name (such as <code>com.studio.game</code>), so GitHub can see which game it is about.
+          </p>
+          <label class="check-row"><input type="checkbox" id="covers-look-online" onchange="setCoversOnline(this.checked)"> <span>Look for covers on GitHub</span></label>
+          <p class="tuning-micro-note" style="margin-top:6px;">When this is off, FrameLoad draws a cover from the game's own icon.</p>
+        </div>
+
         <!-- The compatibility list at frameload.crypto90.de (manager/compat_reports.py) -->
         <div class="sys-card" id="compat-list-card">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; gap:10px;">

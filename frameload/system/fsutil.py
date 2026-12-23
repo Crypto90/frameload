@@ -50,6 +50,12 @@ def write_json(path: str, data: Any, indent: Optional[int] = 2) -> None:
         raise
 
 
+def is_recent(noted: Any, seconds: float, now: Optional[float] = None) -> bool:
+    """Whether less than `seconds` passed since a time noted in a file. One in the future was noted while the clock was
+    wrong (a headset without a network after a long time off): it says nothing, or what it holds back would wait for it."""
+    return isinstance(noted, (int, float)) and 0 <= (time.time() if now is None else now) - noted < seconds
+
+
 class GameBusy(RuntimeError):
     """Another change to the same game is still running. The message is written for the player."""
 

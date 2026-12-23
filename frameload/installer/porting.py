@@ -27,7 +27,7 @@ import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..config import CACHE_DIR, FRAMELOAD_DIR, Config
-from ..system.fsutil import GameBusy
+from ..system.fsutil import GameBusy, is_recent
 from . import placing
 from .apk_analysis import inspect_apk
 
@@ -278,7 +278,7 @@ def repair_adapter(version: str, log: Log) -> None:
     if not version or not framebridge_patch.has_old_adapter(VENV_DIR):
         return
     last = _state().get("adapter_repair") or {}
-    if last.get("version") == version and (last.get("done") or time.time() - last.get("time", 0) < RETRY_SECONDS):
+    if last.get("version") == version and (last.get("done") or is_recent(last.get("time"), RETRY_SECONDS)):
         return
     attempt = {"version": version, "time": time.time()}
     _save_state(adapter_repair=attempt)
@@ -638,7 +638,7 @@ def background_maintenance() -> Optional[Dict[str, Any]]:
     now = time.time()
     current = status()
     if not (current["installed"] and current["tools_ready"]):
-        if now - state.get("last_attempt", 0) < RETRY_SECONDS:
+        if is_recent(state.get("last_attempt"), RETRY_SECONDS, now):
             return None
         return ensure_ready()
     if is_auto() and pending_games() and not PortingJobs.active():  # "blocked" games are not "needs_port"
@@ -651,7 +651,7 @@ def background_maintenance() -> Optional[Dict[str, Any]]:
     if is_auto() and not PortingJobs.active() and stuck_games(version) \
             and not any(g.get("is_running") for g in _installed()):
         return PortingJobs.start("port", lambda log: {"ported": port_with_patch(log, version)}, queue=True)
-    if not current["managed"] or now - state.get("last_update_check", 0) < UPDATE_CHECK_SECONDS:
+    if not current["managed"] or is_recent(state.get("last_update_check"), UPDATE_CHECK_SECONDS, now):
         return None
     _save_state(last_update_check=now)
     try:

@@ -387,8 +387,11 @@ class TestAutomaticPorting(LibraryTestCase):
             self.assertEqual(self.wait(job)["status"], "error")
             self.assertEqual(porting.PortingJobs.last_error("setup"), "no network")
             self.assertIsNone(porting.background_maintenance())  # waits before the next attempt
-            porting._save_state(last_attempt=0)
-            self.assertIsNotNone(porting.background_maintenance())
+            for noted in (0, time.time() + 365 * 86400):  # long ago, or by a clock that was wrong
+                porting._save_state(last_attempt=noted)
+                job = porting.background_maintenance()
+                self.assertIsNotNone(job, noted)
+                self.wait(job)
 
     def test_newer_frameport_release_is_picked_up(self):
         porting.setup(lambda line: None)

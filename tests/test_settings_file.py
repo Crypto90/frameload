@@ -276,6 +276,7 @@ class TestSettingsRoutes(SettingsCase):
     ROUTES = {
         "/api/ui/appearance": {"skin": "b", "daylight": "dark"},
         "/api/ui/starting": {"close_on_vr_start": True},
+        "/api/artwork/settings": {"look_online": False},
         "/api/power/settings": {"while_busy": False},
         "/api/compat/settings": {"show": False},
         "/api/guard/settings": {"enabled": False},

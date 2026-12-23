@@ -8,6 +8,7 @@ draws the placeholders properly from the icon, the cover and the title (see comp
 """
 from __future__ import annotations
 
+import contextlib
 import glob
 import hashlib
 import json
@@ -15,16 +16,19 @@ import os
 import re
 import struct
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
 import zlib
 from typing import Any, Dict, List, Optional, Tuple
 
-from ..config import DATA_DIR, has_own_mirror, mirror_enabled
+from ..config import DATA_DIR, Config, has_own_mirror, mirror_enabled
+from ..system.fsutil import is_recent
 
 THUMB_DIR = os.path.join(DATA_DIR, ".meta/thumbnails")
 MISS_TTL = 7 * 24 * 3600
+ASK_AGAIN = 600  # seconds until a cover is looked for again when the network or the server was away
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 # name -> (width, height); logo is left out: a full cover used as a logo hides the hero image
 SLOTS = {"poster": (600, 900), "banner": (920, 430), "hero": (1920, 620), "icon": (256, 256)}
@@ -34,7 +38,7 @@ COMPOSED_SLOTS = ("poster", "banner", "hero", "logo", "icon")
 STATE_FILE = "artwork.json"  # slot -> "downloaded" | "generated" | "composed"
 ICON_NAMES = re.compile(r"^res/(?:mipmap|drawable)[^/]*/(?:ic_launcher|app_icon|icon|ic_launcher_foreground)[^/]*\.(?:png|webp)$")
 MAX_ICON_BYTES = 8 * 1024 * 1024
-_misses: Dict[str, float] = {}
+_misses: Dict[str, float] = {}  # package -> until when its cover is not looked for (time.monotonic)
 
 
 def image_extension(data: bytes) -> str:
@@ -295,13 +299,22 @@ def save_composed(output_dir: str, slot: str, data: bytes) -> str:
 
 
 def _download(url: str, timeout: float = 4.0) -> Optional[bytes]:
+    """The picture at this address, None when there is none. Raises when that could not be found out (no network)."""
+    req = urllib.request.Request(url, headers={"User-Agent": "FrameLoad"})
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "FrameLoad"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = resp.read(MAX_IMAGE_BYTES + 1)
-        return data if len(data) <= MAX_IMAGE_BYTES and image_extension(data) else None
-    except Exception:
-        return None
+    except urllib.error.HTTPError as e:
+        e.close()
+        if e.code in (404, 410):
+            return None
+        raise
+    return data if len(data) <= MAX_IMAGE_BYTES and image_extension(data) else None
+
+
+def looks_online() -> bool:
+    """Whether FrameLoad may ask for covers (System > Game Covers): each question names an app the player has."""
+    return bool(Config.get()["artwork"].get("look_online", True))
 
 
 class ArtworkManager:
@@ -320,7 +333,8 @@ class ArtworkManager:
 
     @staticmethod
     def ensure_artwork(package_name: str, title: str, output_dir: str, icon_url: str = "") -> Dict[str, str]:
-        """Fills output_dir with poster, banner, hero and icon. Existing files are kept."""
+        """Fills output_dir with poster, banner, hero and icon. Existing files are kept, except a poster that was only
+        drawn (an install without a network): it makes way for a real cover once there is one."""
         os.makedirs(output_dir, exist_ok=True)
 
         def existing(slot: str) -> Optional[str]:
@@ -334,18 +348,25 @@ class ArtworkManager:
             path = os.path.join(output_dir, slot + (image_extension(data) or ".png"))
             with open(path, "wb") as f:
                 f.write(data)
+            for ext in (".png", ".jpg", ".webp"):
+                if os.path.join(output_dir, slot + ext) != path:
+                    with contextlib.suppress(OSError):
+                        os.remove(os.path.join(output_dir, slot + ext))
             return path
 
         art: Dict[str, str] = {slot: path for slot in SLOTS for path in [existing(slot)] if path}
 
         state: Dict[str, str] = {}
         if "icon" not in art and icon_url.startswith("https://"):
-            icon = _download(icon_url)
+            icon = None
+            with contextlib.suppress(Exception):
+                icon = _download(icon_url)
             if icon:
                 art["icon"] = write("icon", icon)
                 state["icon"] = "downloaded"
 
-        if "poster" not in art:
+        sources = slot_sources(output_dir, package_name, title)
+        if "poster" not in art or sources.get("poster") in ("generated", "composed"):
             cover_path = ArtworkManager._local_thumbnail(package_name) or ArtworkManager._fetch_cover_art(
                 package_name, title, output_dir)
             if cover_path and os.path.isfile(cover_path):
@@ -354,6 +375,8 @@ class ArtworkManager:
                 if image_extension(cover):
                     art["poster"] = write("poster", cover)
                     state["poster"] = "downloaded"
+                    # The dashboard draws these from the cover then: again, where it had only the icon.
+                    state.update({slot: "generated" for slot in ("banner", "hero") if sources.get(slot) == "composed"})
                     # Without a complete icon of its own (none, or only an adaptive icon's foreground
                     # layer) the cover is the best icon there is. With the APK's launcher icon, the
                     # slot stays a placeholder and the dashboard draws that icon.
@@ -375,15 +398,12 @@ class ArtworkManager:
         """Tries to download a cover from community repositories. Misses are remembered for a week,
         so a package without artwork is not looked up again on every page load."""
         marker = os.path.join(THUMB_DIR, f"{package_name}.miss")
-        now = time.time()
-        if now - _misses.get(package_name, 0) < MISS_TTL:
+        if not looks_online() or time.monotonic() < _misses.get(package_name, 0):
             return None
-        try:
-            if now - os.path.getmtime(marker) < MISS_TTL:
-                _misses[package_name] = now
+        with contextlib.suppress(OSError):
+            if is_recent(os.path.getmtime(marker), MISS_TTL):
+                _misses[package_name] = time.monotonic() + MISS_TTL
                 return None
-        except OSError:
-            pass
 
         safe_pkg = urllib.parse.quote(package_name)
         candidates = [
@@ -392,8 +412,13 @@ class ArtworkManager:
         ]
         if mirror_enabled() and not has_own_mirror():  # asking for a cover names the player's game to that site
             candidates.append(f"https://vrpirates.wiki/thumbnails/{safe_pkg}.jpg")
+        all_asked = True
         for url in candidates:
-            data = _download(url)
+            try:
+                data = _download(url)
+            except Exception:
+                all_asked = False
+                continue
             if data:
                 os.makedirs(output_dir, exist_ok=True)
                 target_file = os.path.join(output_dir, "cover" + image_extension(data))
@@ -401,13 +426,12 @@ class ArtworkManager:
                     f.write(data)
                 return target_file
 
-        _misses[package_name] = now
-        try:
-            os.makedirs(THUMB_DIR, exist_ok=True)
-            with open(marker, "w", encoding="utf-8") as f:
-                f.write(str(int(now)))
-        except OSError:
-            pass
+        _misses[package_name] = time.monotonic() + (MISS_TTL if all_asked else ASK_AGAIN)
+        if all_asked:
+            with contextlib.suppress(OSError):
+                os.makedirs(THUMB_DIR, exist_ok=True)
+                with open(marker, "w", encoding="utf-8") as f:
+                    f.write(str(int(time.time())))
         return None
 
     @staticmethod

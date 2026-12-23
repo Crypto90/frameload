@@ -1061,6 +1061,12 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 cfg.raw.setdefault("ui", {})["close_on_vr_start"] = body.get("close_on_vr_start") is True
                 cfg.save()
             self.send_json({"success": True, "close_on_vr_start": cfg.raw["ui"]["close_on_vr_start"]})
+        elif path == "/api/artwork/settings":
+            with Config.lock:
+                cfg = Config.get()
+                cfg.raw["artwork"]["look_online"] = body.get("look_online") is True
+                cfg.save()
+            self.send_json({"success": True, "look_online": cfg.raw["artwork"]["look_online"]})
         elif path == "/api/power/keep-awake":
             try:
                 power.KeepAwake.set_manual(float(body.get("hours", 0)))

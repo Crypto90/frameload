@@ -65,6 +65,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "steam": {
         "add_grid_artwork": True,
     },
+    # Whether covers for installed games are looked for on GitHub (installer/artwork.py).
+    "artwork": {"look_online": True},
     # The dashboard's look (System > Appearance): a..f, and Daylight's light or dark version.
     # Also "close_on_vr_start" (System > Starting Games, off unless set): a VR game's launcher closes
     # FrameLoad's window when the game shows its first picture (system/steam_ui.py).

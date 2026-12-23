@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Optional
 
 from .. import __version__
 from ..config import Config, DATA_DIR, SettingsNotSaved
+from ..system.fsutil import is_recent
 
 SERVER = "https://frameload.crypto90.de"
 CACHE_FILE = os.path.join(DATA_DIR, "compat_list.json")
@@ -251,7 +252,7 @@ def _refresh_if_stale() -> None:
     with _lock:
         _load_cache()
         now = time.time()
-        stale = now - _state["fetched"] > REFRESH_SECONDS and now - _state["tried"] > RETRY_SECONDS
+        stale = not is_recent(_state["fetched"], REFRESH_SECONDS, now) and not is_recent(_state["tried"], RETRY_SECONDS, now)
         if stale and not _state["fetching"]:
             _state["fetching"], _state["tried"] = True, now
             threading.Thread(target=_fetch, daemon=True, name="compat-list").start()
