@@ -245,11 +245,11 @@ def is_in_use(folder: str) -> bool:
 def leads_out(path: str, game_folder: str) -> bool:
     """Whether something in a game's data really lies outside of it. A game can make links in its data: they lead
     somewhere in its container, and somewhere else on the headset, where FrameLoad may write and the game may not.
-    game_folder: the one with lepton-data and lepton-app, which are out of the game's reach themselves, and so is the
-    entry obb in lepton-app: when that is a link, the player keeps the OBB files on another drive."""
+    game_folder: the one with lepton-data and lepton-app, which are out of the game's reach themselves, and so are the
+    entries external and obb in them: when one of these is a link, the player keeps those files on another drive."""
     real = os.path.realpath(path) + os.sep
     return not any(real.startswith(os.path.realpath(os.path.join(game_folder, part)) + os.sep)
-                   for part in ("lepton-data", "lepton-app", "lepton-app/obb"))
+                   for part in ("lepton-data", "lepton-data/external", "lepton-app", "lepton-app/obb"))
 
 
 def copy_leads_out(source: str, dest: str, game_folder: str) -> str:
