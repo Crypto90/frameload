@@ -219,6 +219,15 @@ print(", ".join(g["title"] or g["package"] for g in open_apps()))
 ' 2>/dev/null | tail -n1
 }
 
+# The games that the running server is moving to another drive. Up to v1.6.1 it does not tell.
+games_being_moved() {
+    python3 -c "
+import json, urllib.request
+with urllib.request.urlopen('http://127.0.0.1:$FRAMELOAD_PORT/api/storage/moves', timeout=2) as resp:
+    print(', '.join(move['title'] or 'A game' for move in json.load(resp)['moves'] if move['running']))
+" 2>/dev/null || true
+}
+
 # A path in the Exec line of a desktop entry. One with special characters is quoted, with what has a meaning there escaped;
 # the backslashes are double, because a desktop entry's own escapes are undone before the quotes are read. Any other stays
 # as it is: outside a desktop, xdg-open (frameload:// links) does not understand the quotes.
@@ -386,6 +395,8 @@ elif ! PLAYING="$(games_being_played)"; then
     WAIT_REASON="It was not restarted because FrameLoad could not check whether a game is running."
 elif [[ -n "$PLAYING" ]]; then
     WAIT_REASON="$PLAYING is running, and restarting FrameLoad can end a game it started. Close the game first."
+elif MOVING="$(games_being_moved)" && [[ -n "$MOVING" ]]; then
+    WAIT_REASON="$MOVING is being moved to another drive, and restarting FrameLoad would cut that off. Wait until it is done."
 fi
 
 say "Starting FrameLoad daemon..."

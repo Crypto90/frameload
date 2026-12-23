@@ -52,7 +52,9 @@ from . import __version__
 config = {{}} if os.path.exists(os.path.expanduser("~/tells-no-version")) else {{"version": __version__}}
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        data = json.dumps(config).encode()
+        moving = os.path.exists(os.path.expanduser("~/moving"))
+        moves = [{{"title": "Old", "running": False}}, {{"title": "Neon Drift", "running": moving}}]
+        data = json.dumps({{"moves": moves}} if self.path == "/api/storage/moves" else config).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -665,6 +667,17 @@ class TestWhatRunsAfterwards(ScriptCase):
         code, out = self.installed()
         self.assertEqual((code, self.running()[0]), (0, "1.0.1"), out)
         self.assertNotIn("keeps running", out)
+
+    def test_a_move_to_another_drive_is_not_cut_off(self):
+        self.write("home/moving", "")
+        self.start_old_then_update()
+        code, out = self.installed()
+        self.assertEqual((code, self.running()), (0, ("1.0.0", self.old_pid)), out)
+        self.assertIn("The old FrameLoad (1.0.0) keeps running until FrameLoad is restarted. "
+                      "Neon Drift is being moved to another drive", out)
+        os.remove(os.path.join(self.home, "moving"))
+        code, out = self.installed()
+        self.assertEqual((code, self.running()[0]), (0, "1.0.1"), out)
 
     def test_a_server_that_does_not_tell_its_version(self):
         """FrameLoad up to v1.6.0"""
