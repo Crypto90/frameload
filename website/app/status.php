@@ -93,13 +93,16 @@ function among(PDO $pdo, ?array $packages): string
 
 /**
  * The reports that decide: of those that count each headset's latest of a game, and of each version etc. with $per,
- * short looks passed over. So a headset's older report stands until a newer one that says something counts.
+ * short looks passed over. So a headset's older report stands until a newer one that says something counts. The latest is
+ * by when the session ended: a report that did not get through arrives after the next one. (With MAX(), SQLite takes
+ * the other columns from the row that has it.)
  */
 function latest_reports(PDO $pdo, ?array $packages, bool $waiting, string $per = ''): PDOStatement
 {
     $counting = counting($waiting) . ' AND NOT ' . short_look() . ' ' . among($pdo, $packages);
     return $pdo->query("SELECT package, version_code, outcome, rating, drew, fps, foveation, gpu_driver, created_at FROM reports
-        WHERE id IN (SELECT MAX(id) FROM reports WHERE $counting GROUP BY package, install_hash $per)");
+        WHERE id IN (SELECT id FROM (SELECT id, MAX(session_end) FROM reports WHERE $counting
+                                     GROUP BY package, install_hash $per))");
 }
 
 /**

@@ -109,7 +109,7 @@ function write_ahead(PDO $pdo): void
         try {
             $pdo->query('PRAGMA journal_mode = WAL')->fetchColumn();
         } catch (PDOException $e) {
-            if (!$tries) {
+            if (!$tries || $e->errorInfo[1] !== 5) { // 5: locked. Anything else will not pass by waiting.
                 throw $e;
             }
         }
@@ -248,7 +248,8 @@ function address_key(): string
         touch($new);
         chmod($new, 0600);
         file_put_contents($new, "<?php return '" . bin2hex(random_bytes(32)) . "';\n");
-        if (@link($new, $file) || is_file($file)) { // the first of several requests makes it
+        // The first of several requests makes it. (Some hosts switch link() off.)
+        if ((function_exists('link') && @link($new, $file)) || is_file($file)) {
             unlink($new);
         } else {
             rename($new, $file);
@@ -260,7 +261,7 @@ function address_key(): string
 /** The sender's address. Behind the site's own reverse proxies ('trusted_proxies') it is the one they pass on. */
 function client_ip(): string
 {
-    $ip = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
+    $ip = preg_replace('/^::ffff:(?=\d+\.)/i', '', $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0'); // IPv4 written as IPv6
     // Each proxy adds at the end who called it, so only what a trusted one wrote is believed.
     foreach (array_reverse(explode(',', $_SERVER['HTTP_X_FORWARDED_FOR'] ?? '')) as $caller) {
         if (!in_array($ip, (array)config()['trusted_proxies'], true) || !filter_var(trim($caller), FILTER_VALIDATE_IP)) {

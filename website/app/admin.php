@@ -218,9 +218,17 @@ function decide(PDO $pdo, string $command, string $package): string
                 return $reports->rowCount() . " reports deleted. The game is in the team's list (app/seed.php) and stays: "
                     . 'use hide or block to take it off the list';
             }
-            $pdo->prepare('DELETE FROM games WHERE package = ?')->execute([$package]);
+            $leftOut = in_array($package, LEFT_OUT, true); // without its place such a game would be a new one again
+            if ($leftOut) {
+                $set($state === 'blocked' ? 'blocked' : 'hidden');
+            } else {
+                $pdo->prepare('DELETE FROM games WHERE package = ?')->execute([$package]);
+            }
             $forget(ICON_DIR);
             $forget(ICON_WAITING_DIR);
+            if ($leftOut) {
+                return $reports->rowCount() . ' reports deleted. The site leaves this game out (app/seed.php), so it stays off the list';
+            }
             return 'deleted with ' . $reports->rowCount() . ' reports. New reports make it a new game again; block it to prevent that';
         case 'icon-approve':
             $file = icon_file($package, ICON_WAITING_DIR);

@@ -53,7 +53,7 @@ page_start('FrameLoad', 'Install and play the Quest games and Android apps you o
   <div class="section-head">
     <div>
       <h2>Compatibility list</h2>
-      <p class="muted">Tested by the FrameLoad team and rated from anonymous session reports of headsets that share them. Each headset's latest session counts once, from 24 hours after it was sent; one that ended normally within two minutes is only a short look and is passed over. Results show from <?= STATUS_MIN_HEADSETS ?> headsets on.</p>
+      <p class="muted">Tested by the FrameLoad team and rated from anonymous session reports of headsets that share them. Each headset's latest session counts once, from 24 hours after it was sent; one that showed its picture and ended normally within two minutes is only a short look and is passed over. Results show from <?= STATUS_MIN_HEADSETS ?> headsets on.</p>
     </div>
   </div>
 

@@ -81,7 +81,8 @@ their owner; a user who may not write them is told so. It answers no web request
   ignores it; stopping that would mean naming the game in the public list.) `icon-remove` also ends the sending for a
   game whose icon the site always refuses, an engine's default one.
 - **What the site leaves out.** `LEFT_OUT` in `app/seed.php` names unofficial ports and changed copies of commercial
-  games. The site hides them whatever headsets report; `show` puts one on the list all the same, and that stays.
+  games. The site hides them whatever headsets report; `show` puts one on the list all the same, and that stays. `delete`
+  removes only the reports and the icon of such a game: it stays hidden, or blocked.
 - **The team's results.** Reports never change the settings in `app/seed.php`. Where headsets did better with others,
   the tool shows it: test the game again and change `seed.php`, or leave it. For a game of the team's list `delete`
   removes only the reports, which brings the team's status back.
@@ -133,6 +134,8 @@ session before it goes on speaking for that headset (`short_look()`).
 **A report counts for anything public only once the site has had it for 24 hours, and then the numbers of headsets
 apply.** So many reports at once change nothing for a day, and `php app/admin.php` shows meanwhile what they will change.
 Of each headset the latest report that counts and is no short look is taken: its older one until the newer one counts.
+The latest is the session that ended last, not the report that arrived last: FrameLoad sends a report that did not get
+through after the next one that does.
 Reports older than 120 days no longer count.
 
 | What | Headsets |

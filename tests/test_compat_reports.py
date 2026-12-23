@@ -205,6 +205,26 @@ class TestCompatReports(unittest.TestCase):
             compat_reports.save_settings({"share": False})  # the player does not want them sent any more
             self.assertFalse(os.path.exists(compat_reports.UNSENT_FILE))
 
+    def test_switching_sharing_off_stops_the_kept_reports_too(self):
+        now, posted = int(time.time()), []
+
+        def urlopen(request, timeout):
+            posted.append(json.loads(request.data)["session_end"])
+            if len(posted) == off_at:
+                compat_reports.save_settings({"share": False})
+            if fails:
+                raise OSError("no network")
+            return FakeResponse(b'{"ok": true, "rating": "working"}')
+        with patch.object(compat_reports, "_urlopen", side_effect=urlopen), \
+                patch("frameload.manager.tuning.TuningManager.effective_settings", return_value={}):
+            for off_at, fails, expected in ((2, False, 2), (1, True, 1)):  # while they are sent; while one fails
+                posted.clear()
+                compat_reports.save_settings({"share": True})
+                compat_reports._write_unsent([{"package": PKG, "session_end": now - 100 - n} for n in range(5)])
+                compat_reports.send(record(end=now), {"package": PKG})
+                self.assertEqual(len(posted), expected)
+                self.assertFalse(os.path.exists(compat_reports.UNSENT_FILE))
+
     def test_a_report_does_not_fetch_the_list_again(self):
         compat_reports.save_settings({"share": True})
         dep = self.write_art("full")
