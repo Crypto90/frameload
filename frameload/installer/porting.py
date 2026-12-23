@@ -869,7 +869,8 @@ class PortingJobs:
                    "log": [], "error": "", "result": None, "started": time.time(), "finished": 0.0,
                    "step": 0, "progress": 0.0, "ceiling": 4.0}
             cls._jobs[job["id"]] = job
-            for old in sorted(cls._jobs.values(), key=lambda j: j["started"])[:-10]:
+            ended = [j for j in cls._jobs.values() if j["status"] not in ("running", "queued")]
+            for old in sorted(ended, key=lambda j: j["started"])[:-10]:
                 cls._jobs.pop(old["id"], None)
 
         def log(line: str) -> None:

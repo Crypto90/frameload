@@ -9,6 +9,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.parse
@@ -175,6 +176,21 @@ class TestPorting(LibraryTestCase):
         for _ in range(2000):  # a long conversion with lots of output stops short of the next step
             porting.track_progress(quiet, "  converting...")
         self.assertEqual(quiet["progress"], 82.0)
+
+    def test_a_long_queue_forgets_no_job_that_is_not_done(self):
+        porting.PortingJobs._jobs.clear()
+        self.addCleanup(porting.PortingJobs._jobs.clear)
+        go_on = threading.Event()
+        self.addCleanup(go_on.set)
+        ids = [porting.PortingJobs.start("port", lambda log: go_on.wait(20), package=f"x.y{n}", queue=True)["id"] for n in range(15)]
+        self.assertEqual([i for i in ids if not porting.PortingJobs.get(i)], [])
+        self.assertEqual(porting.PortingJobs.active_id(), next(i for i in ids if porting.PortingJobs.get(i)["status"] == "running"))
+        go_on.set()
+        deadline = time.time() + 10
+        while porting.PortingJobs.active() and time.time() < deadline:
+            time.sleep(0.02)
+        porting.PortingJobs.start("port", lambda log: None, package="x.z", queue=True)
+        self.assertLessEqual(len(porting.PortingJobs._jobs), 11)  # the ended ones do go
 
     def test_jobs_run_in_background_and_one_at_a_time(self):
         pkg = "com.studio.job"
