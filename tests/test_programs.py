@@ -309,21 +309,25 @@ class TestSameName(ProgramCase):
             self.assertEqual(self.install(os.path.join(self.source, "a", name))["package"], first)
 
     def test_a_program_on_a_card_that_is_out_keeps_its_id(self):
-        self.patch(steam_session, "STATE_FILE", os.path.join(self.tmp, "steam_shortcuts.json"))
         on_card = os.path.join(self.libraries[CARD], "win.game")
         shutil.move(self.app("win.game"), on_card)
         steam_session.note_written(os.path.join(on_card, "launch.sh"), "Halo")
-        os.rename(self.libraries[CARD], self.libraries[CARD] + ".out")
+        card = os.path.dirname(self.libraries[CARD])
+        os.rename(card, card + ".out")
         for source in (self.one, self.two):  # what is on the card cannot be compared
             with self.assertRaisesRegex(programs.SameName, r"Halo \(win\.game\)"):
                 self.install(source)
         with self.assertRaisesRegex(ValueError, "Halo is on a drive that is not connected"):
             self.install(self.two, replaces="win.game")
         self.assertEqual(self.install(self.two, replaces="", title="Doom")["package"], "win.game_2")
-        os.rename(self.libraries[CARD] + ".out", self.libraries[CARD])
+        os.rename(card + ".out", card)
         self.assertEqual({g["package"]: g["title"] for g in InstalledManager.list_installed()},
                          {"win.game": "Halo", "win.game_2": "Doom"})
         self.assertEqual(self.install(self.one)["package"], "win.game")
+        # A drive that is there and has no games any more is not out: what was on it is gone.
+        shutil.rmtree(self.libraries[CARD])
+        seen = PackageLoader.inspect_source(self.one)
+        self.assertEqual((seen["package_name"], [app["package"] for app in seen["same_name"]]), ("win.game", ["win.game_2"]))
 
     def test_a_new_version_keeps_folder_saves_title_and_tile(self):
         record = self.app("win.game", "deployment.json")

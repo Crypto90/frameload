@@ -37,7 +37,7 @@ from frameload.manager.launcher import GameLauncher  # noqa: E402
 from frameload.manager.storage import StorageManager  # noqa: E402
 from frameload.manager.tuning import TuningManager  # noqa: E402
 from frameload.manager.uninstaller import Uninstaller  # noqa: E402
-from frameload.system import fsutil, power, shortcuts  # noqa: E402
+from frameload.system import fsutil, power, shortcuts, steam_session  # noqa: E402
 from frameload.system.steam_vdf import vdf_decode  # noqa: E402
 
 PKG = "com.studio.game"
@@ -106,6 +106,7 @@ class LibraryCase(unittest.TestCase):
         self.patch("frameload.manager.backup.BACKUP_DIR", os.path.join(self.tmp, "backups"))
         self.patch("frameload.manager.backup.AUTO_INDEX", os.path.join(self.tmp, "backups", "automatic.json"))
         self.patch(fsutil, "podman", lambda: None)
+        self.patch(steam_session, "STATE_FILE", os.path.join(self.tmp, "steam_shortcuts.json"))
         self.patch(placing, "WAIT", 0.3)
         usage = shutil.disk_usage(self.tmp)
         self.patch(placing.shutil, "disk_usage", lambda path: usage._replace(free=self.free))
