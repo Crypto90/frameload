@@ -254,12 +254,10 @@ class InstalledManager:
     def list_installed() -> List[Dict[str, Any]]:
         """Scans internal SSD and mounted MicroSD cards for installed games. A game with folders on two drives is
         listed once, as the one every action uses (pick_game)."""
+        from .guard import running_games
         from .sessions import summary as last_session  # sessions reads deployment.json through this module
         games = []
-        try:
-            running_containers = InstalledManager._get_running_lepton_containers()
-        except Exception:
-            running_containers = []
+        running_containers = InstalledManager._get_running_lepton_containers()
         try:
             anchors = InstalledManager.get_all_anchor_dirs()
         except Exception:
@@ -297,7 +295,10 @@ class InstalledManager:
                     art_dir = os.path.join(game_anchor, "artwork")
 
                     # Running status
-                    is_running = f"lepton-steamlaunch-{appid}" in running_containers if appid else False
+                    if running_containers is None:  # else a running game would lose its Stop button
+                        is_running = bool(running_games([{"package": pkg, "base": base}]))
+                    else:
+                        is_running = f"lepton-steamlaunch-{appid}" in running_containers if appid else False
                     gameid = (appid << 32) | 0x02000000 if appid > 0 else 0
 
                     games.append({
@@ -368,11 +369,12 @@ class InstalledManager:
         return bool(game) and os.path.realpath(game["anchor"]) != os.path.realpath(dep["anchor"])
 
     @staticmethod
-    def _get_running_lepton_containers() -> List[str]:
+    def _get_running_lepton_containers() -> Optional[List[str]]:
+        """None when podman does not answer (it is stuck, or its storage is locked): then the games' launch locks tell."""
         try:
             res = subprocess.run(["podman", "ps", "--format", "{{.Names}}"], capture_output=True, text=True, timeout=15)
             if res.returncode == 0:
                 return res.stdout.split()
-        except (OSError, subprocess.SubprocessError):  # stuck: the library is shown without what runs
+        except (OSError, subprocess.SubprocessError):
             pass
-        return []
+        return None

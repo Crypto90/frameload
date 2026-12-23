@@ -89,6 +89,22 @@ class TestAutomaticQuality(unittest.TestCase):
         # FrameLoad's own extra resolution always goes back.
         self.assertEqual(self.play({"scale": 1.1}, (windows((72.0, 5), (55.0, 20)), 0.3, "quit"))["scale"], 1.0)
 
+    def test_a_resolution_below_1x_does_not_flip_for_ever(self):
+        """Held up by the processor as much as by the GPU: slow at 1.0x, steady at 0.9x with the GPU half idle."""
+        slow, good = (windows((72.0, 5), (55.0, 20)), 0.6, "quit"), (windows((72.1, 30)), 0.45, "quit")
+        auto, changes = {"rate_cap": 72}, []
+        for number in range(120):
+            auto, why = quality.decide(auto, *(good if auto.get("scale", 1.0) < 1.0 else slow), [], 90)
+            if why:
+                changes.append(number)
+        self.assertLessEqual(len([n for n in changes if n >= 40]), 6)
+        self.assertGreaterEqual(auto["scale"], 0.8)
+        # Once was one bad week: three good sessions bring the resolution back.
+        auto = self.play({"rate_cap": 72}, slow, slow)
+        self.assertEqual(auto["scale"], 0.9)
+        self.assertEqual([self.play(auto, *[good] * n)["scale"] for n in (2, 3)], [0.9, 1.0])
+        self.assertEqual(self.play({"scale": 0.9, "note": "from v1.6.1"}, good)["scale"], 1.0)
+
     def test_a_game_that_draws_every_second_frame(self):
         half = windows((36.1, 30))  # space warp: 36 of 72 Hz by design
         for gpu in (0.3, 0.45, None):

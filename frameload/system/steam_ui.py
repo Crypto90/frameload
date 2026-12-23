@@ -315,13 +315,15 @@ def dashboard_worker(launch_log: str, parent_pid: Any, wait_start: float = 240, 
     hidden, end, stamps, result = 0, time.time() + window, [], ""
     errors, last_error = 0, ""
     while time.time() < end and hidden < max_hides and _alive(parent_pid):
-        opened, ui_pos = _user_opened_dashboard(ui_log, ui_pos)
-        if opened:  # the player wants the dashboard: never close it on them
-            say(f"{_now()} dashboard opened with the controller: leaving it to the player")
-            result = "player"
-            break
         try:
-            if evaluate("SteamClient.OpenVR.VROverlay.IsDashboardVisible()"):
+            visible = evaluate("SteamClient.OpenVR.VROverlay.IsDashboardVisible()")
+            # Looked at last: Steam can take seconds to answer, and the menu it means can be the player's by then.
+            opened, ui_pos = _user_opened_dashboard(ui_log, ui_pos)
+            if opened:  # the player wants the dashboard: never close it on them
+                say(f"{_now()} dashboard opened with the controller: leaving it to the player")
+                result = "player"
+                break
+            if visible:
                 evaluate("SteamClient.OpenVR.VROverlay.HideDashboard()")
                 hidden += 1
                 stamps.append(time.time())
@@ -346,7 +348,8 @@ def dashboard_worker(launch_log: str, parent_pid: Any, wait_start: float = 240, 
             say(f"{_now()} closed FrameLoad's window")
             time.sleep(poll * 4)
             try:
-                if evaluate("SteamClient.OpenVR.VROverlay.IsDashboardVisible()"):
+                if evaluate("SteamClient.OpenVR.VROverlay.IsDashboardVisible()") \
+                        and not _user_opened_dashboard(ui_log, ui_pos)[0]:
                     evaluate("SteamClient.OpenVR.VROverlay.HideDashboard()")
                     hidden += 1
                     say(f"{_now()} dashboard hidden")

@@ -66,12 +66,13 @@ def settings() -> Dict[str, Any]:
 
 
 def save_settings(body: Dict[str, Any]) -> Dict[str, Any]:
-    cfg = Config.get()
-    compat = dict(cfg.raw.get("compat", {}))
-    for key in ("show", "share", "recommended"):
-        if key in body:
-            compat[key] = bool(body[key])
-    cfg["compat"] = compat
+    with Config.lock:
+        cfg = Config.get()
+        compat = dict(cfg.raw.get("compat", {}))
+        for key in ("show", "share", "recommended"):
+            if key in body:
+                compat[key] = bool(body[key])
+        cfg["compat"] = compat
     if not compat.get("share"):
         _write_unsent([])
     return settings()
@@ -215,7 +216,7 @@ def _send(record: Dict[str, Any], dep: Dict[str, Any]) -> Optional[Dict[str, Any
         error = str(e)[:200]
         if isinstance(e, urllib.error.HTTPError) and e.code == 403:  # its owner blocked the game
             error = "The compatibility list takes no reports for this game. You do not need to do anything."
-        elif _may_work_later(e):
+        elif _may_work_later(e) and settings()["share"]:
             _write_unsent([*_unsent(), {k: v for k, v in sent.items() if k != "icon"}])
             error += ". It is sent after the next session."
         _state["last_report"] = {"time": int(time.time()), "package": record.get("package"), "error": error}
@@ -254,11 +255,13 @@ def _unsent() -> List[Dict[str, Any]]:
 
 
 def _write_unsent(reports: List[Dict[str, Any]]) -> None:
+    """Keeps these reports for later: none once the player has switched sharing off, also when that was just now."""
     try:
-        if reports:
-            write_json(UNSENT_FILE, reports[-UNSENT_MAX:])
-        elif os.path.exists(UNSENT_FILE):
-            os.remove(UNSENT_FILE)
+        with Config.lock:
+            if reports and settings()["share"]:
+                write_json(UNSENT_FILE, reports[-UNSENT_MAX:])
+            elif os.path.exists(UNSENT_FILE):
+                os.remove(UNSENT_FILE)
     except OSError as e:
         print(f"[FrameLoad] Could not keep a compatibility report for later: {e}")
 
@@ -266,7 +269,7 @@ def _write_unsent(reports: List[Dict[str, Any]]) -> None:
 def _send_unsent() -> None:
     """Sends the kept reports, now that the site answers. The site knows a session it has already."""
     left = _unsent()
-    while left:
+    while left and settings()["share"]:
         try:
             _post(left[0])
         except Exception as e:

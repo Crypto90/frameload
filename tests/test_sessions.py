@@ -100,6 +100,8 @@ class TestLauncherRecord(unittest.TestCase):
         self.assertEqual(body.strip().split(";", 1)[0], "local rc=$?")
         self.assertIn('"$started" "$ended" "$rc" > "$app_dir/.session_end"', body)
         self.assertIn("printf '%s %s\\n' \"$started\" \"$ended\" >> \"$app_dir/.playtime\"", body)  # still two fields
+        # A podman that hangs must not keep the launcher, and with it the game's lock.
+        self.assertIn('timeout 15s podman kill "lepton-steamlaunch-$SteamAppId"', body)
         self.assertIn("export LEPTON_DUMP_LOGCAT=1", LAUNCH_SCRIPT_TEMPLATE)
         self.assertIn('fail "Lepton runtime not found on this system."', LAUNCH_SCRIPT_TEMPLATE)
         self.assertGreaterEqual(migrate.LAYOUT_VERSION, 7)  # existing games get the new launcher (AGENTS.md 4a.15)

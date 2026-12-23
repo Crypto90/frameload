@@ -373,6 +373,7 @@ class FreezeGuard:
     _last_stop = 0.0
     _last_tick = 0.0
     _swept_at = 0.0
+    _asleep = False  # the headset, at the last look
 
     @staticmethod
     def run_async(target: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
@@ -478,7 +479,8 @@ class FreezeGuard:
             session.setdefault("all_pids", set()).update(new)  # the kernel names a process it killed by its number
             pids = new
         fds = session.setdefault("fds", {})
-        if now - session.get("fds_at", -1e9) >= (60 if any(fds.values()) else 10):
+        # Soon again when nothing is drawn: a game that made its device new would seem to stand still.
+        if now - session.get("fds_at", -1e9) >= (60 if any(fds.values()) and (session.get("gpu") or 0) >= GPU_IDLE else 10):
             new_fds = {pid: perf.render_fds(pid, proc) for pid in pids}
             if new_fds != fds:
                 # A render device found later brings all its earlier GPU time: no share against the old sum.
@@ -507,6 +509,14 @@ class FreezeGuard:
         elif ns is None:
             session["gpu"] = None
         samples.append((now, ns))
+
+    @staticmethod
+    def _wait_again(session: Dict[str, Any], now: float) -> None:
+        """Nothing could be drawn until now: the wait for a new picture starts again."""
+        for clock in ("last_frame", "gpu_active_at"):
+            if session.get(clock):
+                session[clock] = now
+        session["gpu_samples"].clear()
 
     @classmethod
     def paused_reason(cls, session: Dict[str, Any], now: float) -> Tuple[str, Optional[str], Optional[bool]]:
@@ -714,11 +724,7 @@ class FreezeGuard:
                 "started": now, "started_wall": wall, "limit": "", "limit_at": 0.0,
                 "gpu_samples": deque(maxlen=80), "gpu_hot": 0, "start_id": start_id})
             if gap:  # the headset slept or the guard stalled: nobody could have drawn
-                if session.get("last_frame"):
-                    session["last_frame"] = now
-                if session.get("gpu_active_at"):
-                    session["gpu_active_at"] = now
-                session["gpu_samples"].clear()
+                cls._wait_again(session, now)
 
         # Before anything that asks podman: that can take until its time limit when memory is short.
         if cfg["enabled"]:
@@ -736,7 +742,14 @@ class FreezeGuard:
             cls._psi.clear()
 
         if any(game.get("vr", True) for game in running):
-            hmd_state()  # read along, so that it is known when a picture stops
+            asleep = "standby" in (hmd_state() or "").lower()  # read along, so that it is known when a picture stops
+            if cls._asleep and not asleep:  # put on again, maybe before the limit: the game needs a moment to draw
+                for game in running:
+                    session = cls.sessions[game["package"]]
+                    cls._wait_again(session, now)
+                    if session.get("paused") == ASLEEP:
+                        session["paused"] = ""
+            cls._asleep = asleep
         for game in running:
             session = cls.sessions[game["package"]]
             # Lepton creates the container a few seconds into the launch: keep trying for a minute.
