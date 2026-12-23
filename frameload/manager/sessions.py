@@ -618,6 +618,11 @@ def _duration(seconds: float) -> str:
     return f"{secs} s"
 
 
+def _length(start: float, end: float) -> float:
+    """How long a session was, 0 for unknown: with more than a day the clock was put right meanwhile (as play_stats)."""
+    return end - start if 0 <= end - start < 86400 else 0
+
+
 def _find_crash(pkg: str, lines: Sequence[str], crash: Sequence[str], system: Sequence[str],
                 pids: set, tombstone_file: bool) -> Optional[Dict[str, Any]]:
     """The first sign that the game crashed, or None."""
@@ -703,7 +708,7 @@ def classify(pkg: str, title: str, lines: Sequence[str], crash: Sequence[str] = 
     from . import launchlog
 
     t = title or pkg
-    duration = max(0, end - start) if end and start else 0
+    duration = _length(start, end) if end and start else 0
     lines = [ANSI_RE.sub("", ln).replace("\r", "") for ln in lines]
     pids = game_pids(pkg, lines, system)
     own = game_lines(lines, pids)
@@ -910,7 +915,7 @@ def _record(pkg: str, dep: Dict[str, Any], session: Dict[str, Any], guard_state:
         title = dep.get("title") or pkg
         record = {
             "package": pkg, "title": title, "appid": dep.get("appid"), "start": session["start"], "end": session["end"],
-            "duration": max(0, session["end"] - session["start"]), "rc": session.get("rc"),
+            "duration": _length(session["start"], session["end"]), "rc": session.get("rc"),
             "end_source": session.get("source", ""), "outcome": "unknown", "popup": False, "headline": f"{title} closed",
             "cause": f"FrameLoad could not find out how it ended: {e}", "advice": "", "findings": [], "evidence": [],
             "frames": {}, "sources": {}, "kind": "vr" if dep.get("is_vr", True) else "2d", "seen": True, "time": now}
@@ -1035,7 +1040,7 @@ def _store(pkg: str, dep: Dict[str, Any], session: Dict[str, Any], guard_state: 
     gs = guard_state or {}
     record = {
         "package": pkg, "title": title, "appid": dep.get("appid"), "start": start, "end": end,
-        "duration": max(0, end - start), "rc": session.get("rc"), "end_source": session.get("source", ""),
+        "duration": _length(start, end), "rc": session.get("rc"), "end_source": session.get("source", ""),
         "outcome": result["outcome"], "popup": result["popup"] and not quiet and _dialog_on(), "headline": result["headline"],
         "cause": result["cause"], "advice": result["advice"], "findings": result["findings"],
         "evidence": result["evidence"], "quit_note": result.get("quit_note", ""),

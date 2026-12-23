@@ -611,6 +611,12 @@ class TestRecords(SessionCase):
         self.write(".playtime", "")
         self.assertEqual(sessions.record_interrupted(PKG, boot=now - 100)["outcome"], "interrupted")
 
+    def test_a_clock_put_right_in_the_middle_of_a_game_makes_no_session_of_years(self):
+        self.session([START_PROC, PACING], length=3 * 365 * 86400)
+        record = sessions.finalize(PKG)
+        self.assertEqual((record["outcome"], record["duration"]), ("quit", 0))
+        self.assertEqual(record["cause"], "It closed normally.")
+
     def test_a_first_start_with_the_clock_ahead_does_not_silence_every_session(self):
         self.records_since(time.time() + 90 * 86400)
         self.assertLess(sessions._records_since(), time.time() + 1)
