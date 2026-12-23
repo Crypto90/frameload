@@ -246,7 +246,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             from .system.livestream import LiveStream
             self.send_json(LiveStream.status())
         elif path == "/api/live/stream":
-            self.stream_live(params.get("quality", [""])[0])
+            self.stream_live(params.get("quality", [""])[0], params.get("switch", [""])[0] == "1")
             return
         elif path == "/api/system/log":
             # System > FrameLoad Log: the server's own output and why it last stopped (redacted like a report).
@@ -1498,12 +1498,13 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def stream_live(self, quality: str) -> None:
-        """Fragmented MP4 of the headset view for as long as the viewer stays (system/livestream.py)."""
+    def stream_live(self, quality: str, switch: bool = False) -> None:
+        """Fragmented MP4 of the headset view for as long as the viewer stays (system/livestream.py). switch: the viewer
+        chose this quality in the menu just now; else a stream that is running stays as it is (X-Quality says which)."""
         from .system.livestream import VIEWER_TIMEOUT, LiveStream
 
         try:
-            init, gop, feed = LiveStream.subscribe(quality)
+            init, gop, feed = LiveStream.subscribe(quality, switch)
         except OSError as e:
             self.send_json({"error": str(e)}, status=HTTPStatus.SERVICE_UNAVAILABLE)
             return
@@ -1512,7 +1513,9 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             self.connection.settimeout(VIEWER_TIMEOUT)  # a viewer that stops reading must not keep this thread for ever
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "video/mp4")
-            self.send_header("X-Codecs", LiveStream.status().get("codecs") or "")
+            status = LiveStream.status()
+            self.send_header("X-Codecs", status.get("codecs") or "")
+            self.send_header("X-Quality", status.get("quality") or "")
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()

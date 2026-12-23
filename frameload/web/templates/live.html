@@ -167,7 +167,9 @@
       soundBtn.hidden = audible || paused;
     }
 
-    async function connect() {
+    // choose: the quality was picked in the menu just now. Otherwise this page joins the stream that is running, whatever
+    // its quality: two viewers would restart it for each other for ever.
+    async function connect(choose = false) {
       const mine = ++session;
       clearTimeout(retry);
       if (reader) { try { reader.cancel(); } catch (e) { /* gone */ } reader = null; }
@@ -176,13 +178,14 @@
       setLive(false);
       let resp;
       try {
-        resp = await fetch(`/api/live/stream?quality=${encodeURIComponent(quality.value)}`, { cache: "no-store" });
+        resp = await fetch(`/api/live/stream?quality=${encodeURIComponent(store.get("quality", quality.value))}${choose ? "&switch=1" : ""}`, { cache: "no-store" });
       } catch (e) { return again(mine, "The headset is not reachable."); }
       if (!resp.ok) {
         let msg = `The live view could not start (${resp.status}).`;
         try { msg = (await resp.json()).error || msg; } catch (e) { /* not JSON */ }
         return again(mine, msg);
       }
+      quality.value = resp.headers.get("X-Quality") || quality.value;
       const codecs = resp.headers.get("X-Codecs") || "avc1.640028";
       const ms = new MS();
       video.disableRemotePlayback = true;
@@ -308,7 +311,7 @@
       if (video.volume > 0 && video.muted) setSound(true); else renderButtons();
     });
     liveBtn.addEventListener("click", () => { if (video.buffered.length) video.currentTime = video.buffered.end(video.buffered.length - 1) - 0.15; });
-    quality.addEventListener("change", () => { store.set("quality", quality.value); connect(); });
+    quality.addEventListener("change", () => { store.set("quality", quality.value); connect(true); });
     $("lv-full").addEventListener("click", fullscreen);
     video.addEventListener("dblclick", fullscreen);
     document.addEventListener("keydown", e => {

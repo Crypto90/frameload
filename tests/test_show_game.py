@@ -153,6 +153,41 @@ class TestFirstFrame(TempCase):
         self.assertEqual(order.count("close"), 1)
         self.assertEqual(lines[-1], "result: hidden 1")
 
+    def test_one_answer_that_takes_too_long_does_not_leave_the_menu_open(self):
+        for failures in (1, 4):
+            dashboard, left = Dashboard(), [TimeoutError("timed out")] * failures
+
+            def evaluate(expression):
+                if left:
+                    raise left.pop()
+                return dashboard(expression)
+            hidden, lines = self.worker("FrameBridge: new layer: 0x1\n", evaluate, retry_wait=0.01)
+            self.assertEqual((hidden, lines[-1]), (1, "result: hidden 1"))
+            self.assertIn("steam ui: timed out", lines)
+
+        calls = []
+
+        def never(error):
+            def evaluate(expression):
+                calls.append(expression)
+                raise error
+            calls.clear()
+            return evaluate
+        _, lines = self.worker("FrameBridge: new layer: 0x1\n", never(TimeoutError("timed out")), retry_wait=0.01)
+        self.assertEqual((len(calls), lines[-1]), (5, "result: error timed out"))
+        # Steam's interface changed: asking again does not help.
+        _, lines = self.worker("FrameBridge: new layer: 0x1\n", never(RuntimeError("TypeError: x is undefined")), retry_wait=0.01)
+        self.assertEqual((len(calls), lines[-1]), (1, "result: error TypeError: x is undefined"))
+
+        # It answered before: what was hidden counts.
+        dashboard = Dashboard()
+
+        def goes_away(expression):
+            if not dashboard.visible:
+                raise ConnectionRefusedError("refused")
+            return dashboard(expression)
+        self.assertEqual(self.worker("FrameBridge: new layer: 0x1\n", goes_away, retry_wait=0.01)[1][-1], "result: hidden 1")
+
     def test_every_run_ends_with_one_result_line(self):
         cases = [
             ("boot only\n", Dashboard(), "result: no-frames"),

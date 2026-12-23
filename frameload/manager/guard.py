@@ -654,10 +654,12 @@ class FreezeGuard:
     def _session_ended(cls, pkg: str, state: Dict[str, Any], now: float, ended: float = 0) -> None:
         """ended: when its launcher was seen to be gone (unix time), 0 when the game was started again meanwhile."""
         last = state.get("last_frame")
+        # A game without FrameBridge whose GPU time could not be read: nobody knows whether it drew.
+        seen = last or state.get("gpu_history") or any(g["package"] == pkg and g.get("framebridge") for g in cls._games)
         guard_state = {"start": state.get("start_id"), "ended": ended, "pids": sorted(state.get("all_pids") or ()),
                        "oom_killed": now - state.get("oom_at", -1e9) <= OOM_BEFORE_END,
                        "fps": state.get("fps"), "last_frame_age": int(now - last) if last else None,
-                       "drew": bool(last or state.get("gpu_drawing")), "limit": state.get("limit", ""),
+                       "drew": bool(last or state.get("gpu_drawing")) if seen else None, "limit": state.get("limit", ""),
                        "gpu": state.get("gpu"), "gpu_p80": share_percentile(state.get("gpu_history") or [], 0.8),
                        "memory": cls.memory_info(state, now)}
         cls.run_async(records.finalize, pkg, guard_state)
