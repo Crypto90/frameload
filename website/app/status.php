@@ -100,8 +100,11 @@ function among(PDO $pdo, ?array $packages): string
 function latest_reports(PDO $pdo, ?array $packages, bool $waiting, string $per = ''): PDOStatement
 {
     $counting = counting($waiting) . ' AND NOT ' . short_look() . ' ' . among($pdo, $packages);
+    // A version of fewer headsets is shown nowhere: masses of made-up version codes must not fill PHP's memory.
+    $played = $per === '' ? '' : "AND (package, version_code) IN (SELECT package, version_code FROM reports WHERE $counting
+        GROUP BY package, version_code HAVING COUNT(DISTINCT install_hash) >= " . STATUS_MIN_HEADSETS . ')';
     return $pdo->query("SELECT package, version_code, outcome, rating, drew, fps, foveation, gpu_driver, created_at FROM reports
-        WHERE id IN (SELECT id FROM (SELECT id, MAX(session_end) FROM reports WHERE $counting
+        WHERE id IN (SELECT id FROM (SELECT id, MAX(session_end) FROM reports WHERE $counting $played
                                      GROUP BY package, install_hash $per))");
 }
 

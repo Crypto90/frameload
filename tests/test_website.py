@@ -720,6 +720,30 @@ class TestWebsite(unittest.TestCase):
         self.assertLessEqual(len(listed), 5000)
         for path in ("/", "/sitemap.php", "/game.php?package=org.junk39999.game"):
             self.assertEqual(self.call(path)[0], 200, path)
+        tool = subprocess.run(["php", "-d", "memory_limit=128M", os.path.join(self.site, "app", "admin.php")], capture_output=True,
+                              text=True, timeout=60)
+        self.assertEqual((tool.returncode, tool.stderr), (0, ""))
+        self.assertIn("On the list without your word: approve, hide or block (4000", tool.stdout)
+
+    def test_masses_of_made_up_versions_leave_the_list_standing(self):
+        self.start(options=("-d", "memory_limit=128M"))
+        self.call("/")
+        now = int(time.time())
+        db = sqlite3.connect(os.path.join(self.data, "frameload.sqlite"))
+        games = [f"org.junk{n}.game" for n in range(4900)] + ["org.liked.game"]
+        db.executemany(f"INSERT INTO games (package, title, updated_at) VALUES (?, ?, {now})", [(g, g) for g in games])
+        db.executemany("INSERT INTO reports (package, version_code, install_hash, ip_hash, session_end, outcome, rating, foveation, "
+                       f"duration, drew, created_at) VALUES (?, ?, ?, 'i', ?, 'quit', 'working', 'off', 600, 1, {now - 90000})",
+                       [(g, str(v), "abc"[v % 3], now - v) for g in games[:-1] for v in range(24)]
+                       + [("org.liked.game", "7", h, now) for h in "abc"])
+        db.execute("UPDATE meta SET value = 'x' WHERE key = 'list_version'")
+        db.commit()
+        db.close()
+        status, answer = self.call("/api/v1/compat.php")
+        self.assertEqual(status, 200)
+        listed = json.loads(answer)["games"]
+        self.assertEqual((listed["org.junk0.game"]["reports"], listed["org.junk0.game"]["status_by_version"]), (3, {}))
+        self.assertEqual(listed["org.liked.game"]["status_by_version"]["7"]["reports"], 3)
 
     def test_the_hourly_limits_know_a_connection_not_an_address(self):
         self.config("'reports_per_hour_per_ip' => 3, 'icon_uploads_per_hour_per_ip' => 2, 'trusted_proxies' => ['127.0.0.1']")

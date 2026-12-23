@@ -599,7 +599,7 @@ const checks = {
     assert.doesNotMatch(text, /Storage Drive|Mod/);  // it is on no drive yet
     await page.route((u) => u.pathname === "/api/installed/mods", (route) => route.fulfill({ json: { mods: [{ id: "x", name: "A mod", type: "mod", size_formatted: "1 B" }] } }));
     await facts("org.apps.radio", "installed");
-    assert.equal(await page.isVisible("#modal-mods-section"), true);
+    await until(page, () => document.getElementById("modal-mods-section").checkVisibility());
   },
   async "a game an older FrameLoad ported can be ported again from its page"(open) {
     const page = await open({ look: "d", before: mixedLibrary });
@@ -856,6 +856,17 @@ const checks = {
     await page.evaluate(() => window.scrollTo(0, 1e6));
     await until(page, () => state.catalog.items.length === 130);
     assert.equal(await page.isVisible("#catalog-infinite-loader"), false);
+  },
+  async "Browse shows all titles, also when the first page is the slowest answer"(open) {
+    const page = await open({ look: "a", size: { width: 2560, height: 1440 } });
+    await page.route((u) => u.pathname === "/api/catalog", async (route) => {
+      await sleep(new URL(route.request().url()).searchParams.get("page") === "1" ? 900 : 0);
+      await route.continue();
+    });
+    await page.evaluate(() => { state.catalog.items = []; goToTab("catalog"); });
+    await until(page, () => state.catalog.items.length >= 80);  // the end of 40 titles is in view here
+    await until(page, () => { window.scrollTo(0, 1e6); return state.catalog.items.length === 130; });
+    assert.equal(await page.evaluate(() => new Set(state.catalog.items.map((g) => g.id)).size), 130);
   },
   async "after an update the page waits for the new FrameLoad"(open) {
     const page = await open({ look: "a" });

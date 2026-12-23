@@ -6,6 +6,7 @@ if (PHP_SAPI !== 'cli') {
     http_response_code(404);
     exit;
 }
+ini_set('memory_limit', '-1'); // the overview reads every game, also when there are far more than the site shows
 require __DIR__ . '/bootstrap.php';
 
 const HELP = <<<TEXT
