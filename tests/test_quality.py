@@ -178,6 +178,7 @@ class TestBackupBeforeChange(unittest.TestCase):
         def fake_backup(pkg, anchor="", **_):
             name = f"{pkg}_save_2026102{len(made)}_120000.tar.gz"
             open(os.path.join(tmp, name), "w").close()
+            os.utime(os.path.join(tmp, name), (1e9 + 86400 * len(made),) * 2)  # long ago: the ones of the last days all stay
             made.append(name)
             return {"filename": name}
 
