@@ -33,6 +33,7 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fil
 
 # GitHub allows 60 anonymous API requests an hour per address; the dashboard asks far more often.
 CHECK_INTERVAL = 6 * 3600
+RETRY_INTERVAL = 300  # after a check that did not work
 _check_cache: Dict[str, Any] = {"time": 0.0, "data": None}
 _updating = threading.Lock()
 
@@ -188,9 +189,11 @@ class UpdateManager:
     def check_app_update(force: bool = False) -> Dict[str, Any]:
         """Checks GitHub for a newer FrameLoad release. A git install gets releases too, not every commit on main.
 
-        The answer is reused for six hours unless force is set (the user pressed Check)."""
-        if not force and _check_cache["data"] and time.time() - _check_cache["time"] < CHECK_INTERVAL:
-            return dict(_check_cache["data"])
+        The answer is reused for six hours unless force is set (the user pressed Check). One with "error" says that
+        GitHub could not be asked ("checked" is False then): it is asked again after five minutes."""
+        known = _check_cache["data"]
+        if not force and known and time.time() - _check_cache["time"] < (RETRY_INTERVAL if known.get("error") else CHECK_INTERVAL):
+            return dict(known)
         result = UpdateManager._check_app_update_now()
         _check_cache.update(time=time.time(), data=result)
         return dict(result)
@@ -208,7 +211,7 @@ class UpdateManager:
         published_at = ""
         download_url = ""
         checksums_url = ""
-        checked = False  # whether GitHub answered
+        error = ""  # why GitHub did not say anything, for the player
 
         api_url = f"{GITHUB_API_BASE}/repos/{REPO_OWNER}/{REPO_NAME}/releases/latest"
         try:
@@ -227,7 +230,6 @@ class UpdateManager:
                     release_notes = data.get("body", "")
                     published_at = data.get("published_at", "")
 
-                    checked = True
                     latest_tuple = parse_version(latest_tag)
                     if latest_tuple > cur_tuple:
                         has_update = True
@@ -238,10 +240,11 @@ class UpdateManager:
                         elif asset.get("name", "") == "SHA256SUMS":
                             checksums_url = asset.get("browser_download_url", "")
         except urllib.error.HTTPError as e:
-            if e.code != 404:
+            if e.code != 404:  # 404: nothing has been released yet
                 print(f"[FrameLoad] Could not check GitHub releases: {e}")
-        except Exception:
-            pass
+                error = f"GitHub answered with an error (HTTP {e.code})."
+        except Exception as e:
+            error = f"GitHub could not be reached: {getattr(e, 'reason', None) or e}"
 
         return {
             "has_update": has_update,
@@ -254,7 +257,8 @@ class UpdateManager:
             "download_url": download_url,
             "checksums_url": checksums_url,
             "is_git": is_git,
-            "checked": checked,
+            "checked": not error,
+            "error": error,
         }
 
     @staticmethod

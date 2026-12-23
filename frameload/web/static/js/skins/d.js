@@ -80,7 +80,7 @@
     const total = ctx.playtime(game.playtime_seconds);
     const meta = `${ctx.played(game)}${total ? ` · ${total}` : ""}`;
     return `
-      <div class="recent-card nd-rc${game.is_running ? " is-running" : ""}" draggable="false" onclick="openGameModal(${ctx.arg(game.package)}, 'installed')">
+      <div class="recent-card nd-rc${game.is_running ? " is-running" : ""}" role="button" tabindex="0" aria-label="${ctx.esc(game.title)}" data-nav-key="recent:${ctx.esc(game.package)}" draggable="false" onclick="openGameModal(${ctx.arg(game.package)}, 'installed')">
         <div class="recent-backdrop" style="background-image:${ctx.esc(ctx.cssUrl(ctx.art(game, "banner")))}, ${ctx.esc(ctx.cssUrl(ctx.art(game, "poster")))}"></div>
         ${artImg(ctx, game, "icon", "recent-cover")}
         <div class="recent-info">
@@ -98,7 +98,7 @@
     const update = ctx.updateFor(game);
     const where = game.is_external ? (game.device_name || "External") : "Internal";
     return `
-      <div class="game-card nd-card${game.is_running ? " is-running" : ""}" data-package="${ctx.esc(game.package)}" draggable="false" onclick="openGameModal(${pkg}, 'installed')">
+      <div class="game-card nd-card${game.is_running ? " is-running" : ""}" role="button" tabindex="0" aria-label="${ctx.esc(game.title)}" data-package="${ctx.esc(game.package)}" data-nav-key="tile:${ctx.esc(game.package)}" draggable="false" onclick="openGameModal(${pkg}, 'installed')">
         <div class="card-poster">
           ${artImg(ctx, game, "icon", "nd-cover")}
           <div class="badge-overlay">

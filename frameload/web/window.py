@@ -14,6 +14,8 @@ import argparse
 import os
 import sys
 
+from ..config import DATA_DIR
+
 ICON_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web", "static", "assets", "icon.png")
 
 
@@ -24,7 +26,7 @@ def try_qt(url: str, fullscreen: bool = False, width: int = 1280, height: int = 
     try:
         from PyQt6.QtCore import QUrl
         from PyQt6.QtGui import QIcon
-        from PyQt6.QtWebEngineCore import QWebEngineProfile, QWebEngineSettings
+        from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
         from PyQt6.QtWebEngineWidgets import QWebEngineView
         from PyQt6.QtWidgets import QApplication
         qt_flavor = "PyQt6"
@@ -32,7 +34,7 @@ def try_qt(url: str, fullscreen: bool = False, width: int = 1280, height: int = 
         try:
             from PySide6.QtCore import QUrl
             from PySide6.QtGui import QIcon
-            from PySide6.QtWebEngineCore import QWebEngineProfile, QWebEngineSettings
+            from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
             from PySide6.QtWebEngineWidgets import QWebEngineView
             from PySide6.QtWidgets import QApplication
             qt_flavor = "PySide6"
@@ -40,14 +42,14 @@ def try_qt(url: str, fullscreen: bool = False, width: int = 1280, height: int = 
             try:
                 from PyQt5.QtCore import QUrl
                 from PyQt5.QtGui import QIcon
-                from PyQt5.QtWebEngineWidgets import QWebEngineProfile, QWebEngineSettings, QWebEngineView
+                from PyQt5.QtWebEngineWidgets import QWebEnginePage, QWebEngineProfile, QWebEngineSettings, QWebEngineView
                 from PyQt5.QtWidgets import QApplication
                 qt_flavor = "PyQt5"
             except ImportError:
                 try:
                     from PySide2.QtCore import QUrl
                     from PySide2.QtGui import QIcon
-                    from PySide2.QtWebEngineWidgets import QWebEngineProfile, QWebEngineSettings, QWebEngineView
+                    from PySide2.QtWebEngineWidgets import QWebEnginePage, QWebEngineProfile, QWebEngineSettings, QWebEngineView
                     from PySide2.QtWidgets import QApplication
                     qt_flavor = "PySide2"
                 except ImportError:
@@ -64,6 +66,13 @@ def try_qt(url: str, fullscreen: bool = False, width: int = 1280, height: int = 
 
     view = QWebEngineView()
     view.setWindowTitle("FrameLoad")
+    # A profile with a name and a place of its own: Qt's default one forgets everything when the window closes (how the
+    # library is sorted, the app source, a dismissed update). Uninstalling FrameLoad removes DATA_DIR. The page belongs
+    # to the view and the profile to the application, because Qt wants the page gone before its profile.
+    profile = QWebEngineProfile("frameload", app)
+    profile.setPersistentStoragePath(os.path.join(DATA_DIR, "window"))
+    profile.setCachePath(os.path.join(DATA_DIR, "window", "cache"))
+    view.setPage(QWebEnginePage(profile, view))
 
     # Configure optimal WebEngine settings for VR web UI
     settings = view.settings()

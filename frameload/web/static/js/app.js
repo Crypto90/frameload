@@ -38,31 +38,142 @@ const state = {
 };
 
 // --- API Helpers ---
-async function apiError(res) {
-  const text = await res.text();
-  if (res.status === 401 && !state.uninstalling) { location.reload(); }
-  if (res.status === 403 && /refused/i.test(text)) showHostRefused();
+// Every request goes through api(). It throws when FrameLoad does not answer, when it answers with an HTTP error, and
+// when its answer says that it did not work ({error: ...} or success: false), so that no caller can take one of these
+// for a success or an empty list. The error has the text for the player, .offline or .status, and .data (the answer).
+// limit: give up after so many ms (for what is asked again soon anyway).
+async function api(url, data, limit = 0) {
+  const options = data === undefined ? {}
+    : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) };
+  if (limit && window.AbortSignal && AbortSignal.timeout) options.signal = AbortSignal.timeout(limit);
+  let res, text;
   try {
-    return new Error(JSON.parse(text).error || text || `HTTP ${res.status}`);
+    res = await fetch(url, options);
+    text = await res.text();
   } catch (_) {
-    return new Error(text || `HTTP ${res.status}`);
+    noteAnswer(false);
+    throw Object.assign(new Error("FrameLoad does not answer. Try again in a moment."), { offline: true, data: {} });
   }
+  noteAnswer(true);
+  if (res.status === 401 && !state.uninstalling) location.reload();
+  if (res.status === 403 && /refused/i.test(text)) showHostRefused();
+  let answer = null;
+  try {
+    answer = JSON.parse(text);
+  } catch (_) { /* a plain error page */ }
+  if (res.ok && answer && !answer.error && answer.success !== false) return answer;
+  const said = answer ? answer.error || answer.message : "";
+  throw Object.assign(new Error(said || (res.ok ? "FrameLoad could not do this." : `FrameLoad answered with an error (HTTP ${res.status}).`)),
+    { status: res.status, data: answer || {} });
 }
 
-async function apiGet(url) {
-  const res = await fetch(url);
-  if (!res.ok) throw await apiError(res);
-  return res.json();
+const apiGet = (url) => api(url);
+const apiPost = (url, data = {}) => api(url, data);
+const apiPoll = (url) => api(url, undefined, 30000);
+
+// api(...).catch(answerOf): for an answer whose "no" the caller reads itself. No answer is still an error.
+function answerOf(error) {
+  if (error.status === 200) return error.data;
+  throw error;
 }
 
-async function apiPost(url, data = {}) {
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(data)
+// === Is FrameLoad there? ===
+// api() reports every answer and every failure. After the second failure in a row a bar at the top says so, whatever is
+// asked again and again waits, and only this asks, less and less often, until FrameLoad is back.
+const connection = { lost: false, wait: 0, timer: null, restarting: false };
+
+function noteAnswer(answered) {
+  if (answered) {
+    clearTimeout(connection.timer);
+    connection.timer = null;
+    connection.wait = 0;
+    if (!connection.lost) return;
+    connection.lost = false;
+    showConnection();
+    pollNow();
+    if (state.catalog.failed) loadCatalog();
+    else if (state.catalog.retry && catalogEndInView()) loadMoreCatalog();
+    if (!state.updates.app) checkForUpdates(false);
+    if (state.activeTab === "storage") loadStorageOverview();
+    return;
+  }
+  if (connection.timer) return;
+  connection.lost = connection.wait > 0;
+  connection.wait = Math.min(15000, connection.wait * 2 || 1000);
+  connection.timer = setTimeout(() => {
+    connection.timer = null;
+    api("/api/config", undefined, 10000).catch(() => {});
+  }, connection.wait);
+  showConnection();
+}
+
+function showConnection() {
+  const lost = connection.lost && !connection.restarting;  // an update says itself that FrameLoad restarts
+  const banner = document.getElementById("connection-banner");
+  if (banner) banner.hidden = !lost;
+  document.querySelectorAll(".main-content").forEach(el => { el.style.opacity = lost ? "0.55" : ""; });
+}
+
+// === What is asked again and again ===
+// every() says how long to wait until the next time. A page nobody can see asks for nothing.
+const polls = [];
+
+function startPolling(ask, every) {
+  const poll = { ask, every, timer: null, asking: null, again: false };
+  polls.push(poll);
+  runPoll(poll);
+  return poll;
+}
+
+// Asks now, then goes on from there. Resolves when the answer is on the page.
+function runPoll(poll) {
+  if (poll.asking) {  // an answer is on its way that may be older than what just happened: once more after it
+    poll.again = true;
+    return poll.asking;
+  }
+  clearTimeout(poll.timer);
+  poll.asking = askPoll(poll).then(() => {
+    poll.asking = null;
+    if (polls.includes(poll)) poll.timer = setTimeout(() => runPoll(poll), poll.every());
   });
-  if (!res.ok) throw await apiError(res);
-  return res.json();
+  return poll.asking;
+}
+
+async function askPoll(poll) {
+  do {
+    poll.again = false;
+    if (document.hidden || connection.lost) return;
+    try {
+      await poll.ask();
+    } catch (e) {
+      if (!e.offline) console.warn("Asked again later:", e);
+    }
+  } while (poll.again);
+}
+
+function pollNow() {
+  polls.forEach(runPoll);
+}
+
+// The laser, a mouse, keys, a gamepad: somebody is here. After a minute without them, and most of all while a VR game
+// needs the headset for itself, the page asks far less often; the first sign of somebody brings everything up to date.
+let lastInput = Date.now();
+
+function somebodyIsHere() {
+  return Date.now() - lastInput < 60000;
+}
+
+function noteInput() {
+  const away = !somebodyIsHere();
+  lastInput = Date.now();
+  if (away) pollNow();
+}
+window.noteInput = noteInput;
+
+// The wait in ms: `near` seconds while somebody is here, `far` when not, `game` when a VR game runs then.
+function pace(near, far, game = far) {
+  if (somebodyIsHere()) return near * 1000;
+  return ((state.installed || []).some(g => g.is_running && g.is_vr) ? game : far) * 1000;
 }
 
 // The server answers 403 when the dashboard was opened under a host name it does not trust.
@@ -107,7 +218,19 @@ window.SteamOSK = {
   lastTrigger: 0,
   supported: true,
 
+  remote() {  // server.serve_index marks the page of a paired device
+    return document.documentElement.dataset.remote === "1";
+  },
+
   async init() {
+    if (this.remote()) {  // a paired phone or PC has a keyboard of its own; Steam's would open in the headset
+      this.enabled = false;
+      ["btn-search-osk", "keyboard-card"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.hidden = true;
+      });
+      return;
+    }
     const local = localStorage.getItem("frameload_osk_auto");
     if (local !== null) {
       this.enabled = local === "true";
@@ -169,14 +292,17 @@ window.SteamOSK = {
     this.enabled = !!val;
     localStorage.setItem("frameload_osk_auto", this.enabled ? "true" : "false");
     this.updateUI();
-    apiPost("/api/system/keyboard", { auto_trigger: this.enabled })
-      .catch(e => window.showToast(`The keyboard setting is kept on this device only. ${e.message}`, "warning"));
+    apiPost("/api/system/keyboard", { auto_trigger: this.enabled }).catch(e => {
+      if (e.status === 200) return;  // saved; the answer is about the keyboard itself
+      window.showToast(`The keyboard setting is kept on this device only. ${e.message}`, "warning");
+    });
     if (window.showToast) {
       window.showToast(this.enabled ? "⌨️ Steam Frame Keyboard: Auto-trigger on focus enabled" : "⌨️ Steam Frame Keyboard: Auto-trigger disabled (Manual mode)", "info");
     }
   },
 
   async trigger(action = "show") {
+    if (this.remote()) return;
     const now = Date.now();
     // Debounce rapid focus triggers within 700ms
     if (action === "show" && now - this.lastTrigger < 700) return;
@@ -223,22 +349,29 @@ document.addEventListener("DOMContentLoaded", () => {
   setupStorage();
   setupSteamOSK();
 
-  // Initial loads
   loadCatalog();
-  loadInstalled();
-  loadStorageOverview();
-  loadSystemTelemetry();
-  checkForUpdates(false);
-  checkHealthOnce();
-  startPollingDownloads();
-  setInterval(loadSystemTelemetry, 8000);
-  setInterval(refreshRunningGames, 8000);
-  // A hidden window's timers are slowed down: coming back asks at once, so "What happened" shows up.
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) loadSystemTelemetry(); });
-  setInterval(() => checkForUpdates(false), 6 * 3600 * 1000);
+  downloadsPoll = startPolling(pollDownloads, downloadsPace);
+  startPolling(loadSystemTelemetry, () => pace(15, 30));
   loadSteamStatus();
-  pollMoves();
+  loadLibraryFirst();
+  // Coming back to the page asks at once, so "What happened" shows up.
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { lastInput = Date.now(); pollNow(); } });
+  ["pointermove", "pointerdown", "keydown", "wheel"].forEach(type =>
+    window.addEventListener(type, noteInput, { passive: true, capture: true }));
+  window.addEventListener("focus", noteInput);
+  setInterval(() => checkForUpdates(false), 6 * 3600 * 1000);
 });
+
+// The library is what the page opens with, so it is asked for alone: storage, updates and the self-test read every
+// installed game too, and four of them at once made a large library wait for all.
+async function loadLibraryFirst() {
+  await loadInstalled();
+  libraryPoll = startPolling(readLibraryAgain, () => pace(10, 30));
+  movesPoll = startPolling(askMoves, () => (movingGames.size ? pace(2, 5, 10) : 600000));
+  await loadStorageOverview();
+  await checkForUpdates(false);
+  await checkHealthOnce();
+}
 
 // --- Tab Switching ---
 const SEARCH_HINTS = { library: "Search your library...", catalog: "Search games and apps..." };
@@ -257,6 +390,14 @@ function goToTab(name) {
 }
 window.goToTab = goToTab;
 
+// Where the row of tabs scrolls sideways (a phone), the open one stands in its middle, with its neighbours beside it.
+function showActiveTab() {
+  const tab = document.querySelector(".tab-btn.active");
+  if (!tab) return;
+  const row = tab.parentElement, [at, view] = [tab.getBoundingClientRect(), row.getBoundingClientRect()];
+  row.scrollLeft += at.left + at.width / 2 - view.left - view.width / 2;
+}
+
 function setupTabs() {
   const tabs = document.querySelectorAll(".tab-btn");
   tabs.forEach(tab => {
@@ -269,9 +410,11 @@ function setupTabs() {
       }
       state.activeTab = targetId;
 
-      tabs.forEach(t => t.classList.remove("active"));
-      tab.classList.add("active");
-      tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+      tabs.forEach(t => {
+        t.classList.toggle("active", t === tab);
+        t.setAttribute("aria-selected", t === tab);
+      });
+      showActiveTab();
 
       document.querySelectorAll(".tab-panel").forEach(p => p.classList.remove("active"));
       const targetPanel = document.getElementById(`tab-${targetId}`);
@@ -281,11 +424,11 @@ function setupTabs() {
       syncSearchBox();
       if (targetId !== "system" && typeof stopControllerTest === "function") stopControllerTest();
 
-      if (targetId === "catalog") loadCatalog();
+      if (targetId === "catalog") openCatalogTab();
       else if (targetId === "library") { loadInstalled(); loadSteamStatus(); }
       else if (targetId === "storage") loadStorageOverview();
       else if (targetId === "system") { loadSystemTelemetry(); loadMirrorStatus(); loadHandStatus(); loadPortingStatus(); loadAccess(); loadGuard(); loadKeepAwake(); loadStartingGames(); loadCompatList(); loadGithubReports(); }
-      if (targetId === "system") startPerfLive(); else stopPerfLive();
+      if (targetId === "system" && perfPoll) runPoll(perfPoll);
 
       if (window.gamepadNav) window.gamepadNav.updateFocusables();
     });
@@ -496,7 +639,7 @@ async function loadAppUpdates() {
 async function updateAllApps() {
   try {
     const res = await apiPost("/api/catalog/update-all", {});
-    showToast(res.queued ? `Updating ${res.queued} app(s)...` : "Everything is up to date.", "info");
+    showToast(res.queued ? `Updating ${countOf(res.queued, "app")}...` : "Everything is up to date.", "info");
     loadAppUpdates();
   } catch (e) {
     showToast(e.message, "error");
@@ -524,7 +667,7 @@ function renderAppSourcesList() {
         : src.last_sync ? `${Number(src.app_count || 0).toLocaleString()} apps, last synced ${new Date(src.last_sync).toLocaleString()}`
         : `Not downloaded yet${src.size_hint ? ` (about ${src.size_hint})` : ""}`;
       return `
-        <div class="source-row${src.enabled ? "" : " off"}">
+        <div class="source-row${src.enabled ? "" : " off"}" data-nav-key="source:${escapeHtml(src.id)}">
           <div class="source-main">
             <div class="source-name">${escapeHtml(src.name)} <span class="badge source-tag">${src.builtin ? "Built in" : "Added by you"}</span></div>
             <div class="source-url">${escapeHtml(src.url)}</div>
@@ -550,15 +693,13 @@ function openAppSourcesModal() {
   if (!modal) return;
   renderAppSourcesList();
   modal.onclick = (e) => { if (e.target === modal) closeAppSourcesModal(); };
-  modal.classList.add("open");
+  openDialog("app-sources-modal");
   loadAppSources();  // fresh app counts; re-renders the list
 }
 window.openAppSourcesModal = openAppSourcesModal;
 
 function closeAppSourcesModal() {
-  const modal = document.getElementById("app-sources-modal");
-  if (modal) modal.classList.remove("open");
-  if (window.gamepadNav) window.gamepadNav.updateFocusables();
+  closeDialog("app-sources-modal");
 }
 window.closeAppSourcesModal = closeAppSourcesModal;
 
@@ -687,14 +828,15 @@ function buildGameCardHTML(game, installedPkgs) {
   } else if (isInstalled) {
     // An app installed from another source is opened here; it is updated from where it came from.
     const elsewhere = game.installed_source && game.source && game.installed_source !== game.source;
-    const tip = elsewhere ? ` title="Installed from ${escapeHtml(game.installed_source_name)}"` : "";
-    action = `<button class="card-btn play"${tip} onclick="event.stopPropagation(); launchGame(${jsArg(game.package_name)})">${isFlat ? "Open" : "Play"}</button>`;
+    const start = startAction((state.installed || []).find(g => g.package === game.package_name) || { package: game.package_name, is_vr: !isFlat });
+    const tip = elsewhere ? `Installed from ${game.installed_source_name}` : start.title;
+    action = `<button class="card-btn ${start.blocked ? "download" : "play"}" title="${escapeHtml(tip)}" onclick="event.stopPropagation(); ${start.press}">${escapeHtml(start.label)}</button>`;
   }
   const sourceBadge = isFlat && state.catalog.source === "all" && game.source_name
     ? `<span class="badge source">${escapeHtml(game.source_name)}</span>` : "";
 
   return `
-    <div class="game-card${isFlat ? " app-card" : ""}" data-id="${escapeHtml(game.id)}" draggable="false" onclick="openGameModal(${jsArg(game.id)}, 'catalog')">
+    <div class="game-card${isFlat ? " app-card" : ""}" role="button" tabindex="0" aria-label="${escapeHtml(game.name)}" data-id="${escapeHtml(game.id)}" data-nav-key="title:${escapeHtml(game.id)}" draggable="false" onclick="openGameModal(${jsArg(game.id)}, 'catalog')">
       <div class="card-poster">
         <img src="${escapeHtml(thumbUrl)}" alt="" draggable="false" loading="lazy" decoding="async" data-fallback>
         <div class="badge-overlay">
@@ -716,45 +858,97 @@ function buildGameCardHTML(game, installedPkgs) {
   `;
 }
 
+async function catalogPage(page, perPage) {
+  const params = new URLSearchParams({
+    page: page,
+    per_page: perPage,
+    q: state.catalog.query,
+    sort_by: state.catalog.sortBy,
+    sort_order: state.catalog.sortOrder,
+    kind: state.catalog.kind
+  });
+  if (state.catalog.kind === "flat") {
+    params.set("source", state.catalog.source);
+    if (state.catalog.category) params.set("category", state.catalog.category);
+  }
+  return apiGet(`/api/catalog?${params}`);
+}
+
+// What the list was asked for, and what its cards show of the library: the same again means nothing to draw.
+function catalogChoice() {
+  const { kind, query, sortBy, sortOrder, source, category } = state.catalog;
+  return JSON.stringify(kind === "flat" ? [kind, query, sortBy, sortOrder, source, category || ""] : [kind, query, sortBy, sortOrder]);
+}
+
+function installedPackages() {
+  return (state.installed || []).map(g => g.package).sort().join(" ");
+}
+
+// Back in Browse: the pages that were loaded stay, and are read again quietly for what was installed or synced since.
+function openCatalogTab() {
+  if (!state.catalog.items.length || state.catalog.choice !== catalogChoice()) loadCatalog();
+  else refreshCatalog();
+}
+
+async function refreshCatalog() {
+  const { request, items } = state.catalog;
+  const turn = state.catalog.turn = (state.catalog.turn || 0) + 1;
+  const fresh = [];
+  let data;
+  try {
+    for (let page = 1; fresh.length < items.length; page++) {
+      data = await catalogPage(page, 100);
+      if (request !== state.catalog.request || turn !== state.catalog.turn || items !== state.catalog.items) return;  // it has moved on
+      fresh.push(...(data.items || []));
+      if (page >= (data.total_pages || 1)) break;
+    }
+  } catch (e) {
+    return;  // the pages on screen are still good
+  }
+  fresh.length = Math.min(fresh.length, items.length);
+  state.catalog.items = fresh;
+  state.catalog.page = Math.max(1, Math.ceil(fresh.length / 40));
+  state.catalog.totalCount = data.total_count || 0;
+  state.catalog.totalPages = Math.max(1, Math.ceil(state.catalog.totalCount / 40));
+  state.catalog.hasMore = state.catalog.page < state.catalog.totalPages;
+  state.catalog.lastSync = data.last_sync || "";
+  if (state.catalog.drawnWith !== installedPackages() || JSON.stringify(fresh) !== JSON.stringify(items)) renderCatalogGrid();
+}
+
+// Resolves false when the page could not be loaded.
 async function loadCatalog(page = 1, append = false) {
   const container = document.getElementById("catalog-grid");
-  const loader = document.getElementById("catalog-infinite-loader");
-  if (!container) return;
+  if (!container) return true;
 
   const request = append ? state.catalog.request || 0 : (state.catalog.request = (state.catalog.request || 0) + 1);
   if (!append) {
+    clearTimeout(state.catalog.retry);
+    state.catalog.retry = null;
     state.catalog.page = 1;
     state.catalog.items = [];
     state.catalog.hasMore = true;
+    state.catalog.failed = false;
+    state.catalog.choice = catalogChoice();
+    showCatalogLoader("");
     container.innerHTML = `<div class="loading-state">${state.catalog.kind === "flat" ? "Loading apps..." : "Loading games..."}</div>`;
   }
 
   try {
-    const params = new URLSearchParams({
-      page: page,
-      per_page: 40,
-      q: state.catalog.query,
-      sort_by: state.catalog.sortBy,
-      sort_order: state.catalog.sortOrder,
-      kind: state.catalog.kind
-    });
-    if (state.catalog.kind === "flat") {
-      params.set("source", state.catalog.source);
-      if (state.catalog.category) params.set("category", state.catalog.category);
-    }
-
-    const res = await fetch(`/api/catalog?${params}`);
-    const data = await res.json();
-    if (request !== state.catalog.request) return;  // the source or search changed meanwhile
+    const data = await catalogPage(page, 40);
+    if (request !== state.catalog.request) return true;  // the source or search changed meanwhile
 
     if (typeof data.mirror_enabled === "boolean") {
       state.mirrorEnabled = data.mirror_enabled;
       updateCatalogHint();
     }
     const newItems = data.items || [];
-    state.catalog.page = data.page || 1;
     state.catalog.totalPages = data.total_pages || 1;
     state.catalog.totalCount = data.total_count || 0;
+    if (append && data.page !== page) {  // the list got shorter: the server sent its last page, which is here already
+      state.catalog.hasMore = false;
+      return true;
+    }
+    state.catalog.page = data.page || 1;
     state.catalog.hasMore = state.catalog.page < state.catalog.totalPages;
 
     const installedPkgs = new Set((state.installed || []).map(g => g.package));
@@ -773,17 +967,35 @@ async function loadCatalog(page = 1, append = false) {
         container.innerHTML = catalogPageHTML(newItems, installedPkgs);
       }
     }
+    if (!append) state.catalog.drawnWith = installedPackages();
 
     if (window.gamepadNav) window.gamepadNav.updateFocusables();
+    return true;
   } catch (err) {
+    if (request !== state.catalog.request) return true;
     if (!append) {
-      container.innerHTML = `<div class="error-state">Could not load the catalog. Check that FrameLoad is still running.</div>`;
+      state.catalog.failed = true;
+      state.catalog.hasMore = false;
+      container.innerHTML = `<div class="error-state">
+        <p>Could not load the catalog. ${escapeHtml(err.message)}</p>
+        <div class="empty-actions"><button type="button" class="btn-primary" onclick="loadCatalog()">Try Again</button></div>
+      </div>`;
     }
     console.error("Error loading catalog:", err);
+    return false;
   } finally {
     state.catalog.loadingMore = false;
-    if (loader) loader.style.display = "none";
   }
+}
+
+// Below the list: "loading", "failed" (with a button to try again) or nothing.
+function showCatalogLoader(what) {
+  const loader = document.getElementById("catalog-infinite-loader");
+  if (!loader) return;
+  loader.style.display = what ? "flex" : "none";
+  loader.querySelector(".spinner").style.display = what === "loading" ? "inline-block" : "none";
+  document.getElementById("catalog-loader-text").textContent = what === "failed" ? "Could not load more." : "Loading more titles...";
+  document.getElementById("catalog-loader-retry").style.display = what === "failed" ? "" : "none";
 }
 
 function catalogEmptyMessage(data) {
@@ -796,35 +1008,58 @@ function catalogEmptyMessage(data) {
         <button type="button" class="btn-secondary" onclick="showMirrorManager()">Mirror Manager</button>
       </div>`;
   }
+  const failed = state.catalog.syncError && state.catalog.syncError.choice === catalogSyncChoice()
+    ? `<br>The last try did not work: ${escapeHtml(state.catalog.syncError.text)}` : "";
   if (state.catalog.kind !== "flat") {
-    return 'No VR titles match your query. Click "Sync Catalog" to refresh mirror metadata.';
+    // Without a search, or with no titles in the mirror's list at all, there is nothing yet to search in.
+    return state.catalog.query && state.mirrorGames !== 0 ? "No VR games match your search."
+      : `The list of VR games has not been downloaded yet. Press "Sync Catalog" to fetch it.${failed}`;
   }
   if (!data.last_sync) {
     if (state.catalog.source === "all") {
-      return 'None of your app sources has been downloaded yet. Press "Sync Catalog" to fetch them, one after another.';
+      return 'None of your app sources has been downloaded yet. Press "Sync Catalog" to fetch them, one after another.' + failed;
     }
     const src = currentAppSource();
     const size = src && src.size_hint ? ` (about ${escapeHtml(src.size_hint)})` : "";
-    return `The ${escapeHtml(src ? src.name : "app")} catalog has not been downloaded yet. Press "Sync Catalog" to fetch it${size}.`;
+    return `The ${escapeHtml(src ? src.name : "app")} catalog has not been downloaded yet. Press "Sync Catalog" to fetch it${size}.${failed}`;
   }
   return "No apps match your search.";
 }
 
+// Which list "Sync Catalog" fetches right now.
+function catalogSyncChoice() {
+  return state.catalog.kind === "flat" ? state.catalog.source : state.catalog.kind;
+}
+
 async function loadMoreCatalog() {
   if (state.catalog.loadingMore || !state.catalog.hasMore) return;
+  clearTimeout(state.catalog.retry);
+  state.catalog.retry = null;
   state.catalog.loadingMore = true;
-
-  const loader = document.getElementById("catalog-infinite-loader");
-  if (loader) loader.style.display = "flex";
+  showCatalogLoader("loading");
 
   const nextPage = (state.catalog.page || 1) + 1;
-  await loadCatalog(nextPage, true);
+  const loaded = await loadCatalog(nextPage, true);
+  if (!loaded) {
+    // Asked again after 2, 4, 8 ... seconds, or at once with the button.
+    state.catalog.failures = (state.catalog.failures || 0) + 1;
+    showCatalogLoader("failed");
+    state.catalog.retry = setTimeout(() => {
+      state.catalog.retry = null;
+      if (catalogEndInView()) loadMoreCatalog();
+    }, Math.min(60, 2 ** state.catalog.failures) * 1000);
+    return;
+  }
+  state.catalog.failures = 0;
+  showCatalogLoader("");
   // The observer only reports changes: when a short page leaves the end of the list in view, keep going.
-  requestAnimationFrame(() => {
-    const sentinel = document.getElementById("catalog-sentinel");
-    if (sentinel && state.activeTab === "catalog" && state.catalog.hasMore
-        && sentinel.getBoundingClientRect().top < window.innerHeight + 350) loadMoreCatalog();
-  });
+  requestAnimationFrame(() => { if (catalogEndInView()) loadMoreCatalog(); });
+}
+
+function catalogEndInView() {
+  const sentinel = document.getElementById("catalog-sentinel");
+  return !!sentinel && state.activeTab === "catalog" && !document.hidden
+    && sentinel.getBoundingClientRect().top < window.innerHeight + 350;
 }
 
 function initCatalogInfiniteScroll() {
@@ -834,9 +1069,7 @@ function initCatalogInfiniteScroll() {
   if ("IntersectionObserver" in window) {
     const observer = new IntersectionObserver((entries) => {
       entries.forEach(entry => {
-        if (entry.isIntersecting && state.activeTab === "catalog") {
-          loadMoreCatalog();
-        }
+        if (entry.isIntersecting && state.activeTab === "catalog" && !state.catalog.retry) loadMoreCatalog();
       });
     }, { rootMargin: "350px 0px" });
     observer.observe(sentinel);
@@ -850,7 +1083,7 @@ function initCatalogInfiniteScroll() {
       requestAnimationFrame(() => {
         queued = false;
         const doc = document.documentElement;
-        if (doc.scrollHeight - (window.scrollY + window.innerHeight) < 450) loadMoreCatalog();
+        if (doc.scrollHeight - (window.scrollY + window.innerHeight) < 450 && !state.catalog.retry) loadMoreCatalog();
       });
     }, { passive: true });
   }
@@ -869,6 +1102,7 @@ function renderCatalogGrid() {
     pages.push(catalogPageHTML(state.catalog.items.slice(i, i + 40), installedPkgs));
   }
   container.innerHTML = pages.join("");
+  state.catalog.drawnWith = installedPackages();
   if (window.gamepadNav) window.gamepadNav.updateFocusables();
 }
 
@@ -883,6 +1117,8 @@ async function syncCatalog() {
   const btn = document.getElementById("sync-catalog-btn");
   const isFlat = state.catalog.kind === "flat";
   if (btn) { btn.classList.add("spinning"); btn.disabled = true; }
+  const choice = catalogSyncChoice();
+  state.catalog.syncError = null;
   const src = currentAppSource();
   showToast(!isFlat ? "Syncing the VR catalog from the mirror..."
     : state.catalog.source === "all" ? "Downloading the catalogs of all your app sources, one after another..."
@@ -890,17 +1126,18 @@ async function syncCatalog() {
 
   try {
     const data = await apiPost("/api/catalog/sync", isFlat ? { kind: "flat", source: state.catalog.source } : { kind: state.catalog.kind });
-    if (isFlat) loadAppSources();  // app counts and sync times in the source list
-    if (data.success) {
-      showToast(isFlat ? (data.message || `${data.total_games} apps available.`) : `Catalog synced: ${data.total_games} games available.`, "success");
-      if (isFlat) loadCatalogCategories();
-      loadCatalog(1, false);
-    } else {
-      showToast(data.message || "Could not download the catalog. Check the network connection.", "error");
-    }
+    showToast(isFlat ? (data.message || `${data.total_games} apps available.`) : `Catalog synced: ${data.total_games} games available.`, "success");
+    if (isFlat) loadCatalogCategories();
+    else await loadMirrorStatus();  // how many games the list has now
+    loadCatalog(1, false);
   } catch (err) {
-    showToast(`Error: ${err.message}`, "error");
+    const text = err.status === 200 && !err.data.message && !err.data.error
+      ? "Could not download the catalog. Check the network connection." : err.message;
+    showToast(text, "error");
+    state.catalog.syncError = { choice, text };
+    if (choice === catalogSyncChoice() && !state.catalog.items.length && !state.catalog.failed) renderCatalogGrid();
   } finally {
+    if (isFlat) loadAppSources();  // app counts and sync times in the source list
     if (btn) { btn.classList.remove("spinning"); btn.disabled = false; }
   }
 }
@@ -915,96 +1152,57 @@ async function queueDownload(gameId) {
   let deviceId;
   if (!installed) {
     deviceId = await chooseInstallDrive(game ? game.name : "this game", game ? game.size_bytes : 0);
-    if (deviceId === null) return;  // cancelled
+    if (deviceId === null) return;  // cancelled, or no drive has room
   }
   showToast("Adding game to download queue...", "info");
   try {
-    const res = await fetch("/api/downloads/queue", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(deviceId ? { game_id: gameId, device_id: deviceId } : { game_id: gameId })
-    });
-    const data = await res.json();
-    if (data.success) {
-      showToast("Download queued.", "success");
-      pollDownloadsOnce();
-    } else {
-      // A different signing key, or the same app already downloading from another source, is not a fault.
-      showToast(data.error || "Failed to queue download", res.status === 409 ? "warning" : "error");
-    }
+    await apiPost("/api/downloads/queue", deviceId ? { game_id: gameId, device_id: deviceId } : { game_id: gameId });
+    showToast("Download queued.", "success");
+    pollDownloadsOnce();
   } catch (err) {
-    showToast(`Error: ${err.message}`, "error");
+    // A different signing key, or the same app already downloading from another source, is not a fault.
+    showToast(err.message, err.status === 409 ? "warning" : "error");
   }
 }
 
-async function cancelDownload(taskId) {
+// Pause, cancel and the like on one download: done() after a yes; no() after a "no", which is not a fault here.
+async function changeDownload(action, taskId, done, no) {
   try {
-    const res = await fetch("/api/downloads/cancel", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ task_id: taskId })
-    });
-    const data = await res.json();
-    if (data.success) showToast("Task cancelled", "info");
-    else showToast("Too late to cancel: it is already being installed. You can uninstall it from the Library.", "warning");
-    pollDownloadsOnce();
+    await apiPost(`/api/downloads/${action}`, { task_id: taskId });
+    done();
   } catch (err) {
-    console.error(err);
+    if (err.status === 200) no();
+    else showToast(err.message, "error");
   }
+  pollDownloadsOnce();
 }
 
-async function pauseDownload(taskId) {
-  try {
-    const res = await fetch("/api/downloads/pause", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ task_id: taskId })
-    });
-    const data = await res.json();
-    if (data.success) showToast("Download paused.", "info");  // else it is done: its card says so
-    pollDownloadsOnce();
-  } catch (err) {
-    console.error(err);
-  }
+function cancelDownload(taskId) {
+  return changeDownload("cancel", taskId, () => showToast("Task cancelled", "info"),
+    () => showToast("Too late to cancel: it is already being installed. You can uninstall it from the Library.", "warning"));
 }
 
-async function resumeDownload(taskId) {
-  try {
-    const res = await fetch("/api/downloads/resume", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ task_id: taskId })
-    });
-    const data = await res.json();
-    showToast(data.success ? "Download resumed." : "This app is already being downloaded.", "info");
-    pollDownloadsOnce();
-  } catch (err) {
-    console.error(err);
-  }
+function pauseDownload(taskId) {
+  return changeDownload("pause", taskId, () => showToast("Download paused.", "info"), () => {});  // it is done: its card says so
 }
 
-async function removeDownload(taskId) {
-  try {
-    await fetch("/api/downloads/remove", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ task_id: taskId })
-    });
-    pollDownloadsOnce();
-  } catch (err) {
-    console.error(err);
-  }
+function resumeDownload(taskId) {
+  return changeDownload("resume", taskId, () => showToast("Download resumed.", "info"),
+    () => showToast("This app is already being downloaded.", "info"));
+}
+
+function removeDownload(taskId) {
+  return changeDownload("remove", taskId, () => {}, () => {});  // gone already: the list shows it
 }
 
 async function clearCompletedDownloads() {
   try {
-    const res = await fetch("/api/downloads/clear", { method: "POST" });
-    const data = await res.json();
-    showToast(`Cleared ${data.cleared || 0} finished downloads.`, "info");
-    pollDownloadsOnce();
+    const data = await apiPost("/api/downloads/clear");
+    showToast(`Cleared ${countOf(data.cleared || 0, "finished download")}.`, "info");
   } catch (err) {
-    console.error(err);
+    showToast(err.message, "error");
   }
+  pollDownloadsOnce();
 }
 
 function toggleActiveDownloadPause() {
@@ -1017,37 +1215,41 @@ function toggleActiveDownloadPause() {
   }
 }
 
-function startPollingDownloads() {
-  setInterval(pollDownloadsOnce, 1200);
+let downloadsPoll = null;
+const ACTIVE_DOWNLOAD = ["queued", "downloading", "decompressing", "installing"];
+
+// Progress moves every 1.2 s while something is downloading or porting. Otherwise this only finds links, porting jobs
+// and downloads that were started elsewhere.
+function downloadsPace() {
+  const active = state.activity.port || state.downloads.some(t => ACTIVE_DOWNLOAD.includes(t.status));
+  return active ? pace(1.2, 1.2, 5) : pace(4, 5, 15);
 }
 
-const knownCompletedTaskIds = new Set();
+function pollDownloadsOnce() {
+  if (downloadsPoll) runPoll(downloadsPoll);
+}
 
-async function pollDownloadsOnce() {
-  try {
-    const res = await fetch("/api/downloads");
-    const data = await res.json();
-    state.downloads = data.tasks || [];
-    noteDownloadActivity();
-    renderDownloadsBadge();
-    notePortingJob(data.porting_job);
-    renderDownloadsDrawer();
-    renderDownloadsTab();
-    offerPendingLink(data.pending_links || []);
+let seenDownloads = null;  // the state of every download at the last look; null before the first one
 
-    // Check for newly completed tasks to alert user and refresh installed library
-    state.downloads.forEach(t => {
-      if (t.status === "completed" && !knownCompletedTaskIds.has(t.id)) {
-        knownCompletedTaskIds.add(t.id);
-        showToast(`${t.game.name} is installed.`, "success");
-        loadInstalled();
-        loadSteamStatus();
-        if (state.catalog.kind === "flat") loadAppUpdates();
-      }
-    });
-  } catch (err) {
-    // Silent polling error
-  }
+async function pollDownloads() {
+  const data = await apiPoll("/api/downloads");
+  state.downloads = data.tasks || [];
+  noteDownloadActivity();
+  renderDownloadsBadge();
+  notePortingJob(data.porting_job);
+  renderDownloadsDrawer();
+  renderDownloadsTab();
+  offerPendingLink(data.pending_links || []);
+
+  // What was finished before the page opened is no news.
+  const before = seenDownloads;
+  seenDownloads = new Map(state.downloads.map(t => [t.id, t.status]));
+  const finished = before ? state.downloads.filter(t => t.status === "completed" && before.get(t.id) !== "completed") : [];
+  if (!finished.length) return;
+  finished.forEach(t => showToast(`${t.game.name} is installed.`, "success"));
+  loadInstalled();
+  loadSteamStatus();
+  if (state.catalog.kind === "flat") loadAppUpdates();
 }
 
 function renderDownloadsDrawer() {
@@ -1091,7 +1293,7 @@ function renderDownloadsDrawer() {
     } else if (activeTask.status === "waiting" || activeTask.retries) {
       statusEl.textContent = `INTERRUPTED • ${activeTask.status_detail}`;
     } else {
-      statusEl.textContent = `DOWNLOADING • ${activeTask.speed_formatted} • ${activeTask.downloaded_formatted} / ${activeTask.total_formatted} • ETA: ${activeTask.eta_seconds}s`;
+      statusEl.textContent = `DOWNLOADING • ${activeTask.speed_formatted} • ${activeTask.downloaded_formatted} / ${activeTask.total_formatted}${activeTask.eta_seconds ? ` • ${formatDuration(activeTask.eta_seconds)} left` : ""}`;
     }
   }
 
@@ -1164,7 +1366,8 @@ function downloadActions(t) {
   }
   if (t.status === "completed") {
     const pkg = (t.game && t.game.package_name) || "";
-    return `${pkg ? `<button class="btn-primary compact" onclick="launchGame(${jsArg(pkg)})">Play</button>` : ""}
+    const start = startAction((state.installed || []).find(g => g.package === pkg) || { package: pkg, is_vr: t.game.kind !== "flat" });
+    return `${pkg ? `<button class="btn-${start.blocked ? "secondary" : "primary"} compact" onclick="${start.press}">${escapeHtml(start.label)}</button>` : ""}
             <button class="btn-secondary compact" onclick="removeDownload(${id})">Dismiss</button>`;
   }
   if (t.status === "error") {
@@ -1210,6 +1413,7 @@ function renderDownloadsTab() {
       card = document.createElement("div");
       card.className = "download-item-card";
       card.dataset.id = t.id;
+      card.dataset.navKey = `download:${t.id}`;
       card.innerHTML = `
         <img class="download-thumb" src="${escapeHtml(thumb || "/static/assets/fallback_cover.svg")}" alt="" draggable="false"
              data-fallback>
@@ -1250,30 +1454,43 @@ function renderDownloadsTab() {
 
 // --- Installed Library API ---
 async function loadInstalled() {
-  setTimeout(() => composePendingArtwork(), 1500);
-  const container = document.getElementById("library-view");
-  if (!container) return;
-
+  if (!document.getElementById("library-view")) return;
   try {
-    const res = await fetch("/api/installed");
-    if (!res.ok) {
-      throw new Error(`Server returned HTTP ${res.status}`);
-    }
-    const data = await res.json();
-    state.installed = Array.isArray(data.games) ? data.games : [];
-    state.installedLoaded = true;  // from now on "no game is running" can be told (noteSessionAlerts)
-    renderInstalledGrid();
-    renderStopChip();
-    offerPlayOverlay();
+    showLibrary((await apiGet("/api/installed")).games, true);
   } catch (err) {
-    console.error("Error loading installed library:", err);
-    container.innerHTML = `
+    libraryNotLoaded(err);
+  }
+}
+
+function showLibrary(games, redraw) {
+  state.installed = Array.isArray(games) ? games : [];
+  state.installedLoaded = true;  // from now on "no game is running" can be told (noteSessionAlerts)
+  if (redraw || state.libraryDrawn !== librarySignature()) renderInstalledGrid();
+  renderStopChip();
+  offerPlayOverlay();
+  if (state.installed.some(artworkWaits)) setTimeout(composePendingArtwork, 500);
+}
+
+// What the library's cards show of the games. The poll draws them again only when this changed.
+function librarySignature() {
+  return JSON.stringify(state.installed.map(g => [g.package, g.title, g.version_name, g.version_code, g.is_running, g.is_vr, g.compat,
+    g.port_failed, g.port_error, g.community, g.device_id, g.device_name, g.apk_size, g.thumbnail_url, g.last_session]));
+}
+
+// The library could not be read. The last good one stays on the page; without one, the page says what happened.
+function libraryNotLoaded(err) {
+  console.error("Error loading installed library:", err);
+  if (state.installedLoaded) {
+    if (!err.offline) showToast(`Your library could not be read again: ${err.message}`, "warning");
+    return;
+  }
+  state.libraryDrawn = null;
+  document.getElementById("library-view").innerHTML = `
       <div class="error-state" style="padding:40px; text-align:center;">
-        <p style="margin-bottom:12px; font-weight:600;">Failed to load installed library: ${escapeHtml(err.message)}</p>
+        <p style="margin-bottom:12px; font-weight:600;">Your library could not be loaded. ${escapeHtml(err.message)}</p>
         <button class="btn-primary compact" onclick="loadInstalled()">Try Again</button>
       </div>
     `;
-  }
 }
 
 // Global window bindings
@@ -1290,6 +1507,11 @@ window.loadInstalled = loadInstalled;
 function renderInstalledGrid() {
   const view = document.getElementById("library-view");
   if (!view) return;
+  if (!state.installedLoaded) {  // not known yet, which is not the same as empty
+    if (!view.querySelector(".error-state")) view.innerHTML = '<div class="loading-state">Loading your library...</div>';
+    return;
+  }
+  state.libraryDrawn = librarySignature();
 
   const count = document.getElementById("library-count");
   if (count) {
@@ -1352,7 +1574,7 @@ function libraryCardHtml(game) {
   const needsAttention = level === "needs_port" || level === "blocked";
   const updateInfo = libraryUpdateFor(game);
   return `
-    <div class="game-card" data-package="${escapeHtml(game.package)}" draggable="false" onclick="openGameModal(${pkg}, 'installed')">
+    <div class="game-card" role="button" tabindex="0" aria-label="${escapeHtml(game.title)}" data-package="${escapeHtml(game.package)}" data-nav-key="tile:${escapeHtml(game.package)}" draggable="false" onclick="openGameModal(${pkg}, 'installed')">
       <div class="card-poster">
         <img src="${escapeHtml(libraryArt(game))}" alt="" draggable="false" decoding="async" data-fallback>
         <div class="badge-overlay">
@@ -1383,7 +1605,7 @@ function recentCardHtml(game) {
   const art = libraryArt(game);
   const total = formatPlaytime(game.playtime_seconds);
   return `
-    <div class="recent-card" draggable="false" onclick="openGameModal(${jsArg(game.package)}, 'installed')">
+    <div class="recent-card" role="button" tabindex="0" aria-label="${escapeHtml(game.title)}" data-nav-key="recent:${escapeHtml(game.package)}" draggable="false" onclick="openGameModal(${jsArg(game.package)}, 'installed')">
       <div class="recent-backdrop" style="background-image:${escapeHtml(cssUrl(art))}"></div>
       <img class="recent-cover" src="${escapeHtml(art)}" alt="" draggable="false" decoding="async" data-fallback>
       <div class="recent-info">
@@ -1421,17 +1643,29 @@ function libraryUpdateButton(game, cls = "card-btn update", inner = "Update") {
   return `<button type="button" class="${cls}" title="${escapeHtml(libraryUpdateTitle(game))}" onclick="event.stopPropagation(); updateGame(${jsArg(game.package)})">${inner}</button>`;
 }
 
-// The one button a game's card leads with: Stop while it runs, otherwise what starts it.
-function libraryPrimaryButton(game) {
+// What starts a game that does not run: the one rule for the cards of every look and for the game's page. `press` is the
+// code for an onclick. A game that cannot run on the Steam Frame gets no Play but "Why?" (blocked: true), which opens its
+// page, where the reason stands; the page itself then has no button to start it.
+function startAction(game) {
   const pkg = jsArg(game.package);
   const level = (game.compat && game.compat.level) || "";
-  if (game.is_running) {
-    return `<button class="card-btn stop" onclick="event.stopPropagation(); stopGame(${pkg})">Stop</button>`;
+  if (level === "blocked") {
+    return { blocked: true, label: "Why?", icon: "why", title: "Why it cannot run on the Steam Frame", press: `openGameModal(${pkg}, 'installed')` };
   }
   if (level === "needs_port" && game.kind === "quest") {
-    return `<button class="card-btn play" title="Ports the game for the Steam Frame, then starts it" onclick="event.stopPropagation(); ${game.port_failed ? "portGame" : "launchGame"}(${pkg})">${game.port_failed ? "Port Again" : "Port & Play"}</button>`;
+    return game.port_failed ? { label: "Port Again", icon: "port", title: "Tries again to port the game for the Steam Frame", press: `portGame(${pkg})` }
+      : { label: "Port & Play", icon: "port", title: "Ports the game for the Steam Frame, then starts it", press: `launchGame(${pkg})` };
   }
-  return `<button class="card-btn play" onclick="event.stopPropagation(); launchGame(${pkg})">Play</button>`;
+  return { label: game.is_vr ? "Play" : "Open", icon: "play", title: "", press: `launchGame(${pkg})` };
+}
+
+// The one button a game's card leads with: Stop while it runs, otherwise what starts it.
+function libraryPrimaryButton(game) {
+  if (game.is_running) {
+    return `<button class="card-btn stop" onclick="event.stopPropagation(); stopGame(${jsArg(game.package)})">Stop</button>`;
+  }
+  const start = startAction(game);
+  return `<button class="card-btn ${start.blocked ? "download" : "play"}" title="${escapeHtml(start.title)}" onclick="event.stopPropagation(); ${start.press}">${escapeHtml(start.label)}</button>`;
 }
 
 function timeAgo(epochSeconds) {
@@ -1493,7 +1727,7 @@ async function launchGame(pkg) {
   if (modal && modal.classList.contains("open")) closeModal();
   openPlayOverlay(pkg, { launching: true });
   try {
-    const data = await apiPost("/api/installed/launch", { package: pkg });
+    const data = await apiPost("/api/installed/launch", { package: pkg }).catch(answerOf);
     const port = data.porting;
     if (port && (port.started || port.needed || port.reason === "failed")) closePlayOverlay();
     if (port && port.started) {
@@ -1541,13 +1775,6 @@ function renderStopChip() {
     playing.style.display = running.length && !screenOpen ? "" : "none";
     playing.innerHTML = `${icon("play")}${running.length === 1 ? escapeHtml(running[0].title) : `${running.length} Games Running`}`;
   }
-  const show = document.getElementById("header-show-game");
-  if (show) {
-    const vr = running.filter(g => g.is_vr);
-    show.style.display = vr.length && !playing ? "" : "none";
-    show.textContent = vr.length === 1 ? `Show ${vr[0].title}` : "Show Game";
-    show.title = vr.length === 1 ? `Close Steam's menu so ${vr[0].title} is in front` : "Close Steam's menu so the running game is in front";
-  }
 }
 
 const MENU_LEFT_OPEN = "Steam's menu could not be closed from here. Press the Steam button on your controller.";
@@ -1563,7 +1790,7 @@ async function showGame(pkg) {
   const again = Date.now() - (state.showWorked[pkg] || 0) < 120000;
   let res;
   try {
-    res = await apiPost("/api/installed/show-game", { package: pkg });
+    res = await apiPost("/api/installed/show-game", { package: pkg }).catch(answerOf);
   } catch (e) {
     showToast(MENU_LEFT_OPEN, "error");
     return;
@@ -1588,19 +1815,13 @@ async function showGame(pkg) {
     { yes: "Close Window", no: "Keep Open" });
   if (!close) return;
   try {
-    const out = await apiPost("/api/window/close", {});
-    if (!out.success) showToast(out.error || "FrameLoad's window could not be closed.", "error");
+    await apiPost("/api/window/close");
   } catch (e) {
     showToast(e.message, "error");
   }
 }
 
-function showRunningGame() {
-  const game = (state.installed || []).find(g => g.is_running && g.is_vr);
-  if (game) showGame(game.package);
-}
 window.showGame = showGame;
-window.showRunningGame = showRunningGame;
 
 // The button a running VR game gets next to Stop on its card, page or a look's "playing now" area.
 function showButtonHtml(game, cls, opts = {}) {
@@ -1609,23 +1830,20 @@ function showButtonHtml(game, cls, opts = {}) {
   return `<button type="button" class="${cls}" title="Close Steam's menu so ${escapeHtml(game.title)} is in front"${opts.short ? ` aria-label="Show ${escapeHtml(game.title)}"` : ""} onclick="event.stopPropagation(); showGame(${jsArg(game.package)})">${opts.icon || ""}${label}</button>`;
 }
 
-async function refreshRunningGames() {
-  try {
-    const data = await apiGet("/api/installed");
-    const games = Array.isArray(data.games) ? data.games : [];
-    const before = (state.installed || []).filter(g => g.is_running).map(g => g.package);
-    const after = games.filter(g => g.is_running).map(g => g.package);
-    state.installed = games;
-    state.installedLoaded = true;
-    if (before.join(",") !== after.join(",")) renderInstalledGrid();  // only redraw when something started or stopped
-    renderStopChip();
-    offerPlayOverlay();
-    before.filter(pkg => !after.includes(pkg)).forEach(pkg => state.play.dismissed.delete(pkg));
-    // A game ended: its session is recorded within seconds, then "What happened" can open.
-    if (before.some(pkg => !after.includes(pkg))) [3000, 10000].forEach(delay => setTimeout(loadSystemTelemetry, delay));
-  } catch (e) {
-    /* next round */
-  }
+let libraryPoll = null;
+
+function refreshRunningGames() {
+  return libraryPoll ? runPoll(libraryPoll) : loadInstalled();
+}
+
+// The library again, for what changed outside this page: games started or stopped from Steam, installs, ports.
+async function readLibraryAgain() {
+  const before = (state.installed || []).filter(g => g.is_running).map(g => g.package);
+  showLibrary((await apiPoll("/api/installed")).games, false);
+  const after = state.installed.filter(g => g.is_running).map(g => g.package);
+  before.filter(pkg => !after.includes(pkg)).forEach(pkg => state.play.dismissed.delete(pkg));
+  // A game ended: its session is recorded within seconds, then "What happened" can open.
+  if (before.some(pkg => !after.includes(pkg))) [3000, 10000].forEach(delay => setTimeout(loadSystemTelemetry, delay));
 }
 
 async function stopGame(pkg) {
@@ -1633,7 +1851,7 @@ async function stopGame(pkg) {
   showToast(`Stopping ${game ? game.title : pkg}...`, "info");
   try {
     const res = await apiPost("/api/installed/stop", { package: pkg });
-    showToast(res.success ? (res.stopped ? "Stopped." : res.message) : res.error, res.success ? "success" : "error");
+    showToast(res.stopped ? "Stopped." : res.message, "success");
   } catch (e) {
     showToast(e.message, "error");
   }
@@ -1643,10 +1861,10 @@ async function stopGame(pkg) {
 async function stopRunningGames() {
   showToast("Stopping...", "info");
   try {
-    const res = await apiPost("/api/installed/stop-all", {});
-    showToast(res.success ? `Stopped ${res.stopped} game(s).` : "Some games could not be stopped.", res.success ? "success" : "error");
+    const res = await apiPost("/api/installed/stop-all");
+    showToast(`Stopped ${countOf(res.stopped, "game")}.`, "success");
   } catch (e) {
-    showToast(e.message, "error");
+    showToast(e.status === 200 ? "Some games could not be stopped." : e.message, "error");
   }
   refreshRunningGames();
 }
@@ -1656,7 +1874,7 @@ window.stopRunningGames = stopRunningGames;
 // Now Playing: a full-page screen over the dashboard from Play until the game ends, with Resume
 // (Show for a VR game), Stop and live numbers. It opens again by itself for a game that is running
 // when the dashboard opens, unless the player went Back to the Library from it for that game.
-state.play = { pkg: null, phase: "", error: "", launch: null, guard: null, perf: null, timer: null,
+state.play = { pkg: null, phase: "", error: "", launch: null, guard: null, perf: null,
   polls: 0, missing: 0, closeTimer: null, dismissed: new Set(), seenRunning: false };
 
 const PLAY_STATS = [
@@ -1679,7 +1897,6 @@ function openPlayOverlay(pkg = null, opts = {}) {
   play.phase = opts.launching ? "launching" : "";
   if (opts.launching) play.launch = { at: Date.now() };
   clearTimeout(play.closeTimer);
-  const overlay = document.getElementById("play-overlay");
   const game = playGame() || { package: target, title: target };
   const art = document.getElementById("play-art");
   art.style.backgroundImage = cssUrl(artUrl(game, "hero"));
@@ -1691,18 +1908,11 @@ function openPlayOverlay(pkg = null, opts = {}) {
   const stats = document.getElementById("play-stats");
   stats.innerHTML = PLAY_STATS.map(([key, label]) =>
     `<div class="play-stat" data-stat="${key}"><span class="play-stat-label">${label}</span><strong class="play-stat-value">–</strong><span class="play-stat-note"></span></div>`).join("");
-  overlay.classList.add("open");
   renderPlayOverlay();
-  renderStopChip();
-  if (window.gamepadNav) window.gamepadNav.updateFocusables();
   const first = ["play-resume", "play-stop", "play-back"].map(id => document.getElementById(id))
     .find(b => b && b.style.display !== "none" && !b.disabled);
-  if (first) {
-    first.focus({ preventScroll: true });
-    if (window.gamepadNav && window.gamepadNav.setFocus) window.gamepadNav.setFocus(first);
-  }
-  clearInterval(play.timer);
-  play.timer = setInterval(pollPlayOverlay, 2000);
+  openDialog("play-overlay", first);
+  renderStopChip();
   pollPlayOverlay();
   loadPlayFacts(target);
 }
@@ -1732,12 +1942,9 @@ function playFactsText(game) {
 
 function closePlayOverlay(dismiss = false) {
   const play = state.play;
-  clearInterval(play.timer);
   clearTimeout(play.closeTimer);
-  play.timer = null;
   if (dismiss && play.pkg && play.phase !== "ended" && play.phase !== "error") play.dismissed.add(play.pkg);
-  document.getElementById("play-overlay").classList.remove("open");
-  if (window.gamepadNav) window.gamepadNav.updateFocusables();
+  closeDialog("play-overlay");
   renderStopChip();
 }
 
@@ -1756,14 +1963,22 @@ function playOverlayFailed(pkg, message) {
   return true;
 }
 
-async function pollPlayOverlay() {
+let playPoll = null;
+
+function pollPlayOverlay() {
+  // The numbers move every 2 s for somebody who looks; the game itself needs none of this.
+  if (!playPoll) playPoll = startPolling(lookAtPlayedGame, () => (state.play.phase === "launching" ? 2000 : pace(2, 5, 15)));
+  else runPoll(playPoll);
+}
+
+async function lookAtPlayedGame() {
   const play = state.play;
-  if (!play.pkg || !playOverlayOpen() || document.hidden) return;
+  if (!play.pkg || !playOverlayOpen()) return;
   play.polls += 1;
   const pkg = play.pkg;
   const [guard, perf] = await Promise.all([
-    apiGet("/api/guard").catch(() => null),
-    apiGet("/api/system/perf").catch(() => null),
+    apiPoll("/api/guard").catch(() => null),
+    apiPoll("/api/system/perf").catch(() => null),
   ]);
   if (pkg !== play.pkg) return;
   if (perf) {
@@ -1877,6 +2092,8 @@ function renderPlayOverlay() {
     : vr ? "Open Steam's menu to come back here. If you only hear the game, press Resume."
     : "";
   renderPlayStats(entry, play.perf || {}, vr);
+  const nav = window.gamepadNav;
+  if (nav && over && playOverlayOpen() && !nav.reachable(nav.focusedElement)) nav.setFocus(document.getElementById("play-back"));  // Stop is gone
 }
 
 function renderPlayStats(entry, perf, vr) {
@@ -1913,27 +2130,36 @@ function renderPlayStats(entry, perf, vr) {
   }
 }
 
-// Settings apply at a game's next start: Restart stops it, waits until it is gone and starts it again.
+// Settings apply at a game's next start: Restart stops it, waits until it is gone and starts it again. A game that
+// cannot be stopped keeps running, and one whose screen was closed meanwhile is not started behind the player's back.
 async function playOverlayRestart() {
   const play = state.play;
   const pkg = play.pkg;
   if (!pkg || play.restarting) return;
+  const name = (playGame() || {}).title || pkg;
   play.restarting = true;
   renderPlayOverlay();
+  let running = true;
   try {
     await apiPost("/api/installed/stop", { package: pkg });
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 20 && running; i++) {
       await new Promise(r => setTimeout(r, 1000));
-      const data = await apiGet("/api/installed");
-      const game = (data.games || []).find(g => g.package === pkg);
-      if (!game || !game.is_running) break;
+      const games = (await apiGet("/api/installed")).games || [];
+      running = games.some(g => g.package === pkg && g.is_running);
     }
+    if (running) throw new Error(`${name} is still running, so it was not started again. Try Stop.`);
   } catch (e) {
     showToast(e.message, "error");
   } finally {
     play.restarting = false;
   }
-  launchGame(pkg);
+  if (!running && playOverlayOpen() && play.pkg === pkg) {
+    launchGame(pkg);
+    return;
+  }
+  if (!running) showToast(`${name} is stopped. Press Play to start it again.`, "info");
+  refreshRunningGames();
+  if (playOverlayOpen()) renderPlayOverlay();
 }
 
 function playOverlaySettings() {
@@ -1974,44 +2200,34 @@ async function uninstallGame(pkg, keepSaves = true) {
       : "It is removed from this headset and from your Steam library, together with its save data.",
     { yes: "Uninstall", danger: true })) return;
 
-  const request = async (keep) => {
-    const res = await fetch("/api/installed/uninstall", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ package: pkg, keep_saves: keep })
-    });
-    return res.json();
-  };
+  const request = (keep) => apiPost("/api/installed/uninstall", { package: pkg, keep_saves: keep });
   showToast(`Removing ${pkg}...`, "info");
   try {
-    let data = await request(keepSaves);
-    if (!data.success && data.backup_failed) {
+    let data;
+    try {
+      data = await request(keepSaves);
+    } catch (err) {
+      if (!err.data.backup_failed) throw err;
       // The game was left installed because its saves could not be backed up: deleting them is the player's call.
       if (!await confirmDialog(`Uninstall ${name} anyway?`,
-        `${data.error} Uninstalling anyway deletes its save data.`,
+        `${err.message} Uninstalling anyway deletes its save data.`,
         { yes: "Uninstall anyway", no: "Keep the game", danger: true })) return;
       data = await request(false);
     }
-    if (data.success) {
-      showToast(`${name} was uninstalled.`, "success");
-      if (data.warning) showToast(data.warning, "warning");
-      closeModal();
-      loadInstalled();
-      loadSteamStatus();
-    } else {
-      showToast(data.error || "Failed to uninstall", "error");
-    }
+    showToast(`${name} was uninstalled.`, "success");
+    if (data.warning) showToast(data.warning, "warning");
+    closeModal();
+    loadInstalled();
+    loadSteamStatus();
   } catch (err) {
-    showToast(`Error: ${err.message}`, "error");
+    showToast(err.message, "error");
   }
 }
 
 // --- System Telemetry ---
 async function loadSystemTelemetry() {
   try {
-    const res = await fetch("/api/system");
-    if (res.status === 403) showHostRefused();
-    const data = await res.json();
+    const data = await apiPoll("/api/system");
     state.system = data;
 
     // Header chips
@@ -2039,7 +2255,7 @@ async function loadSystemTelemetry() {
     renderSystemTab(data);
     renderShellStatus();
   } catch (err) {
-    console.error("Telemetry error", err);
+    if (!err.offline) console.error("Telemetry error", err);
   }
 }
 
@@ -2091,20 +2307,19 @@ window.loadHandStatus = loadHandStatus;
 async function installLepton() {
   showToast("Requesting Lepton runtime installation via Steam...", "info");
   try {
-    await fetch("/api/system/install_lepton", { method: "POST" });
+    await apiPost("/api/system/install_lepton");
     showToast("Steam install dialog triggered. Confirm in headset!", "success");
   } catch (err) {
-    showToast("Error requesting Lepton install", "error");
+    showToast(err.status === 200 ? "Steam could not be asked: it was not found on this system." : err.message, "error");
   }
 }
 
 async function fixKeyring() {
   try {
-    const res = await fetch("/api/system/fix_keyring", { method: "POST" });
-    const data = await res.json();
-    showToast(data.success ? "Podman keyring fix applied!" : data.error, data.success ? "success" : "error");
+    const data = await apiPost("/api/system/fix_keyring");  // an error says why it could not be set
+    showToast((data.fixes || []).length ? "Podman keyring fix applied." : "The podman keyring fix is already set.", "success");
   } catch (err) {
-    showToast("Error applying keyring fix", "error");
+    showToast(err.message, "error");
   }
 }
 
@@ -2120,9 +2335,52 @@ function setupModals() {
   }
 }
 
+// Every dialog opens and closes here (the focus rule: see SpatialGamepadNavigator in gamepad.js). It takes the focus,
+// on `first` (an element or a selector inside it) or on its first control, and everything behind it is out of reach.
+// Closing it gives the focus back to where it was. Opening one that is open only moves the focus.
+function openDialog(id, first = null) {
+  const modal = document.getElementById(id);
+  if (!modal) return;
+  const nav = window.gamepadNav;
+  if (!modal.classList.contains("open")) {
+    modal.focusBefore = nav ? nav.rememberFocus() : null;
+    modal.classList.add("open");
+    reachTopDialogOnly();
+    const content = modal.querySelector(".modal-content");
+    if (content) content.scrollTop = 0;
+  }
+  if (!nav || nav.getActiveModal() !== modal) return;  // it opened under another one
+  const wanted = typeof first === "string" ? Array.from(modal.querySelectorAll(first)).find(el => nav.reachable(el)) : first;
+  nav.setFocus(wanted || nav.startingPoint(), { scroll: false });
+}
+
+function closeDialog(id) {
+  const modal = document.getElementById(id);
+  if (!modal || !modal.classList.contains("open")) return;
+  const nav = window.gamepadNav;
+  const onTop = nav && nav.getActiveModal() === modal;
+  modal.classList.remove("open");
+  reachTopDialogOnly();
+  if (!nav || !modal.focusBefore) return;
+  if (onTop) {
+    nav.restoreFocus(modal.focusBefore);
+    return;
+  }
+  // The dialog above stays. When that one closes, the focus goes to where this one had it from.
+  document.querySelectorAll(".modal-backdrop.open").forEach(other => {
+    if (other.focusBefore && modal.contains(other.focusBefore.el)) other.focusBefore = modal.focusBefore;
+  });
+}
+
+function reachTopDialogOnly() {
+  const open = Array.from(document.querySelectorAll(".modal-backdrop.open"));
+  const top = open[open.length - 1];
+  document.querySelectorAll(".app-shell, #downloads-drawer").forEach(el => { el.inert = !!top; });
+  open.forEach(modal => { modal.inert = modal !== top; });
+}
+
 function closeModal() {
-  const modal = document.getElementById("game-modal");
-  if (modal) modal.classList.remove("open");
+  closeDialog("game-modal");
 }
 
 function openGameModal(id, mode = "catalog") {
@@ -2168,36 +2426,21 @@ function openGameModal(id, mode = "catalog") {
     instBadge.style.display = isInstalled ? "inline-block" : "none";
   }
 
-  // Rating & downloads
-  const ratingEl = document.getElementById("modal-game-rating");
-  if (ratingEl) {
-    ratingEl.textContent = (game.rating && game.rating > 0) ? `${Number(game.rating).toFixed(1)} / 5` : "Community";
-  }
-  const downloadsEl = document.getElementById("modal-game-downloads");
-  if (downloadsEl) {
-    downloadsEl.textContent = game.downloads ? Number(game.downloads).toLocaleString() : "Active";
-  }
-
-  // Version and Last Updated
-  const versionEl = document.getElementById("modal-game-version");
-  if (versionEl) {
-    versionEl.textContent = game.version_name || (game.version_code ? `v${game.version_code}` : (game.version || "1.0"));
-  }
-  const updatedEl = document.getElementById("modal-game-updated");
-  if (updatedEl) {
-    updatedEl.textContent = game.last_updated || "N/A";
-  }
-
   document.getElementById("modal-game-title").textContent = game.name || game.title;
   document.getElementById("modal-game-pkg").textContent = pkg;
-  document.getElementById("modal-game-size").textContent = game.size_formatted || `${Math.round((game.apk_size || 0)/(1024*1024))} MB`;
 
-  const dlEl = document.getElementById("modal-game-downloads");
-  if (dlEl) {
-    dlEl.textContent = (game.downloads !== undefined && game.downloads !== null && game.downloads > 0)
-      ? `${game.downloads.toLocaleString()} downloads`
-      : (mode === "catalog" ? "N/A" : "Installed");
-  }
+  // Only what is known: a fact without a value has no row.
+  const fact = (id, value) => {
+    const el = document.getElementById(id);
+    el.textContent = value || "";
+    el.parentElement.hidden = !value;
+  };
+  const bytes = Number(game.size_bytes || game.apk_size) || 0;
+  fact("modal-game-rating", game.rating > 0 ? `${Number(game.rating).toFixed(1)} / 5` : "");
+  fact("modal-game-size", bytes ? formatBytes(bytes) : "");
+  fact("modal-game-version", game.version_name || (Number(game.version_code) ? `v${game.version_code}` : ""));
+  fact("modal-game-updated", game.last_updated);
+  fact("modal-game-downloads", game.downloads > 0 ? Number(game.downloads).toLocaleString() : "");
 
   const media = document.getElementById("modal-media");
   if (media) { media.style.display = "none"; media.innerHTML = ""; }
@@ -2212,14 +2455,14 @@ function openGameModal(id, mode = "catalog") {
   const notesText = document.getElementById("modal-game-notes");
   if (notesSection && notesText) {
     const notesHeading = notesSection.querySelector("span");
+    notesText.textContent = "";  // not the last game's, while this one's are on their way
     if (notesHeading) notesHeading.textContent = fromSource ? "About this app" : "💡 Release Notes & Headset Instructions";
     if (fromSource) {
       const about = [game.summary, (game.categories || []).join(", "), game.license ? `License: ${game.license}` : "",
         (game.anti_features || []).length ? `Notes from ${game.source_name || "the repository"}: ${game.anti_features.join(", ")}` : ""].filter(Boolean).join("\n");
       notesText.textContent = about;
       notesSection.style.display = about ? "block" : "none";
-      fetch(`/api/catalog/game/${encodeURIComponent(game.id)}`)
-        .then(res => res.json())
+      apiGet(`/api/catalog/game/${encodeURIComponent(game.id)}`)
         .then(data => {
           if (state.selectedGame !== game || !data.game) return;
           renderAppMedia(data.game);
@@ -2238,10 +2481,9 @@ function openGameModal(id, mode = "catalog") {
     } else {
       notesSection.style.display = "none";
       if (mode === "catalog" && (game.id || pkg)) {
-        fetch(`/api/catalog/notes/${encodeURIComponent(game.id || pkg)}`)
-          .then(res => res.json())
+        apiGet(`/api/catalog/notes/${encodeURIComponent(game.id || pkg)}`)
           .then(data => {
-            if (data.notes && data.notes.trim()) {
+            if (state.selectedGame === game && data.notes && data.notes.trim()) {
               notesText.textContent = data.notes.trim();
               notesSection.style.display = "block";
             }
@@ -2253,8 +2495,9 @@ function openGameModal(id, mode = "catalog") {
 
   const driveEl = document.getElementById("modal-game-drive");
   const moveBtn = document.getElementById("modal-game-move-btn");
-  if (driveEl) {
-    driveEl.textContent = game.device_name || (game.is_external ? "MicroSD Card" : "Internal Storage");
+  if (driveEl) {  // where it is installed; a title in Browse is on no drive yet
+    driveEl.textContent = installedGame ? installedGame.device_name || (installedGame.is_external ? "MicroSD Card" : "Internal Storage") : "";
+    driveEl.closest("div").hidden = !installedGame;
   }
   if (moveBtn) {
     // Offered when another connected drive can hold games; the dialog then compares free space and size.
@@ -2296,16 +2539,10 @@ function openGameModal(id, mode = "catalog") {
     }
   }
 
-  // Mods & Custom Content section
-  const modsSection = document.getElementById("modal-mods-section");
-  if (modsSection) {
-    if (mode === "installed") {
-      modsSection.style.display = "block";
-      loadModalMods(game.package || game.package_name);
-    } else {
-      modsSection.style.display = "none";
-    }
-  }
+  // Mods: open for Beat Saber and for a game that has some, one press away for the others
+  showModalMods(mode === "installed" && isBeatSaber(pkg));
+  document.getElementById("modal-mods-open").style.display = mode === "installed" && !isBeatSaber(pkg) ? "" : "none";
+  if (mode === "installed") loadModalMods(pkg);
 
   renderCompatNotice(document.getElementById("modal-compat"), mode === "installed" ? game.compat : null);
   renderCommunityNotice(document.getElementById("modal-community"), mode === "installed" ? game.community : null);
@@ -2313,42 +2550,40 @@ function openGameModal(id, mode = "catalog") {
   const actionContainer = document.getElementById("modal-actions");
   if (mode === "catalog") {
     // An app installed from another source can switch to this one only when both are signed by the same key.
+    const startsNot = installedGame && startAction(installedGame).blocked;
     const elsewhere = isInstalled && game.installed_source && game.source && game.installed_source !== game.source;
     const verb = isInstalled ? (game.update_available ? "Update" : elsewhere ? `Install from ${escapeHtml(game.source_name || game.source)}` : "Reinstall")
       : (game.kind === "flat" ? "Install" : "Download to Steam Frame");
     actionContainer.innerHTML = `
       <button class="btn-primary" ${game.blocked ? "disabled" : ""} onclick="queueDownload(${jsArg(game.id)}); closeModal();">${verb}</button>
-      ${isInstalled ? `<button class="btn-secondary" onclick="launchGame(${jsArg(pkg)}); closeModal();">Open</button>` : ""}
+      ${isInstalled && !startsNot ? `<button class="btn-secondary" onclick="launchGame(${jsArg(pkg)}); closeModal();">Open</button>` : ""}
       ${game.blocked ? `<span class="tuning-micro-note" style="flex-basis:100%;">${escapeHtml(game.blocked)}</span>` : ""}
     `;
   } else {
     const arg = jsArg(game.package);
     const lepton = game.kind === "quest" || game.kind === "flat";
-    const needsPort = game.kind === "quest" && game.compat && game.compat.level === "needs_port";
+    const start = startAction(game);
     const primary = game.is_running
       ? `${showButtonHtml(game, "btn-primary")}<button class="btn-danger" onclick="closeModal(); stopGame(${arg})">Stop</button>`
-      : needsPort
-      ? (game.port_failed
-          ? `<button class="btn-primary" onclick="closeModal(); portGame(${arg})">Port Again</button>`
-          : `<button class="btn-primary" onclick="closeModal(); launchGame(${arg})">Port &amp; Play</button>`)
-      : `<button class="btn-primary" onclick="launchGame(${arg}); closeModal();">${game.is_vr ? "Launch in VR" : "Open"}</button>`;
+      : start.blocked ? ""  // the notice below says why
+      : `<button class="btn-primary" title="${escapeHtml(start.title)}" onclick="closeModal(); ${start.press}">${start.label === "Play" ? "Launch in VR" : escapeHtml(start.label)}</button>`;
     const update = libraryUpdateFor(game) && !game.is_running
       ? `<button class="btn-secondary" title="${escapeHtml(libraryUpdateTitle(game))}" onclick="closeModal(); updateGame(${arg})">Update to ${escapeHtml(libraryUpdateFor(game).new_version || "newest")}</button>` : "";
     actionContainer.innerHTML = `
       ${primary}
       ${update}
       ${lepton ? `<button class="btn-secondary" onclick="openTuningModal(${arg})">Settings</button>` : ""}
-      ${needsPort && game.port_failed && game.port_error ? `<span class="tuning-micro-note" style="flex-basis:100%; color:var(--accent-amber);">Last port failed: ${escapeHtml(game.port_error)}</span>` : ""}
+      ${start.icon === "port" && game.port_failed && game.port_error ? `<span class="tuning-micro-note" style="flex-basis:100%; color:var(--accent-amber);">Last port failed: ${escapeHtml(game.port_error)}</span>` : ""}
       ${game.old_adapter && !needsPort && !game.is_running ? `<button class="btn-secondary" onclick="closeModal(); portGame(${arg})">Port Again</button>
         <span class="tuning-micro-note" style="flex-basis:100%;">An older FrameLoad ported this game. If it crashes while it loads, press Port Again: that takes a few minutes and keeps your saves.</span>` : ""}
       <button class="btn-secondary" onclick="openLogModal(${arg})">Launch Log</button>
       ${lepton && game.last_session && game.last_session.abnormal ? `<button class="btn-secondary" onclick="openSessionDialog(${arg})">What Happened</button>` : ""}
       <button class="btn-secondary" onclick="backupSaves(${arg})">Backup Saves</button>
-      <button class="btn-secondary" style="color:var(--accent-danger);" onclick="uninstallGame(${arg})">Uninstall</button>
+      <button class="btn-secondary" style="color:var(--danger-text);" onclick="uninstallGame(${arg})">Uninstall</button>
     `;
   }
 
-  modal.classList.add("open");
+  openDialog("game-modal", "#modal-actions button:not([disabled])");
 }
 
 // The game page's Source row: where a 2D app in Browse comes from, or where an installed one came from.
@@ -2399,7 +2634,7 @@ function renderAlsoIn(game) {
 // ones it did not start itself: a move goes on when the dashboard is closed and opened again.
 const movingGames = new Set();
 const watchedMoves = new Set();  // ids of moves that were seen running: what comes of them is told once
-let movesTimer = null;
+let movesPoll = null;
 
 function updateMoveButton(pkg) {
   const button = document.getElementById("modal-game-move-btn");
@@ -2412,18 +2647,11 @@ function updateMoveButton(pkg) {
 async function startMove(url, body) {
   const res = await apiPost(url, { ...body, background: true });
   if (res.job) watchedMoves.add(res.job.id);
-  pollMoves();
+  if (movesPoll) runPoll(movesPoll);  // else the page is just opening, and asks for them by itself
 }
 
-async function pollMoves() {
-  clearTimeout(movesTimer);
-  let moves;
-  try {
-    moves = (await apiGet("/api/storage/moves")).moves || [];
-  } catch (e) {
-    if (movingGames.size) movesTimer = setTimeout(pollMoves, 5000);  // FrameLoad restarts, or the Wi-Fi is away
-    return;
-  }
+async function askMoves() {
+  const moves = (await apiPoll("/api/storage/moves")).moves || [];
   state.moves = moves;
   const running = moves.filter(m => m.running);
   movingGames.clear();
@@ -2436,7 +2664,6 @@ async function pollMoves() {
   renderMoves();
   const shown = state.selectedGame;
   if (shown) updateMoveButton(shown.package || shown.package_name);
-  if (running.length) movesTimer = setTimeout(pollMoves, 2000);
 }
 
 const MOVE_STEPS = { starting: "Getting ready", copying: "Copying", saving: "Writing the rest to the drive", checking: "Checking the copy",
@@ -2454,7 +2681,7 @@ function renderMoves() {
           m.step === "copying" && m.total ? ` · ${escapeHtml(m.written_formatted)} of ${escapeHtml(m.total_formatted)}` : ""}</span>
         <span class="storage-task-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${m.percent}"><i style="width:${m.percent}%"></i></span>
       </div>
-      <button type="button" class="btn-secondary compact" ${m.cancel || m.step === "deleting" ? "disabled" : ""} onclick="cancelMove(${jsArg(m.id)})">${m.cancel ? "Canceling..." : "Cancel"}</button>
+      <button type="button" class="btn-secondary compact" data-nav-key="move:${escapeHtml(m.id)}" ${m.cancel || m.step === "deleting" ? "disabled" : ""} onclick="cancelMove(${jsArg(m.id)})">${m.cancel ? "Canceling..." : "Cancel"}</button>
     </div>`).join("");
   if (window.gamepadNav) window.gamepadNav.updateFocusables();
 }
@@ -2465,7 +2692,7 @@ async function cancelMove(id) {
   } catch (e) {
     showToast(e.message, "error");
   }
-  pollMoves();
+  runPoll(movesPoll);
 }
 window.cancelMove = cancelMove;
 
@@ -2539,22 +2766,12 @@ window.moveCurrentModalGame = moveCurrentModalGame;
 async function backupSaves(pkg) {
   showToast(`Creating save archive for ${pkg}...`, "info");
   try {
-    const res = await fetch("/api/installed/backup", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ package: pkg })
-    });
-    const data = await res.json();
-    if (data.success && data.complete === false) {
-      showToast(data.warning, "warning");  // kept, but files are missing from it
-    } else if (data.success) {
-      showToast("Backup saved. Storage > Save backups lists it.", "success");
-    } else {
-      showToast(data.error || "Backup failed", "error");
-    }
+    const data = await apiPost("/api/installed/backup", { package: pkg });
+    if (data.complete === false) showToast(data.warning, "warning");  // kept, but files are missing from it
+    else showToast("Backup saved. Storage > Save backups lists it.", "success");
     loadSaveBackups();
   } catch (err) {
-    showToast(`Error: ${err.message}`, "error");
+    showToast(err.message, "error");
   }
 }
 
@@ -2654,50 +2871,40 @@ async function inspectSideloadPath() {
 
   showToast("Inspecting package...", "info");
   try {
-    const res = await fetch("/api/local/inspect", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ source_path: p })
-    });
-    const data = await res.json();
+    const insp = (await apiPost("/api/local/inspect", { source_path: p })).inspection;
     if (input.value.trim() !== p) return;  // another file was chosen meanwhile
-    if (data.success && data.inspection) {
-      const insp = data.inspection;
-      const isProgram = insp.runtime === "proton" || insp.runtime === "linux_native";
-      state.sideload = { path: p, insp };
-      renderSideloadChoices(insp);
-      if (preview) preview.style.display = "block";
-      if (titleEl) titleEl.textContent = insp.title || insp.package_name;
-      if (pkgEl) pkgEl.textContent = `${insp.package_name} • Type: ${insp.source_type} ${insp.format ? '(' + insp.format + ')' : ''}`;
-      if (metaEl) metaEl.textContent = `Size: ${formatBytes(insp.size_bytes || 0)} • ` + (isProgram ? `Starts: ${insp.program}` : `OBB: ${insp.has_obb ? 'Included' : 'None'}`) +
-        (insp.left_out_count ? ` • Not installed: ${insp.left_out_count} other file(s), ${formatBytes(insp.left_out_bytes || 0)}` : '');
-      if (badgeEl) {
-        if (insp.runtime === "proton") {
-          badgeEl.textContent = insp.is_vr ? "Proton VR" : "Proton Windows";
-          badgeEl.style.background = insp.is_vr ? "var(--accent-cyan)" : "#a370f7";
-        } else if (insp.runtime === "linux_native") {
-          badgeEl.textContent = insp.is_vr ? "Linux VR" : "Linux Native";
-          badgeEl.style.background = insp.is_vr ? "var(--accent-cyan)" : "#2ec4b6";
-        } else {
-          badgeEl.textContent = insp.is_vr === null ? "Android" : (insp.is_vr ? "Android VR" : "2D App");
-          badgeEl.style.background = insp.is_vr ? "var(--accent-cyan)" : "var(--accent-amber)";
-        }
-        badgeEl.style.color = "#000";
+    const isProgram = insp.runtime === "proton" || insp.runtime === "linux_native";
+    state.sideload = { path: p, insp };
+    renderSideloadChoices(insp);
+    if (preview) preview.style.display = "block";
+    if (titleEl) titleEl.textContent = insp.title || insp.package_name;
+    if (pkgEl) pkgEl.textContent = `${insp.package_name} • Type: ${insp.source_type} ${insp.format ? '(' + insp.format + ')' : ''}`;
+    if (metaEl) metaEl.textContent = `Size: ${formatBytes(insp.size_bytes || 0)} • ` + (isProgram ? `Starts: ${insp.program}` : `OBB: ${insp.has_obb ? 'Included' : 'None'}`) +
+      (insp.left_out_count ? ` • Not installed: ${countOf(insp.left_out_count, "other file")}, ${formatBytes(insp.left_out_bytes || 0)}` : '');
+    if (badgeEl) {
+      if (insp.runtime === "proton") {
+        badgeEl.textContent = insp.is_vr ? "Proton VR" : "Proton Windows";
+        badgeEl.style.background = insp.is_vr ? "var(--accent-cyan)" : "#a370f7";
+      } else if (insp.runtime === "linux_native") {
+        badgeEl.textContent = insp.is_vr ? "Linux VR" : "Linux Native";
+        badgeEl.style.background = insp.is_vr ? "var(--accent-cyan)" : "#2ec4b6";
+      } else {
+        badgeEl.textContent = insp.is_vr === null ? "Android" : (insp.is_vr ? "Android VR" : "2D App");
+        badgeEl.style.background = insp.is_vr ? "var(--accent-cyan)" : "var(--accent-amber)";
       }
-      fillSideloadForm(p, insp);
-      renderCompatNotice(document.getElementById("inspect-compat"), insp.compat);
-      const there = insp.installed_on;
-      const installedEl = document.getElementById("inspect-installed");
-      if (installedEl) {
-        installedEl.textContent = there ? `Already installed on ${there.device_name}. Installing replaces it there and keeps its saves.` : "";
-        installedEl.style.display = there ? "block" : "none";
-      }
-      selectSideloadDrive(there ? there.device_id : "");
-    } else {
-      showToast(data.error || "Could not inspect source path", "error");
+      badgeEl.style.color = "#000";
     }
+    fillSideloadForm(p, insp);
+    renderCompatNotice(document.getElementById("inspect-compat"), insp.compat);
+    const there = insp.installed_on;
+    const installedEl = document.getElementById("inspect-installed");
+    if (installedEl) {
+      installedEl.textContent = there ? `Already installed on ${there.device_name}. Installing replaces it there and keeps its saves.` : "";
+      installedEl.style.display = there ? "block" : "none";
+    }
+    selectSideloadDrive(there ? there.device_id : "");
   } catch (err) {
-    showToast(`Inspection failed: ${err.message}`, "error");
+    showToast(err.message, "error");
   }
 }
 window.inspectSideloadPath = inspectSideloadPath;
@@ -2711,9 +2918,6 @@ function selectSideloadDrive(deviceId) {
   else if (!select.dataset.own) select.dataset.own = select.value;
   if (wanted && Array.from(select.options).some(o => o.value === wanted)) select.value = wanted;
 }
-
-function toggleFlatWindowPreset() {}
-window.toggleFlatWindowPreset = toggleFlatWindowPreset;
 
 function setupSideloadForm() {
   const form = document.getElementById("sideload-form");
@@ -2739,62 +2943,56 @@ function setupSideloadForm() {
     }
 
     try {
-      const res = await fetch("/api/local/install", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ 
-          source_path: sourcePath,
-          title: title,
-          force_flat: forceFlat,
-          device_id: deviceId,
-          ...sideloadChoices(sourcePath)
-        })
+      const data = await apiPost("/api/local/install", {
+        source_path: sourcePath,
+        title: title,
+        force_flat: forceFlat,
+        device_id: deviceId,
+        ...sideloadChoices(sourcePath)
       });
-      const data = await res.json();
-      if (data.success) {
-        const level = data.compat && data.compat.level;
-        const port = data.porting || {};
-        if (port.started) {
-          // Built for Meta's runtime: the port starts on its own, and its progress is shown.
-          state.porting.jobId = port.job.id;
-          openPortingModal();
-          showToast(port.reason === "setting_up"
-            ? "Installed. Getting the porting tools first (one time), then porting it..."
-            : port.reason === "merging" ? "Making one app of its parts. It is installed when that is done."
-            : "Installed. Porting it for the Steam Frame now...", "info");
-        } else if (port.needed && port.reason === "not_set_up") {
-          showToast("Installed. It needs porting before it starts: switch on the automatic tool download under System > Quest Game Porting, or press Set Up Now there.", "warning");
-        } else if (level === "needs_port" || level === "blocked") {
-          showToast(`Installed, but: ${data.compat.label}. Open it in the library for details.`, "warning");
-        } else {
-          showToast(`Installed and added to your Steam library.${data.program ? ` It starts ${data.program}.` : ""} Restart Steam to see the new shortcut.`, "success");
-        }
-        form.reset();
-        state.sideload = null;
-        renderSideloadChoices(null);
-        sideloadFilled = { path: "", title: "", flat: false };
-        selectSideloadDrive("");
-        loadSteamStatus();
-        const preview = document.getElementById("sideload-inspect-preview");
-        if (preview) preview.style.display = "none";
-        loadInstalled();
-        loadStorageOverview();
-      } else if (data.code === "installed_elsewhere") {
-        selectSideloadDrive(data.device_id);  // the next press on Install updates it there
-        showToast(data.error, "warning");
-      } else if (data.code === "same_name") {
+      const level = data.compat && data.compat.level;
+      const port = data.porting || {};
+      if (port.started) {
+        // Built for Meta's runtime: the port starts on its own, and its progress is shown.
+        state.porting.jobId = port.job.id;
+        openPortingModal();
+        showToast(port.reason === "setting_up"
+          ? "Installed. Getting the porting tools first (one time), then porting it..."
+          : port.reason === "merging" ? "Making one app of its parts. It is installed when that is done."
+          : "Installed. Porting it for the Steam Frame now...", "info");
+      } else if (port.needed && port.reason === "not_set_up") {
+        showToast("Installed. It needs porting before it starts: switch on the automatic tool download under System > Quest Game Porting, or press Set Up Now there.", "warning");
+      } else if (level === "needs_port" || level === "blocked") {
+        showToast(`Installed, but: ${data.compat.label}. Open it in the library for details.`, "warning");
+      } else {
+        showToast(`Installed and added to your Steam library.${data.program ? ` It starts ${data.program}.` : ""} Restart Steam to see the new shortcut.`, "success");
+      }
+      form.reset();
+      state.sideload = null;
+      renderSideloadChoices(null);
+      sideloadFilled = { path: "", title: "", flat: false };
+      selectSideloadDrive("");
+      loadSteamStatus();
+      const preview = document.getElementById("sideload-inspect-preview");
+      if (preview) preview.style.display = "none";
+      loadInstalled();
+      loadStorageOverview();
+    } catch (err) {
+      const data = err.data;
+      if (data.code === "installed_elsewhere") selectSideloadDrive(data.device_id);  // the next press on Install updates it there
+      if (data.code === "same_name") {
         const known = state.sideload && state.sideload.path === sourcePath ? state.sideload.insp : {};
         state.sideload = { path: sourcePath, insp: { ...known, same_name: data.same_name } };
         renderSideloadChoices(state.sideload.insp);
         showToast("An app of this name is installed already. Choose what this one is, then press Install again.", "warning");
         const question = document.getElementById("sideload-replaces");
         if (question) question.focus();
-      } else {
-        // A game that is running, or being moved, is not a fault.
-        showToast(data.error || "Installation failed", data.code === "game_busy" ? "warning" : "error");
+        return;
       }
-    } catch (err) {
-      showToast(`Error: ${err.message}`, "error");
+      // A game that is running, being moved or on another drive is not a fault.
+      const known = data.code === "installed_elsewhere" || data.code === "game_busy";
+      showToast(err.offline ? "FrameLoad does not answer. Whether the app was installed shows in the library once it is back." : err.message,
+        known ? "warning" : "error");
     } finally {
       if (submitBtn) {
         submitBtn.disabled = false;
@@ -2805,35 +3003,65 @@ function setupSideloadForm() {
 }
 
 // --- Mods & Custom Content Management ---
+function isOnGamePage(pkg) {
+  return !!state.selectedGame && (state.selectedGame.package || state.selectedGame.package_name) === pkg;
+}
+
+function isBeatSaber(pkg) {
+  return /beatsaber/i.test(pkg);  // the packages mods.py puts songs into
+}
+
+function showModalMods(shown) {
+  document.getElementById("modal-mods-section").style.display = shown ? "block" : "none";
+}
+
+// "Add Mod Files" on the page of a game that has none
+function openModalMods() {
+  showModalMods(true);
+  document.getElementById("modal-mods-open").style.display = "none";
+  const nav = window.gamepadNav;
+  if (nav && !nav.pointing) nav.setFocus(document.getElementById("modal-inject-path"));
+}
+window.openModalMods = openModalMods;
+
 async function loadModalMods(pkg) {
   const container = document.getElementById("modal-mods-list");
   const countEl = document.getElementById("modal-mods-count");
   if (!container) return;
+  const songs = isBeatSaber(pkg);
+  document.getElementById("modal-mods-title").textContent = songs ? "Mods & Custom Songs" : "Mods";
+  document.getElementById("modal-mods-hint").textContent = songs ? "Beat Saber maps (.zip) go into the game's CustomSongs folder."
+    : "A .zip or a folder on this headset. Its files go into the game's mods folder; what the game does with them is up to the game.";
 
-  container.innerHTML = `<p style="color:var(--text-muted); font-size:0.8rem;">Loading mods and custom songs...</p>`;
+  container.innerHTML = `<p style="color:var(--text-muted); font-size:0.8rem;">Loading...</p>`;
 
   try {
-    const res = await fetch(`/api/installed/mods?pkg=${encodeURIComponent(pkg)}`);
-    const data = await res.json();
-    const mods = data.mods || [];
+    const mods = (await apiGet(`/api/installed/mods?pkg=${encodeURIComponent(pkg)}`)).mods || [];
+    if (!isOnGamePage(pkg)) return;  // another game's page is open by now
     if (countEl) countEl.textContent = `${mods.length} item${mods.length === 1 ? '' : 's'}`;
 
     if (mods.length === 0) {
-      container.innerHTML = `<p style="color:var(--text-muted); font-style:italic;">No custom songs or mods installed.</p>`;
+      container.innerHTML = `<p style="color:var(--text-muted); font-style:italic;">${songs ? "No custom songs or mods installed." : "No mods installed."}</p>`;
       return;
+    }
+    if (document.getElementById("modal-mods-section").style.display === "none") {
+      showModalMods(true);
+      document.getElementById("modal-mods-open").style.display = "none";
     }
 
     container.innerHTML = mods.map(m => `
-      <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 8px; border-bottom:1px solid rgb(var(--fg-rgb) / 0.05);">
+      <div data-nav-key="mod:${escapeHtml(m.id)}" style="display:flex; justify-content:space-between; align-items:center; padding:6px 8px; border-bottom:1px solid rgb(var(--fg-rgb) / 0.05);">
         <div>
           <span style="font-weight:600; color:var(--text-strong);">${escapeHtml(m.name)}</span>
           <span style="font-size:0.75rem; color:var(--text-muted); margin-left:6px;">(${m.type === 'custom_song' ? '🎵 Song' : '📦 Mod'} • ${m.size_formatted})</span>
         </div>
-        <button class="btn-secondary compact" style="color:var(--accent-danger); font-size:0.75rem; padding:2px 8px;" onclick="deleteModalMod(${jsArg(pkg)}, ${jsArg(m.id)})">Delete</button>
+        <button class="btn-secondary compact" style="color:var(--danger-text); font-size:0.75rem; padding:2px 8px;" onclick="deleteModalMod(${jsArg(pkg)}, ${jsArg(m.id)})">Delete</button>
       </div>
     `).join("");
+    if (window.gamepadNav) window.gamepadNav.updateFocusables();
   } catch (err) {
-    container.innerHTML = `<p style="color:var(--accent-danger); font-size:0.8rem;">Failed to load mods: ${escapeHtml(err.message)}</p>`;
+    if (!isOnGamePage(pkg)) return;
+    container.innerHTML = `<p style="color:var(--danger-text); font-size:0.8rem;">Failed to load mods: ${escapeHtml(err.message)}</p>`;
   }
 }
 window.loadModalMods = loadModalMods;
@@ -2850,21 +3078,12 @@ async function injectModFromModal() {
 
   showToast(`Injecting custom content into ${state.selectedGame.title || pkg}...`, "info");
   try {
-    const res = await fetch("/api/installed/mods/inject", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ package: pkg, source_path: p })
-    });
-    const data = await res.json();
-    if (data.success) {
-      showToast(`Injected ${data.files_injected} files successfully!`, "success");
-      if (input) input.value = "";
-      loadModalMods(pkg);
-    } else {
-      showToast(data.error || "Failed to inject mod", "error");
-    }
+    const data = await apiPost("/api/installed/mods/inject", { package: pkg, source_path: p });
+    showToast(`Added ${countOf(data.files_injected, "file")}.`, "success");
+    if (input) input.value = "";
+    if (isOnGamePage(pkg)) loadModalMods(pkg);
   } catch (err) {
-    showToast(`Error: ${err.message}`, "error");
+    showToast(err.message, "error");
   }
 }
 window.injectModFromModal = injectModFromModal;
@@ -2873,20 +3092,11 @@ async function deleteModalMod(pkg, modId) {
   if (!await confirmDialog("Delete this item?", "The file is removed from the game's folder.", { yes: "Delete", danger: true })) return;
   showToast("Removing mod...", "info");
   try {
-    const res = await fetch("/api/installed/mods/delete", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ package: pkg, mod_id: modId })
-    });
-    const data = await res.json();
-    if (data.success) {
-      showToast("Mod removed successfully.", "success");
-      loadModalMods(pkg);
-    } else {
-      showToast(data.error || "Failed to delete mod", "error");
-    }
+    await apiPost("/api/installed/mods/delete", { package: pkg, mod_id: modId });
+    showToast("Mod removed successfully.", "success");
+    if (isOnGamePage(pkg)) loadModalMods(pkg);
   } catch (err) {
-    showToast(`Error: ${err.message}`, "error");
+    showToast(err.status === 200 && !err.data.error ? "The item could not be deleted." : err.message, "error");
   }
 }
 window.deleteModalMod = deleteModalMod;
@@ -2971,13 +3181,17 @@ function toggleStorageMenu() {
 window.toggleStorageMenu = toggleStorageMenu;
 
 async function loadStorageOverview(deviceId = state.storage.activeDeviceId) {
+  state.storage.activeDeviceId = deviceId;
   try {
-    const res = await fetch(`/api/storage?device=${encodeURIComponent(deviceId || 'internal')}`);
-    const data = await res.json();
+    const data = await apiGet(`/api/storage?device=${encodeURIComponent(deviceId || "internal")}`);
+    if (deviceId !== state.storage.activeDeviceId) return;  // another drive was chosen meanwhile
     state.storage.data = data;
     if (data.active_device) {
       state.storage.activeDeviceId = data.active_device.id;
     }
+    // What was moved or uninstalled meanwhile is not selected any more.
+    const here = new Set((data.games || []).map(g => g.package));
+    state.storage.selectedPackages.forEach(pkg => { if (!here.has(pkg)) state.storage.selectedPackages.delete(pkg); });
 
     // Current Anchor Path Display
     const currentPath = document.getElementById("storage-current-path");
@@ -3050,6 +3264,15 @@ async function loadStorageOverview(deviceId = state.storage.activeDeviceId) {
 
   } catch (err) {
     console.error("Error loading storage overview:", err);
+    if (!state.storage.data) {
+      document.getElementById("storage-games-list").innerHTML = `
+        <div class="error-state">
+          <p>The drives could not be read. ${escapeHtml(err.message)}</p>
+          <div class="empty-actions"><button type="button" class="btn-primary" onclick="loadStorageOverview()">Try Again</button></div>
+        </div>`;
+    } else if (state.activeTab === "storage" && !err.offline) {
+      showToast(`The drives could not be read again: ${err.message}`, "warning");
+    }
   }
 }
 window.loadStorageOverview = loadStorageOverview;
@@ -3184,7 +3407,7 @@ function renderStorageDrives(devices, activeDev) {
     const isActive = activeDev && activeDev.id === dev.id;
     const type = DRIVE_TYPE_ICONS[dev.device_type] ? dev.device_type : "internal";
     return `
-      <div class="storage-drive-card ${isActive ? 'active' : ''}" onclick="selectStorageDrive(${jsArg(dev.id)})">
+      <div class="storage-drive-card ${isActive ? 'active' : ''}" role="button" tabindex="0" aria-pressed="${!!isActive}" data-nav-key="drive:${escapeHtml(dev.id)}" onclick="selectStorageDrive(${jsArg(dev.id)})">
         <div class="drive-icon-box">${DRIVE_TYPE_ICONS[type]}</div>
         <div class="drive-meta">
           <div class="drive-name">
@@ -3195,14 +3418,21 @@ function renderStorageDrives(devices, activeDev) {
       </div>
     `;
   }).join("");
+  if (window.gamepadNav) window.gamepadNav.updateFocusables();
 }
 
 function selectStorageDrive(devId) {
-  state.storage.activeDeviceId = devId;
   state.storage.selectedPackages.clear();
   loadStorageOverview(devId);
 }
 window.selectStorageDrive = selectStorageDrive;
+
+// The chosen drive's games that the text filter leaves over: what the list shows and Select All means.
+function visibleStorageGames() {
+  const games = (state.storage.data && state.storage.data.games) || [];
+  const q = state.storage.searchQuery;
+  return games.filter(g => !q || (g.title && g.title.toLowerCase().includes(q)) || (g.package && g.package.toLowerCase().includes(q)));
+}
 
 function renderStorageGames() {
   const container = document.getElementById("storage-games-list");
@@ -3213,16 +3443,8 @@ function renderStorageGames() {
     return;
   }
 
-  let games = [...state.storage.data.games];
-
-  // Search filter
-  const q = state.storage.searchQuery;
-  if (q) {
-    games = games.filter(g => 
-      (g.title && g.title.toLowerCase().includes(q)) ||
-      (g.package && g.package.toLowerCase().includes(q))
-    );
-  }
+  const games = visibleStorageGames();
+  updateStorageBatchBar();  // how many of the selected games the filter hides
 
   // Sorting
   const sortBy = state.storage.sortBy;
@@ -3239,10 +3461,11 @@ function renderStorageGames() {
   }
 
   if (games.length === 0) {
+    const none = state.storage.data.games.length === 0;
     container.innerHTML = `
       <div style="text-align:center; padding:48px 20px; color:var(--text-muted); background:var(--bg-card); border-radius:var(--radius-md); border:1px solid var(--border-subtle);">
-        <p style="font-size:1.05rem; font-weight:600; color:var(--text-strong); margin-bottom:6px;">No installed games match your search</p>
-        <p style="font-size:0.85rem;">Clear the filter, or install games from the Browse tab.</p>
+        <p style="font-size:1.05rem; font-weight:600; color:var(--text-strong); margin-bottom:6px;">${none ? "Nothing is installed on this drive yet" : "No installed games match your search"}</p>
+        <p style="font-size:0.85rem;">${none ? "Install something from Browse or Install File, or move a game here." : "Clear the filter to see all games on this drive."}</p>
       </div>
     `;
     return;
@@ -3264,6 +3487,7 @@ function renderStorageGames() {
     return `
       <div class="storage-game-row ${isSelected ? 'selected' : ''}" 
            data-package="${escapeHtml(game.package)}"
+           data-nav-key="storage:${escapeHtml(game.package)}"
            tabindex="0"
            role="checkbox"
            aria-checked="${isSelected}"
@@ -3318,18 +3542,14 @@ function toggleStorageGameSelection(pkg) {
 }
 window.toggleStorageGameSelection = toggleStorageGameSelection;
 
+// Only what the list shows: the filter's hidden games are neither ticked nor unticked.
 function toggleSelectAllStorageGames() {
-  if (!state.storage.data || !state.storage.data.games) return;
-  const games = state.storage.data.games;
-
-  if (state.storage.selectedPackages.size === games.length) {
-    state.storage.selectedPackages.clear();
-  } else {
-    games.forEach(g => state.storage.selectedPackages.add(g.package));
-  }
+  const games = visibleStorageGames();
+  const selected = state.storage.selectedPackages;
+  const all = games.every(g => selected.has(g.package));
+  games.forEach(g => (all ? selected.delete(g.package) : selected.add(g.package)));
 
   renderStorageGames();
-  updateStorageBatchBar();
 }
 window.toggleSelectAllStorageGames = toggleSelectAllStorageGames;
 
@@ -3363,8 +3583,19 @@ function updateStorageBatchBar() {
 
   const formattedSize = formatBytes(totalBytes);
 
-  if (countEl) countEl.textContent = count;
+  if (countEl) countEl.textContent = countOf(count, "game");
   if (sizeEl) sizeEl.textContent = formattedSize;
+  const shown = visibleStorageGames();
+  const hidden = count - shown.filter(g => state.storage.selectedPackages.has(g.package)).length;
+  const hiddenEl = document.getElementById("batch-hidden-count");
+  if (hiddenEl) hiddenEl.textContent = hidden ? `, ${hidden} hidden by the filter` : "";
+  const selectAll = document.getElementById("storage-select-all-btn");
+  if (selectAll) {
+    const all = shown.length > 0 && count - hidden === shown.length;
+    const what = state.storage.searchQuery ? `Shown (${shown.length})` : "All";
+    selectAll.textContent = `${all ? "Deselect" : "Select"} ${what}`;
+    selectAll.disabled = !shown.length;
+  }
   if (btnCount) btnCount.textContent = count;
 
   if (bar) {
@@ -3384,9 +3615,13 @@ function updateStorageBatchBar() {
     const otherDevices = devices.filter(d => d.id !== currentDevId && d.supports_lepton !== false);
     if (otherDevices.length > 0 && count > 0) {
       moveGroup.style.display = "inline-flex";
-      moveSelect.innerHTML = otherDevices.map(d => `
-        <option value="${escapeHtml(d.id)}">Move to ${escapeHtml(d.name)}</option>
-      `).join("");
+      // Drawn again only when the drives changed: the chosen one must stay chosen.
+      const options = otherDevices.map(d => `<option value="${escapeHtml(d.id)}">Move to ${escapeHtml(d.name)}</option>`).join("");
+      if (moveSelect.drawn !== options) {
+        const chosen = moveSelect.value;
+        moveSelect.innerHTML = moveSelect.drawn = options;
+        if (otherDevices.some(d => d.id === chosen)) moveSelect.value = chosen;
+      }
     } else {
       moveGroup.style.display = "none";
     }
@@ -3394,36 +3629,37 @@ function updateStorageBatchBar() {
 }
 
 async function executeBatchMove() {
-  const count = state.storage.selectedPackages.size;
-  if (count === 0) return;
-
   const targetSelect = document.getElementById("batch-move-target");
-  const targetDeviceId = targetSelect ? targetSelect.value : "";
-  if (!targetDeviceId) return;
+  const target = ((state.storage.data && state.storage.data.devices) || []).find(d => targetSelect && d.id === targetSelect.value);
+  const waiting = () => state.storage.data.games.filter(g => state.storage.selectedPackages.has(g.package) && !movingGames.has(g.package));
+  if (!target || !state.storage.selectedPackages.size) return;
 
-  const packages = Array.from(state.storage.selectedPackages).filter(pkg => !movingGames.has(pkg));
-  if (!packages.length) {
+  const games = waiting();
+  if (!games.length) {
     showToast("These games are already being moved.", "info");
     return;
   }
+  const running = games.filter(g => (state.installed || []).some(i => i.package === g.package && i.is_running)).map(g => g.title);
+  const what = games.length === 1 ? games[0].title : `${games.length} games`;
+  if (!await confirmDialog(`Move ${what} to ${target.name}?`,
+    `${formatBytes(games.reduce((sum, g) => sum + (g.total_bytes || 0), 0))} to move, ${target.free_formatted} free there.`
+    + (running.length ? ` ${running.join(", ")} ${running.length === 1 ? "is" : "are"} running and will be stopped first.` : "")
+    + " Large games take several minutes.",
+    { yes: "Move" })) return;
+  const packages = waiting().map(g => g.package).filter(pkg => games.some(g => g.package === pkg));
+  if (!packages.length) return;
+
   packages.forEach(pkg => movingGames.add(pkg));
-  showToast(`Moving ${packages.length} ${packages.length === 1 ? "game" : "games"}...`, "info");
+  showToast(`Moving ${what} to ${target.name}. The Storage tab shows how far it is.`, "info");
   try {
-    await startMove("/api/storage/batch-move", { packages, target_device_id: targetDeviceId, device_id: state.storage.activeDeviceId });
+    await startMove("/api/storage/batch-move", { packages, target_device_id: target.id, device_id: state.storage.activeDeviceId });
     deselectAllStorageGames();
   } catch (err) {
     packages.forEach(pkg => movingGames.delete(pkg));
-    showToast(`Error moving games: ${err.message}`, "error");
+    showToast(err.offline ? "FrameLoad does not answer. What is being moved shows here once it is back." : err.message, "error");
   }
 }
 window.executeBatchMove = executeBatchMove;
-
-function formatBytes(bytes) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
 
 function openBatchUninstallModal() {
   const count = state.storage.selectedPackages.size;
@@ -3451,13 +3687,12 @@ function openBatchUninstallModal() {
     `).join("");
   }
 
-  modal.classList.add("open");
+  openDialog("batch-uninstall-modal", ".btn-secondary");
 }
 window.openBatchUninstallModal = openBatchUninstallModal;
 
 function closeBatchModal() {
-  const modal = document.getElementById("batch-uninstall-modal");
-  if (modal) modal.classList.remove("open");
+  closeDialog("batch-uninstall-modal");
 }
 window.closeBatchModal = closeBatchModal;
 
@@ -3475,37 +3710,27 @@ async function executeBatchUninstall() {
   showToast(`Uninstalling ${packages.length} games...`, "info");
 
   try {
-    const res = await fetch("/api/storage/batch-uninstall", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ packages: packages, keep_saves: keepSaves, device_id: state.storage.activeDeviceId })
-    });
-    const data = await res.json();
-
-    if (data.success) {
-      const failed = (data.results || []).filter(r => !r.success);
-      if (data.uninstalled_count) {
-        showToast(`Uninstalled ${data.uninstalled_count} ${data.uninstalled_count === 1 ? "game" : "games"}. Reclaimed ${data.reclaimed_formatted}.`, "success");
-      }
-      if (failed.length) {
-        const hint = failed.some(r => r.backup_failed) ? " Untick the save backup to uninstall without one." : "";
-        showToast((failed.length === 1 ? failed[0].error
-          : `${failed.length} games were not uninstalled (${failed.map(r => r.title || r.package).join(", ")}). ${failed[0].error}`) + hint, "error");
-      }
-      (data.results || []).filter(r => r.warning).forEach(r => showToast(r.warning, "warning"));
-      closeBatchModal();
-      // Games kept because their backup failed stay selected, to try again without the backup.
-      deselectAllStorageGames();
-      failed.filter(r => r.backup_failed).forEach(r => state.storage.selectedPackages.add(r.package));
-      loadStorageOverview();
-      loadInstalled();
-      loadSystemTelemetry();
-      loadSteamStatus();
-    } else {
-      showToast(data.error || "Batch uninstall encountered issues", "error");
+    const data = await apiPost("/api/storage/batch-uninstall",
+      { packages: packages, keep_saves: keepSaves, device_id: state.storage.activeDeviceId });
+    const failed = (data.results || []).filter(r => !r.success);
+    if (data.uninstalled_count) {
+      showToast(`Uninstalled ${data.uninstalled_count} ${data.uninstalled_count === 1 ? "game" : "games"}. Reclaimed ${data.reclaimed_formatted}.`, "success");
     }
+    if (failed.length) {
+      const hint = failed.some(r => r.backup_failed) ? " Untick the save backup to uninstall without one." : "";
+      showToast((failed.length === 1 ? failed[0].error
+        : `${failed.length} games were not uninstalled (${failed.map(r => r.title || r.package).join(", ")}). ${failed[0].error}`) + hint, "error");
+    }
+    (data.results || []).filter(r => r.warning).forEach(r => showToast(r.warning, "warning"));
+    closeBatchModal();
+    // Games kept because their backup failed stay selected, to try again without the backup.
+    deselectAllStorageGames();
+    failed.filter(r => r.backup_failed).forEach(r => state.storage.selectedPackages.add(r.package));
+    loadStorageOverview();
+    loadInstalled();
+    loadSystemTelemetry();
   } catch (err) {
-    showToast(`Error: ${err.message}`, "error");
+    showToast(err.offline ? "FrameLoad does not answer. What was uninstalled shows here once it is back." : err.message, "error");
   } finally {
     if (btn) {
       btn.disabled = false;
@@ -3527,13 +3752,12 @@ function openCleanCacheModal() {
   if (sizeEl && cacheData) {
     sizeEl.textContent = `${cacheData.formatted} (${cacheData.file_count} files)`;
   }
-  modal.classList.add("open");
+  openDialog("clean-cache-modal", ".btn-primary");
 }
 window.openCleanCacheModal = openCleanCacheModal;
 
 function closeCleanCacheModal() {
-  const modal = document.getElementById("clean-cache-modal");
-  if (modal) modal.classList.remove("open");
+  closeDialog("clean-cache-modal");
 }
 window.closeCleanCacheModal = closeCleanCacheModal;
 
@@ -3541,21 +3765,12 @@ async function executeCleanCache() {
   closeCleanCacheModal();
   showToast("Cleaning download cache...", "info");
   try {
-    const res = await fetch("/api/storage/clean-cache", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ clear_downloads: true, clear_shaders: false })
-    });
-    const data = await res.json();
-    if (data.success) {
-      showToast(`Cache cleaned! Reclaimed ${data.reclaimed_formatted}.`, "success");
-      loadStorageOverview();
-      loadSystemTelemetry();
-    } else {
-      showToast(data.error || "Failed to clean cache", "error");
-    }
+    const data = await apiPost("/api/storage/clean-cache", { clear_downloads: true, clear_shaders: false });
+    showToast(`Cache cleaned! Reclaimed ${data.reclaimed_formatted}.`, "success");
+    loadStorageOverview();
+    loadSystemTelemetry();
   } catch (err) {
-    showToast(`Error: ${err.message}`, "error");
+    showToast(err.message, "error");
   }
 }
 window.executeCleanCache = executeCleanCache;
@@ -3569,18 +3784,11 @@ async function cleanShaderCaches() {
 
   showToast("Resetting Lepton shader caches...", "info");
   try {
-    const res = await fetch("/api/storage/clean-cache", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ clear_downloads: false, clear_shaders: true })
-    });
-    const data = await res.json();
-    if (data.success) {
-      showToast(`Shader caches cleared! Reclaimed ${data.reclaimed_formatted}.`, "success");
-      loadStorageOverview();
-    }
+    const data = await apiPost("/api/storage/clean-cache", { clear_downloads: false, clear_shaders: true });
+    showToast(`Shader caches cleared! Reclaimed ${data.reclaimed_formatted}.`, "success");
+    loadStorageOverview();
   } catch (err) {
-    showToast(`Error: ${err.message}`, "error");
+    showToast(err.message, "error");
   }
 }
 window.cleanShaderCaches = cleanShaderCaches;
@@ -3597,8 +3805,8 @@ async function checkForUpdates(userTriggered = false) {
   }
 
   try {
-    const res = await fetch(userTriggered ? "/api/updates?force=1" : "/api/updates");
-    const data = await res.json();
+    const data = await apiGet(userTriggered ? "/api/updates?force=1" : "/api/updates");
+    const gamesError = (data.games && data.games.error) || "";
     // The server sends games as {updates_count, games: [...]}; everything here works with the list.
     const gameUpdates = Array.isArray(data.games) ? data.games : ((data.games && data.games.games) || []);
     data.games = gameUpdates;
@@ -3641,9 +3849,11 @@ async function checkForUpdates(userTriggered = false) {
       if (alertChip) alertChip.style.display = "none";
       if (topBanner) topBanner.style.display = "none";
       if (sysBadge) {
-        sysBadge.style.background = "rgb(var(--ok-rgb) / 0.15)";
-        sysBadge.style.color = "var(--accent-emerald)";
-        sysBadge.textContent = "Up to Date";
+        const unknown = !!appUpdate.error;
+        sysBadge.style.background = unknown ? "rgb(var(--fg-rgb) / 0.08)" : "rgb(var(--ok-rgb) / 0.15)";
+        sysBadge.style.color = unknown ? "var(--text-muted)" : "var(--accent-emerald)";
+        sysBadge.textContent = unknown ? "Not Checked" : "Up to Date";
+        sysBadge.title = unknown ? `Could not check for updates: ${appUpdate.error}` : "";
       }
       if (sysUpdateBtn) sysUpdateBtn.style.display = "none";
     }
@@ -3654,7 +3864,7 @@ async function checkForUpdates(userTriggered = false) {
 
     if (gameUpdates.length > 0) {
       if (updatesBanner) updatesBanner.style.display = "flex";
-      if (updatesCountEl) updatesCountEl.textContent = gameUpdates.length;
+      if (updatesCountEl) updatesCountEl.textContent = countOf(gameUpdates.length, "Game Update");
     } else {
       if (updatesBanner) updatesBanner.style.display = "none";
     }
@@ -3665,16 +3875,21 @@ async function checkForUpdates(userTriggered = false) {
     }
 
     if (userTriggered) {
+      const notChecked = [appUpdate.error && !appUpdate.has_update && "FrameLoad", gamesError && "your games"].filter(Boolean).join(" and ");
       if (appUpdate.has_update || gameUpdates.length > 0) {
-        showToast(`Updates available! (${gameUpdates.length} games, FrameLoad v${appUpdate.latest_version})`, "info");
-      } else {
+        const found = [appUpdate.has_update && `FrameLoad v${appUpdate.latest_version}`, gameUpdates.length && countOf(gameUpdates.length, "game")];
+        showToast(`Updates available: ${found.filter(Boolean).join(" and ")}.`, "info");
+      }
+      if (notChecked) {
+        showToast(`Could not check for updates of ${notChecked}. Check the internet connection, then try again.`, "warning");
+      } else if (!appUpdate.has_update && !gameUpdates.length) {
         showToast("FrameLoad and all installed games are up to date!", "success");
       }
     }
 
   } catch (err) {
     console.error("Error checking for updates:", err);
-    if (userTriggered) showToast("Could not check for updates. Check internet connection.", "error");
+    if (userTriggered) showToast(`Could not check for updates. ${err.message}`, "error");
   } finally {
     if (checkBtn && userTriggered) {
       checkBtn.disabled = false;
@@ -3706,13 +3921,12 @@ function openUpdateModal() {
     notesEl.textContent = appUpdate.release_notes || "Bug fixes, stability enhancements, and performance optimizations.";
   }
 
-  modal.classList.add("open");
+  openDialog("update-modal", "#modal-update-confirm-btn");
 }
 window.openUpdateModal = openUpdateModal;
 
 function closeUpdateModal() {
-  const modal = document.getElementById("update-modal");
-  if (modal) modal.classList.remove("open");
+  closeDialog("update-modal");
 }
 window.closeUpdateModal = closeUpdateModal;
 
@@ -3752,44 +3966,65 @@ async function triggerAppUpdate() {
       sysBtn.textContent = "Update Now";
     }
   };
+  let before;
   try {
-    const res = await fetch("/api/updates/app", { method: "POST" });
-    const data = await res.json();
-
-    if (data.success) {
-      showToast("FrameLoad updated successfully! Restarting service and reloading page...", "success");
-      setTimeout(() => {
-        window.location.reload();
-      }, 3500);
-    } else {
-      failed(data.error || "Update failed. Check system logs.");
-    }
+    before = await runningServer(true);
+    await apiPost("/api/updates/app");
   } catch (err) {
-    failed(`Update error: ${err.message}`);
+    failed(err.offline && before ? "FrameLoad stopped answering during the update. Reload this page in a minute to see which version runs." : err.message);
+    return;
   }
+  waitForRestart(before);
 }
 window.triggerAppUpdate = triggerAppUpdate;
+
+// Which FrameLoad answers: its version, and with `started` also since when its service runs (a git update can bring
+// new code under the same version).
+async function runningServer(started) {
+  const { version } = await apiGet("/api/config");
+  const unit = started ? (await apiGet("/api/system/log").catch(() => ({}))).unit || {} : {};
+  return { version, started: unit.ExecMainStartTimestamp || "" };
+}
+
+// The update is in place and the service restarts in a moment. The page is loaded again as soon as the new FrameLoad
+// answers, not after a fixed time: until then the browser would only show an error page.
+async function waitForRestart(before) {
+  const status = document.getElementById("restart-status");
+  const progress = document.getElementById("restart-progress");
+  connection.restarting = true;
+  openDialog("restart-modal");
+  closeUpdateModal();
+  let gone = false;
+  for (let second = 1; ; second++) {
+    await new Promise(r => setTimeout(r, 1000));
+    try {
+      const now = await runningServer(second % 5 === 0);
+      if (gone || now.version !== before.version || (now.started && now.started !== before.started)) {
+        location.reload();
+        return;
+      }
+    } catch (e) {
+      gone = true;
+    }
+    if (second === 60) {
+      progress.style.display = "none";
+      status.textContent = gone
+        ? "The new version is installed, but FrameLoad has not started again yet. This page opens it as soon as it answers. To see why it does not, run this in a terminal: journalctl --user -u frameload -n 50"
+        : "The new version is installed, but FrameLoad still runs the old one. Restart it in a terminal: systemctl --user restart frameload";
+      document.getElementById("restart-actions").style.display = "flex";
+    }
+  }
+}
 
 async function updateGame(pkg) {
   showToast(`Queuing 1-click update for ${pkg}...`, "info");
   try {
-    const res = await fetch("/api/updates/game", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ package: pkg })
-    });
-    const data = await res.json();
-
-    if (data.success) {
-      showToast("Game update added to download queue! Saves will be preserved.", "success");
-      // Switch to downloads tab to see progress
-      const dlTab = document.querySelector('.tab-btn[data-tab="downloads"]');
-      if (dlTab) dlTab.click();
-    } else {
-      showToast(data.error || "Failed to queue game update", "error");
-    }
+    await apiPost("/api/updates/game", { package: pkg });
+    showToast("Game update added to download queue! Saves will be preserved.", "success");
+    pollDownloadsOnce();
+    goToTab("downloads");  // to see its progress
   } catch (err) {
-    showToast(`Error: ${err.message}`, "error");
+    showToast(err.message, "error");
   }
 }
 window.updateGame = updateGame;
@@ -3797,18 +4032,12 @@ window.updateGame = updateGame;
 async function updateAllGames() {
   showToast("Queuing 1-click updates for all games...", "info");
   try {
-    const res = await fetch("/api/updates/all-games", { method: "POST" });
-    const data = await res.json();
-
-    if (data.success) {
-      showToast(`Queued ${data.queued_count} game updates!`, "success");
-      const dlTab = document.querySelector('.tab-btn[data-tab="downloads"]');
-      if (dlTab) dlTab.click();
-    } else {
-      showToast(data.error || "Failed to batch queue updates", "error");
-    }
+    const data = await apiPost("/api/updates/all-games");
+    showToast(`Queued ${data.queued_count} game updates!`, "success");
+    pollDownloadsOnce();
+    goToTab("downloads");
   } catch (err) {
-    showToast(`Error: ${err.message}`, "error");
+    showToast(err.message, "error");
   }
 }
 window.updateAllGames = updateAllGames;
@@ -3829,13 +4058,12 @@ function openUninstallAppModal() {
     btn.disabled = true;
     btn.textContent = "Confirm & Completely Remove";
   }
-  modal.classList.add("open");
+  openDialog("uninstall-app-modal", ".btn-secondary");
 }
 window.openUninstallAppModal = openUninstallAppModal;
 
 function closeUninstallAppModal() {
-  const modal = document.getElementById("uninstall-app-modal");
-  if (modal) modal.classList.remove("open");
+  closeDialog("uninstall-app-modal");
 }
 window.closeUninstallAppModal = closeUninstallAppModal;
 
@@ -3848,58 +4076,56 @@ async function executeUninstallApp() {
     btn.textContent = "Uninstalling & Cleaning...";
   }
 
-  state.uninstalling = true;  // it forgets the paired devices too: this one still gets to see how it went
-  try {
-    const res = await fetch("/api/system/uninstall-app", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        confirm: "UNINSTALL",
-        purge_games: purgeGames,
-        keep_backups: keepBackups
-      })
-    });
-    const data = await res.json();
-    if (data.success) {
-      const details = (data.summary && data.summary.details) || [];  // what was kept, and what did not work
-      document.body.innerHTML = `
-        <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:100vh; background:var(--bg); color:var(--text-strong); font-family:var(--font-ui); text-align:center; padding:24px;">
-          <div style="font-size:3.5rem; margin-bottom:16px;">✨</div>
-          <h1 style="color:var(--ok); font-size:2rem; font-weight:800; margin-bottom:14px;">FrameLoad Successfully Uninstalled</h1>
-          <p style="color:var(--text-muted); max-width:520px; line-height:1.6; margin-bottom:24px; font-size:1rem;">
-            FrameLoad's background service, desktop entry, its own Steam shortcut and its data are removed. Installed games keep their Steam shortcuts unless you chose to delete them.
-          </p>
-          ${details.length ? `<div style="max-width:620px; text-align:left; margin-bottom:20px; color:var(--text); font-size:0.9rem; line-height:1.6;">
-            <strong>Please note:</strong>
-            <ul style="margin:6px 0 0 20px; overflow-wrap:anywhere;">${details.map(line => `<li>${escapeHtml(line)}</li>`).join("")}</ul>
-          </div>` : ""}
-          <div style="background:rgb(var(--fg-rgb) / 0.04); border:1px solid rgb(var(--fg-rgb) / 0.1); border-radius:12px; padding:16px 24px; color:var(--text); font-size:0.9rem; margin-bottom:20px;">
-            ${keepBackups ? "Save game backups were kept in <code>~/.local/share/frameload/backups</code>." : "All data and caches were removed."}
-          </div>
-          <p style="color:var(--text-dim); font-size:0.85rem;">You may now safely close this browser window.</p>
-        </div>
-      `;
-    } else {
-      state.uninstalling = false;
-      showToast(data.error || "Uninstall failed", "error");
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = "Confirm & Completely Remove";
-      }
+  const again = (message) => {
+    showToast(message, "error");
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Confirm & Completely Remove";
     }
+  };
+  state.uninstalling = true;  // it forgets the paired devices too: this one still gets to see how it went
+  const begun = Date.now();
+  let details;
+  try {
+    const data = await apiPost("/api/system/uninstall-app", { confirm: "UNINSTALL", purge_games: purgeGames, keep_backups: keepBackups });
+    details = (data.summary && data.summary.details) || [];  // what was kept, and what did not work
   } catch (err) {
-    // No answer: the server ended first, or removing many games took longer than the browser waits.
-    document.body.innerHTML = `
-      <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:100vh; background:var(--bg); color:var(--text-strong); font-family:var(--font-ui); text-align:center; padding:24px;">
-        <div style="font-size:3.5rem; margin-bottom:16px;">✨</div>
-        <h1 style="color:var(--text-strong); font-size:2rem; font-weight:800; margin-bottom:14px;">FrameLoad Is Being Uninstalled</h1>
-        <p style="color:var(--text-muted); max-width:520px; line-height:1.6; margin-bottom:24px; font-size:1rem;">
-          The connection to FrameLoad ended before it could say whether everything was removed. If FrameLoad is still in your Steam library in a few minutes, start it and uninstall it again.
-        </p>
-        <p style="color:var(--text-dim); font-size:0.85rem;">You may now safely close this browser tab.</p>
-      </div>
-    `;
+    const quick = Date.now() - begun < 5000;
+    let there = false;  // no answer: the request may have arrived, or not. A FrameLoad that still answers was not removed.
+    for (let i = 0; err.offline && quick && i < 6; i++) {
+      await new Promise(r => setTimeout(r, 1500));
+      there = await apiGet("/api/config").then(() => true, (e) => !e.offline);
+    }
+    if (!err.offline || there) {
+      state.uninstalling = false;
+      again(err.offline ? "The uninstall did not start: FrameLoad is still running. Try again." : err.message);
+      return;
+    }
+    // It ended before it could answer, or removing many games took longer than the browser waits.
+    connection.restarting = true;
+    showUninstallPage("FrameLoad Does Not Answer",
+      "The connection ended before FrameLoad could say whether everything was removed. If its folder ~/Applications/FrameLoad is still there in a few minutes, run its uninstaller in a terminal on the headset.",
+      "<code>bash ~/Applications/FrameLoad/uninstall.sh</code>");
+    return;
   }
+  connection.restarting = true;  // FrameLoad ends now: no answer any more is what is expected
+  showUninstallPage("FrameLoad Successfully Uninstalled",
+    "FrameLoad's background service, desktop entry, its own Steam shortcut and its data are removed. Installed games keep their Steam shortcuts unless you chose to delete them.",
+    (details.length ? `<strong>Please note:</strong><ul style="margin:6px 0 12px 20px; text-align:left;">${details.map(line => `<li>${escapeHtml(line)}</li>`).join("")}</ul>` : "")
+      + (keepBackups ? "Save game backups were kept in <code>~/.local/share/frameload/backups</code>." : "All data and caches were removed."),
+    true);
+}
+
+function showUninstallPage(title, text, boxHtml, done = false) {
+  polls.length = 0;
+  document.body.innerHTML = `
+    <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:100vh; background:var(--bg); color:var(--text-strong); font-family:var(--font-ui); text-align:center; padding:24px;">
+      <h1 style="color:${done ? "var(--ok)" : "var(--warn)"}; font-size:2rem; font-weight:800; margin-bottom:14px;">${title}</h1>
+      <p style="color:var(--text-muted); max-width:520px; line-height:1.6; margin-bottom:24px; font-size:1rem;">${text}</p>
+      <div style="background:rgb(var(--fg-rgb) / 0.04); border:1px solid rgb(var(--fg-rgb) / 0.1); border-radius:12px; padding:16px 24px; color:var(--text); font-size:0.9rem; margin-bottom:20px; overflow-wrap:anywhere;">${boxHtml}</div>
+      ${done ? '<p style="color:var(--text-dim); font-size:0.85rem;">You may now safely close this window.</p>' : ""}
+    </div>
+  `;
 }
 window.executeUninstallApp = executeUninstallApp;
 
@@ -3919,6 +4145,7 @@ async function loadMirrorStatus() {
     const testBtns = ["btn-test-mirror", "btn-modal-test"].map(id => document.getElementById(id)).filter(Boolean);
 
     state.mirrorEnabled = data.enabled === true;
+    state.mirrorGames = data.catalog_game_count;
     updateCatalogHint();
     if (check) {
       check.checked = state.mirrorEnabled;
@@ -4010,17 +4237,13 @@ function browseFlatApps() {
 }
 
 function openMirrorModal() {
-  const modal = document.getElementById("mirror-modal");
-  if (modal) {
-    modal.classList.add("open");
-    loadMirrorStatus();
-    checkRcloneStatus();
-  }
+  openDialog("mirror-modal", "#mirror-config-input");
+  loadMirrorStatus();
+  checkRcloneStatus();
 }
 
 function closeMirrorModal() {
-  const modal = document.getElementById("mirror-modal");
-  if (modal) modal.classList.remove("open");
+  closeDialog("mirror-modal");
 }
 
 async function checkRcloneStatus() {
@@ -4028,10 +4251,7 @@ async function checkRcloneStatus() {
   const installBtn = document.getElementById("btn-install-rclone");
   const bar = document.getElementById("rclone-status-bar");
   try {
-    // Probe via mirrors endpoint which checks rclone implicitly
-    const data = await apiGet("/api/mirrors");
-    // We'll call a lightweight test to see if rclone is installed
-    // For now just show ready state - rclone will be auto-installed on first sync
+    await apiGet("/api/mirrors");
     if (statusText) statusText.textContent = "rclone: ready (installs itself on the first sync)";
     if (bar) {
       bar.style.background = "rgb(var(--accent-rgb) / 0.05)";
@@ -4051,17 +4271,13 @@ async function installRclone() {
   if (btn) { btn.disabled = true; btn.textContent = "Installing..."; }
   if (statusText) statusText.textContent = "⬇️ Downloading rclone...";
   try {
-    const data = await apiPost("/api/mirrors/install-rclone", {});
-    if (data.success) {
-      if (statusText) statusText.textContent = "rclone installed.";
-      if (btn) btn.style.display = "none";
-      showToast("rclone installed successfully", "success");
-    } else {
-      if (statusText) statusText.textContent = `⚠️ Install failed: ${(data.messages || []).join("; ")}`;
-      if (btn) { btn.disabled = false; btn.textContent = "Retry"; }
-    }
+    await apiPost("/api/mirrors/install-rclone");
+    if (statusText) statusText.textContent = "rclone installed.";
+    if (btn) btn.style.display = "none";
+    showToast("rclone installed successfully", "success");
   } catch (e) {
-    if (statusText) statusText.textContent = `⚠️ Error: ${e.message}`;
+    const said = (e.data.messages || []).join("; ");
+    if (statusText) statusText.textContent = `⚠️ Install failed: ${said || e.message}`;
     if (btn) { btn.disabled = false; btn.textContent = "Retry"; }
   }
 }
@@ -4069,7 +4285,6 @@ async function installRclone() {
 async function applyMirrorConfig() {
   const input = document.getElementById("mirror-config-input");
   const btn = document.getElementById("btn-apply-mirror");
-  const resultEl = document.getElementById("mirror-test-result");
 
   if (!input || !input.value.trim()) {
     showToast("Paste your vrp-public.json config first", "error");
@@ -4093,61 +4308,41 @@ async function applyMirrorConfig() {
 
   try {
     const data = await apiPost("/api/mirrors/apply", config);
-    if (data.success) {
-      showToast(`Mirror configured: ${data.base_url}`, "success");
-      if (resultEl) {
-        resultEl.style.display = "block";
-        resultEl.style.background = "rgb(var(--accent-rgb) / 0.08)";
-        resultEl.style.border = "1px solid rgb(var(--accent-rgb) / 0.3)";
-        resultEl.style.color = "var(--accent-cyan)";
-        resultEl.textContent = `${data.message} Press Sync Catalog in Browse to load the games.`;
-      }
-      mirrorChanged();
-    } else {
-      showToast(data.error || "Failed to apply config", "error");
-      if (resultEl) {
-        resultEl.style.display = "block";
-        resultEl.style.background = "rgb(var(--danger-rgb) / 0.08)";
-        resultEl.style.border = "1px solid rgb(var(--danger-rgb) / 0.3)";
-        resultEl.style.color = "#ff8080";
-        resultEl.textContent = `❌ ${data.error}`;
-      }
-    }
+    showToast(`Mirror configured: ${data.base_url}`, "success");
+    showMirrorResult(`${data.message} Press Sync Catalog in Browse to load the games.`, true);
+    mirrorChanged();
   } catch (e) {
-    showToast(`Error: ${e.message}`, "error");
+    showToast(e.message, "error");
+    showMirrorResult(`❌ ${e.message}`, false);
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = "Apply Config"; }
   }
 }
 
+// The line under the mirror dialog's fields: ok is true, false, or null while it is still asking.
+function showMirrorResult(text, ok) {
+  const el = document.getElementById("mirror-test-result");
+  if (!el) return;
+  const tone = ok === null ? "--warn-rgb" : ok ? "--accent-rgb" : "--danger-rgb";
+  el.style.display = "block";
+  el.style.background = `rgb(var(${tone}) / 0.08)`;
+  el.style.border = `1px solid rgb(var(${tone}) / 0.3)`;
+  el.style.color = ok === null ? "var(--accent-amber)" : ok ? "var(--accent-cyan)" : "var(--danger-text)";
+  el.textContent = text;
+}
+
 async function testMirrorFromModal() {
-  const resultEl = document.getElementById("mirror-test-result");
   const btn = document.getElementById("btn-modal-test");
   if (btn) { btn.disabled = true; btn.textContent = "Testing..."; }
-  if (resultEl) { resultEl.style.display = "block"; resultEl.textContent = "⌛ Connecting..."; resultEl.style.background = "rgb(var(--warn-rgb) / 0.06)"; resultEl.style.border = "1px solid rgb(var(--warn-rgb) / 0.2)"; resultEl.style.color = "var(--accent-amber)"; }
+  showMirrorResult("⌛ Connecting...", null);
 
   try {
-    const data = await apiPost("/api/mirrors/test", {});
-    if (data.success) {
-      if (resultEl) {
-        resultEl.style.background = "rgb(var(--accent-rgb) / 0.08)";
-        resultEl.style.border = "1px solid rgb(var(--accent-rgb) / 0.3)";
-        resultEl.style.color = "var(--accent-cyan)";
-        resultEl.textContent = data.message;
-      }
-      showToast("Mirror connection OK!", "success");
-    } else {
-      if (resultEl) {
-        resultEl.style.background = "rgb(var(--danger-rgb) / 0.08)";
-        resultEl.style.border = "1px solid rgb(var(--danger-rgb) / 0.3)";
-        resultEl.style.color = "#ff8080";
-        resultEl.textContent = `❌ ${data.error}`;
-      }
-      showToast(data.error || "Connection failed", "error");
-    }
+    const data = await apiPost("/api/mirrors/test");
+    showMirrorResult(data.message, true);
+    showToast("Mirror connection OK!", "success");
   } catch (e) {
-    if (resultEl) { resultEl.textContent = `❌ ${e.message}`; }
-    showToast(`Error: ${e.message}`, "error");
+    showMirrorResult(`❌ ${e.message}`, false);
+    showToast(e.message, "error");
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = "Test Connection"; }
   }
@@ -4157,10 +4352,9 @@ async function testMirrorConnection() {
   const btn = document.getElementById("btn-test-mirror");
   if (btn) { btn.disabled = true; btn.textContent = "Testing..."; }
   try {
-    const data = await apiPost("/api/mirrors/test", {});
-    showToast(data.success ? data.message : data.error, data.success ? "success" : "error");
+    showToast((await apiPost("/api/mirrors/test")).message, "success");
   } catch (e) {
-    showToast(`Error: ${e.message}`, "error");
+    showToast(e.message, "error");
   } finally {
     if (btn) { btn.disabled = !state.mirrorEnabled; btn.textContent = "Test Connection"; }
   }
@@ -4227,7 +4421,7 @@ function formatTuningValue(spec, value) {
 function tuningRecommendTag(spec) {
   const info = state.tuningInfo || {};
   const rec = info.recommended || {};
-  if (state.tuningTarget === "__global__" || !(spec.key in rec)) return "";
+  if (info.target === "__global__" || !(spec.key in rec)) return "";
   const own = (info.own_keys || []).includes(spec.key) && String(info[spec.key]) !== String(rec[spec.key]);
   const choice = (spec.choices || []).find(c => String(c.value) === String(rec[spec.key]));
   const what = spec.type === "bool" ? (rec[spec.key] ? "On" : "Off") : choice ? choice.label : String(rec[spec.key]);
@@ -4248,7 +4442,7 @@ function recommendedSummary(info) {
 }
 
 async function restoreRecommendedTuning() {
-  const pkg = state.tuningTarget;
+  const pkg = (state.tuningInfo || {}).target;
   if (!pkg || pkg === "__global__") return;
   const ok = await confirmDialog("Restore recommended settings?",
     "This game drops its own settings and uses the defaults under System plus what the compatibility list recommends for it. Automatic quality begins again, too.",
@@ -4265,25 +4459,26 @@ async function restoreRecommendedTuning() {
 
 function renderTuningControl(spec, value, inactive) {
   const id = tuningInputId(spec.key);
+  const named = `aria-labelledby="${id}-title" aria-describedby="${id}-note"`;
   let control = "";
   if (spec.type === "choice") {
-    control = `<select id="${id}" class="select-styled" onchange="onTuningInput('${spec.key}')">` +
+    control = `<select id="${id}" ${named} class="select-styled" onchange="onTuningInput('${spec.key}')">` +
       spec.choices.map(c => `<option value="${escapeHtml(c.value)}" ${String(c.value) === String(value) ? "selected" : ""}>${escapeHtml(c.label)}</option>`).join("") +
       `</select>`;
   } else if (spec.type === "range") {
-    control = `<input type="range" id="${id}" class="tuning-range-slider" min="${spec.min}" max="${spec.max}" step="${spec.step}" value="${escapeHtml(value)}" oninput="onTuningInput('${spec.key}')">`;
+    control = `<input type="range" id="${id}" ${named} class="tuning-range-slider" min="${spec.min}" max="${spec.max}" step="${spec.step}" value="${escapeHtml(value)}" oninput="onTuningInput('${spec.key}')">`;
   } else {
-    control = `<label class="tuning-toggle"><input type="checkbox" id="${id}" ${value ? "checked" : ""} onchange="onTuningInput('${spec.key}')"><span>Enabled</span></label>`;
+    control = `<label class="tuning-toggle"><input type="checkbox" id="${id}" ${named} ${value ? "checked" : ""} onchange="onTuningInput('${spec.key}')"><span>Enabled</span></label>`;
   }
   return `
     <div class="tuning-card${inactive ? " inactive" : ""}" data-key="${spec.key}">
       <div class="tuning-card-header">
-        <span class="tuning-card-title">${escapeHtml(spec.title)}</span>
+        <span id="${id}-title" class="tuning-card-title">${escapeHtml(spec.title)}</span>
         ${tuningRecommendTag(spec)}
         ${spec.type === "range" ? `<span id="${id}-val" class="tuning-card-val">${escapeHtml(formatTuningValue(spec, value))}</span>` : ""}
       </div>
       ${control}
-      <p class="tuning-micro-note">${escapeHtml(spec.description)}</p>
+      <p id="${id}-note" class="tuning-micro-note">${escapeHtml(spec.description)}</p>
     </div>`;
 }
 
@@ -4352,10 +4547,11 @@ async function openTuningModal(pkg) {
     await loadTuningSchema();
     info = await apiGet(isGlobal ? "/api/tuning/global" : `/api/installed/tuning/${encodeURIComponent(pkg)}`);
   } catch (err) {
-    showToast(`Could not load settings: ${err.message}`, "error");
+    if (state.tuningTarget === pkg) showToast(`Could not load settings: ${err.message}`, "error");
     return;
   }
-  state.tuningInfo = info;
+  if (state.tuningTarget !== pkg) return;  // another game's settings were asked for meanwhile
+  state.tuningInfo = { ...info, target: pkg };  // the form below is this game's, whatever is asked for next
 
   document.getElementById("tuning-modal-title").textContent = isGlobal ? "Default settings for all games" : `${info.title} - Settings`;
   document.getElementById("tuning-modal-subtitle").textContent = isGlobal ? "Used by every game that has no setting of its own" : pkg;
@@ -4366,7 +4562,7 @@ async function openTuningModal(pkg) {
     body.innerHTML = `<p class="tuning-micro-note">These settings apply to Android apps running in Lepton. Windows and Linux apps have none.</p>`;
     document.getElementById("tuning-presets").style.display = "none";
     document.getElementById("btn-save-tuning").style.display = "none";
-    modal.classList.add("open");
+    openDialog("tuning-modal");
     return;
   }
   document.getElementById("btn-save-tuning").style.display = "";
@@ -4421,14 +4617,11 @@ async function openTuningModal(pkg) {
     refreshTuningPresetChips();
   }
 
-  modal.classList.add("open");
-  if (window.gamepadNav) window.gamepadNav.updateFocusables();
+  openDialog("tuning-modal");
 }
 
 function closeTuningModal() {
-  const modal = document.getElementById("tuning-modal");
-  if (modal) modal.classList.remove("open");
-  if (window.gamepadNav) window.gamepadNav.updateFocusables();
+  closeDialog("tuning-modal");
 }
 
 function openGlobalTuningModal() {
@@ -4453,11 +4646,13 @@ function selectTuningPreset(presetId) {
 
 async function saveGameTuningFromModal() {
   const btn = document.getElementById("btn-save-tuning");
-  const isGlobal = state.tuningTarget === "__global__";
+  const target = (state.tuningInfo || {}).target;  // whose settings the form holds
+  if (!target) return;
+  const isGlobal = target === "__global__";
   // Every visible value is sent. For a game the server keeps only those that differ from the defaults,
   // so the defaults go on reaching the settings left as they were.
   const settings = {};
-  visibleTuningSpecs(state.tuningInfo || {}, isGlobal).forEach(spec => {
+  visibleTuningSpecs(state.tuningInfo, isGlobal).forEach(spec => {
     const value = readTuningValue(spec);
     if (value !== undefined) settings[spec.key] = value;
   });
@@ -4465,19 +4660,14 @@ async function saveGameTuningFromModal() {
   if (btn) { btn.disabled = true; btn.textContent = "Saving..."; }
   try {
     const autoBox = document.getElementById("tuning-auto-quality");
-    const res = isGlobal
-      ? await apiPost("/api/tuning/global", { settings, auto_quality: autoBox ? autoBox.checked : true })
-      : await apiPost("/api/installed/tuning", { package: state.tuningTarget, settings });
-    if (res.success) {
-      showToast(isGlobal ? "Default settings saved." : "Settings saved. They apply the next time the game starts.", "success");
-      closeTuningModal();
-      loadInstalled();
-      loadHandStatus();
-    } else {
-      showToast(res.error || "Could not save settings", "error");
-    }
+    if (isGlobal) await apiPost("/api/tuning/global", { settings, auto_quality: autoBox ? autoBox.checked : true });
+    else await apiPost("/api/installed/tuning", { package: target, settings });
+    showToast(isGlobal ? "Default settings saved." : "Settings saved. They apply the next time the game starts.", "success");
+    if ((state.tuningInfo || {}).target === target) closeTuningModal();
+    loadInstalled();
+    loadHandStatus();
   } catch (err) {
-    showToast(`Error: ${err.message}`, "error");
+    showToast(`The settings were not saved. ${err.message}`, "error");
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = "Save"; }
   }
@@ -4501,7 +4691,7 @@ async function loadPortingStatus() {
   const logBtn = document.getElementById("btn-porting-log");
   if (!badge) return null;
   try {
-    const st = await apiGet("/api/porting/status");
+    const st = await apiGet("/api/porting/status").catch(answerOf);  // its `error` is why FramePort did not run
     state.porting.status = st;
     const ready = st.installed && st.tools_ready;
     const settingUp = st.job && st.job.kind !== "port";
@@ -4537,17 +4727,13 @@ async function loadPortingStatus() {
 }
 
 function openPortingModal() {
-  const modal = document.getElementById("porting-modal");
-  if (modal) modal.classList.add("open");
+  openDialog("porting-modal", "#porting-modal-close");
   pollPortingJob();
-  if (window.gamepadNav) window.gamepadNav.updateFocusables();
 }
 
 // Closing only hides the dialog: the job keeps running and FrameLoad keeps following it.
 function closePortingModal() {
-  const modal = document.getElementById("porting-modal");
-  if (modal) modal.classList.remove("open");
-  if (window.gamepadNav) window.gamepadNav.updateFocusables();
+  closeDialog("porting-modal");
 }
 
 function formatElapsed(seconds) {
@@ -4612,7 +4798,7 @@ function renderPortingJob(job) {
         : "This takes a few minutes. You can close this window; it keeps going.")
       : job.status === "error" ? "This did not work."
         : job.kind === "port" ? `${label}. The game is in your library.`
-          : ported.length ? `The porting tools are ready, and ${ported.length} waiting game(s) were ported.`
+          : ported.length ? `The porting tools are ready. Ported with them: ${countOf(ported.length, "waiting game")}.`
             : "The porting tools are ready.";
 
   // Steps and result change rarely; rebuilding them on every poll would steal the focus.
@@ -4661,7 +4847,7 @@ async function pollPortingJob() {
   const id = state.porting.jobId;
   if (!id) return;
   try {
-    const job = await apiGet(`/api/porting/jobs/${encodeURIComponent(id)}`);
+    const job = await apiGet(`/api/porting/jobs/${encodeURIComponent(id)}`).catch(answerOf);  // `error`: why a job failed
     if (state.porting.jobId !== id) return;  // another job took over while this answer was on its way
     renderPortingJob(job);
     if (job.status === "running" || job.status === "queued") {
@@ -4787,7 +4973,7 @@ async function runDoctor() {
     const labels = { ok: "All good", warn: "Needs attention", fail: "Problems found" };
     if (badge) {
       badge.textContent = labels[report.state] || report.state;
-      badge.style.color = report.state === "ok" ? "var(--accent-emerald)" : report.state === "warn" ? "var(--accent-amber)" : "var(--accent-danger)";
+      badge.style.color = report.state === "ok" ? "var(--accent-emerald)" : report.state === "warn" ? "var(--accent-amber)" : "var(--danger-text)";
     }
     results.innerHTML = report.checks.map(c => `
       <div class="doctor-row">
@@ -4845,8 +5031,7 @@ async function restartSteam() {
     "This closes FrameLoad's window and any running game. Steam comes back by itself with your library up to date.",
     { yes: "Restart Steam" })) return;
   try {
-    const res = await apiPost("/api/steam/restart", {});
-    showToast(res.success ? res.message : res.error, res.success ? "success" : "error");
+    showToast((await apiPost("/api/steam/restart")).message, "success");
   } catch (e) {
     showToast(e.message, "error");
   }
@@ -4872,7 +5057,7 @@ async function loadAccess() {
     }
     list.innerHTML = (data.devices || []).length
       ? data.devices.map(d => `
-          <div class="doctor-row" style="grid-template-columns:1fr auto;">
+          <div class="doctor-row" data-nav-key="device:${escapeHtml(d.id)}" style="grid-template-columns:1fr auto;">
             <span><span class="doctor-name">${escapeHtml(d.label)}</span><br><span class="doctor-detail">paired ${new Date(d.created * 1000).toLocaleDateString()}${d.last_seen ? `, last used ${new Date(d.last_seen * 1000).toLocaleDateString()}${d.address ? ` from ${escapeHtml(d.address)}` : ""}` : ""}</span></span>
             ${data.local ? `<button class="btn-secondary compact" onclick="removePairedDevice(${jsArg(d.id)})">Remove</button>` : ""}
           </div>`).join("")
@@ -4882,15 +5067,28 @@ async function loadAccess() {
   }
 }
 
-let pairingWatch = null;
 async function showPairingCode() {
   try {
-    const res = await apiPost("/api/access/code", {});
+    const res = await apiPost("/api/access/code");
+    const until = Date.now() + res.expires_in * 1000;
     document.getElementById("access-code").textContent = res.code;
-    document.getElementById("access-code-note").textContent = "Enter this code on the other device within five minutes. It works once.";
+    document.getElementById("access-code-note").textContent = "Enter this code on the other device. It works once.";
     document.getElementById("access-code-box").style.display = "block";
-    clearInterval(pairingWatch);
-    pairingWatch = setInterval(watchPairingCode, 3000);
+    clearInterval(state.accessTimer);  // the code before this one: its end must not hide the new one
+    let seconds = 0;
+    const countDown = () => {
+      const left = Math.ceil((until - Date.now()) / 1000);
+      document.getElementById("access-code-left").textContent = left > 0 ? `It works for another ${formatDuration(left)}.` : "";
+      if (left > 0) {
+        if (seconds++ % 3 === 2) watchPairingCode();
+        return;
+      }
+      clearInterval(state.accessTimer);
+      document.getElementById("access-code-box").style.display = "none";
+      loadAccess();
+    };
+    countDown();
+    state.accessTimer = setInterval(countDown, 1000);
   } catch (e) {
     showToast(e.message, "error");
   }
@@ -4911,9 +5109,9 @@ async function watchPairingCode() {
     }
     return;
   }
-  clearInterval(pairingWatch);
+  clearInterval(state.accessTimer);
   if (code.withdrawn) {
-    document.getElementById("access-code").textContent = "";
+    document.getElementById("access-code").textContent = document.getElementById("access-code-left").textContent = "";
     note.textContent = `Too many wrong codes were entered, the last one from ${code.withdrawn}, so this code no longer works. If that was not you, someone on your network is trying to get in. Press Show Pairing Code for a new one.`;
   } else {
     document.getElementById("access-code-box").style.display = "none";
@@ -4956,17 +5154,16 @@ async function openFileBrowser(path = "") {
     });
     list.innerHTML = rows.join("") || `<p class="tuning-micro-note" style="padding:14px;">Nothing installable here.</p>`;
     if (data.truncated) list.insertAdjacentHTML("beforeend", `<p class="tuning-micro-note" style="padding:10px 14px;">Only the first 500 entries are shown.</p>`);
-    modal.classList.add("open");
-    if (window.gamepadNav) window.gamepadNav.updateFocusables();
+    list.scrollTop = 0;
+    const found = list.querySelectorAll(".file-row");
+    openDialog("files-modal", found[data.path && found[1] ? 1 : 0]);  // the first entry, not the way up
   } catch (e) {
     showToast(e.message, "error");
   }
 }
 
 function closeFileBrowser() {
-  const modal = document.getElementById("files-modal");
-  if (modal) modal.classList.remove("open");
-  if (window.gamepadNav) window.gamepadNav.updateFocusables();
+  closeDialog("files-modal");
 }
 
 function chooseBrowsedFile(path) {
@@ -5014,7 +5211,7 @@ async function uploadSelectedFiles(fileList) {
       });
       done += file.size;
     }
-    if (status) status.textContent = `Received ${files.length} file(s), ${formatBytes(total)}.`;
+    if (status) status.textContent = `Received ${countOf(files.length, "file")}, ${formatBytes(total)}.`;
     // One file: install that file. Several (an APK with its OBB): install the folder they landed in.
     document.getElementById("sideload-apk-path").value = files.length === 1 ? last.path : last.folder;
     inspectSideloadPath();
@@ -5054,10 +5251,7 @@ async function openLogModal(pkg, options = {}) {
     lines.textContent = (log.truncated ? "(earlier lines not shown)\n" : "") + (log.lines || []).join("\n");
     state.logView = { pkg, source, text: log.copy_text || "", local: !!log.client_local };
     setLogGameButtons(true);
-    modal.classList.add("open");
-    const content = modal.querySelector(".modal-content");
-    if (content) content.scrollTop = 0;  // findings first; the scroll arrows go down the log
-    if (window.gamepadNav) window.gamepadNav.updateFocusables();
+    openDialog("log-modal", ".session-actions button");  // findings first; the scroll arrows go down the log
   } catch (e) {
     showToast(e.message, "error");
   }
@@ -5095,7 +5289,7 @@ async function openAppLog() {
     const restarts = Number(unit.NRestarts || 0);
     findings.push({ severity: unit.Result && unit.Result !== "success" ? "warn" : "ok",
       title: `FrameLoad's service is ${unit.ActiveState}${unit.ExecMainStartTimestamp ? `, running since ${unit.ExecMainStartTimestamp}` : ""}`,
-      advice: `Last result: ${unit.Result || "unknown"}${restarts ? `; systemd restarted it ${restarts} time(s)` : ""}.` });
+      advice: `Last result: ${unit.Result || "unknown"}${restarts ? `; systemd restarted it ${countOf(restarts, "time")}` : ""}.` });
   }
   if ((log.oom || []).length) {
     findings.push({ severity: "error", title: "The system ran out of memory and killed processes",
@@ -5113,17 +5307,12 @@ async function openAppLog() {
   lines.textContent = text;
   state.logView = { pkg: "", source: "app", text: findings.map(f => `${f.title}\n${f.advice}`).join("\n\n") + "\n\n" + text, local: false };
   setLogGameButtons(false);
-  modal.classList.add("open");
-  const content = modal.querySelector(".modal-content");
-  if (content) content.scrollTop = 0;
-  if (window.gamepadNav) window.gamepadNav.updateFocusables();
+  openDialog("log-modal", ".session-actions button");
 }
 window.openAppLog = openAppLog;
 
 function closeLogModal() {
-  const modal = document.getElementById("log-modal");
-  if (modal) modal.classList.remove("open");
-  if (window.gamepadNav) window.gamepadNav.updateFocusables();
+  closeDialog("log-modal");
 }
 
 function copyLogReport(button) {
@@ -5298,24 +5487,13 @@ async function openSessionDialog(pkg, options = {}) {
   const excerpt = document.getElementById("session-excerpt");
   excerpt.textContent = (data.excerpt || []).join("\n") || "The log of this session was not kept.";
   document.getElementById("session-mute").textContent = rec.muted ? "Show Again for This Game" : "Don't Show for This Game";
-  modal.classList.add("open");
-  const content = modal.querySelector(".modal-content");
-  if (content) content.scrollTop = 0;
-  if (window.gamepadNav) window.gamepadNav.updateFocusables();
-  const copy = document.getElementById("session-copy");
-  if (copy) {
-    copy.focus({ preventScroll: true });
-    if (window.gamepadNav && window.gamepadNav.setFocus) window.gamepadNav.setFocus(copy);  // A presses Copy Log
-    if (content) content.scrollTop = 0;  // the headline first, also where Copy Log is below the fold
-  }
+  openDialog("session-modal", "#session-copy");  // the headline stays in view, also where Copy Log is below the fold
 }
 
 async function closeSessionDialog(mute = null) {
-  const modal = document.getElementById("session-modal");
   const rec = state.sessions.current;
-  if (modal) modal.classList.remove("open");
+  closeDialog("session-modal");
   state.sessions.current = null;
-  if (window.gamepadNav) window.gamepadNav.updateFocusables();
   if (!rec) return;
   const body = { package: rec.package, end: rec.end };
   if (mute !== null) body.mute = mute;
@@ -5474,10 +5652,11 @@ async function saveGithubReports() {
 async function checkGithubReports() {
   githubStatus("Asking GitHub...");
   try {
-    const res = await apiPost("/api/reports/github/check", {});
+    const res = await apiPost("/api/reports/github/check");
     renderGithubReports(res);
-    githubStatus(res.success ? `${res.message} The first report shows whether the token may create issues.` : res.error, res.success ? "ok" : "error");
+    githubStatus(`${res.message} The first report shows whether the token may create issues.`, "ok");
   } catch (e) {
+    if (e.status === 200) renderGithubReports(e.data);
     githubStatus(e.message, "error");
   }
 }
@@ -5546,24 +5725,21 @@ window.openSessionLog = openSessionLog;
 state.link = { current: null, answered: new Set() };
 
 function offerPendingLink(links) {
-  const modal = document.getElementById("link-modal");
-  if (!modal || state.link.current) return;
+  if (state.link.current) return;
   const next = links.find(l => !state.link.answered.has(l.id));
   if (!next) return;
   state.link.current = next;
   document.getElementById("link-title").textContent = next.title;
   document.getElementById("link-source").textContent = next.kind === "download" ? `From ${next.host}: ${next.url}` : `File on this headset: ${next.path}`;
-  modal.classList.add("open");
-  if (window.gamepadNav) window.gamepadNav.updateFocusables();
+  openDialog("link-modal", ".btn-secondary");  // it opens by itself: a press meant for something else must not install
 }
 
 async function answerLink(install) {
   const link = state.link.current;
-  const modal = document.getElementById("link-modal");
   if (!link) return;
   state.link.answered.add(link.id);
   state.link.current = null;
-  if (modal) modal.classList.remove("open");
+  closeDialog("link-modal");
   try {
     const res = await apiPost(install ? "/api/links/confirm" : "/api/links/dismiss", { id: link.id });
     if (install) {
@@ -5587,7 +5763,6 @@ async function answerLink(install) {
   } catch (e) {
     showToast(e.message, "error");
   }
-  if (window.gamepadNav) window.gamepadNav.updateFocusables();
 }
 window.answerLink = answerLink;
 
@@ -5596,7 +5771,6 @@ window.answerLink = answerLink;
 // Asks a yes/no question in the page. Resolves true for yes; Back, Cancel and a click outside mean no.
 function confirmDialog(title, text = "", options = {}) {
   const modal = document.getElementById("confirm-modal");
-  if (!modal) return Promise.resolve(window.confirm(text ? `${title}\n\n${text}` : title));
   const yes = document.getElementById("confirm-yes");
   const no = document.getElementById("confirm-no");
   document.getElementById("confirm-title").textContent = title;
@@ -5608,17 +5782,14 @@ function confirmDialog(title, text = "", options = {}) {
   yes.className = options.danger ? "btn-danger" : "btn-primary";
   return new Promise(resolve => {
     const finish = (answer) => {
-      modal.classList.remove("open");
       yes.onclick = no.onclick = modal.onclick = null;
-      if (window.gamepadNav) window.gamepadNav.updateFocusables();
+      closeDialog("confirm-modal");
       resolve(answer);
     };
     yes.onclick = () => finish(true);
     no.onclick = () => finish(false);
     modal.onclick = (e) => { if (e.target === modal) finish(false); };
-    modal.classList.add("open");
-    if (window.gamepadNav) window.gamepadNav.updateFocusables();
-    (options.danger ? no : yes).focus({ preventScroll: true });
+    openDialog("confirm-modal", options.danger ? no : yes);
   });
 }
 window.confirmDialog = confirmDialog;
@@ -5706,6 +5877,10 @@ document.addEventListener("DOMContentLoaded", () => {
   window.addEventListener("resize", syncHeaderHeight);
   const header = document.querySelector(".app-header");
   if (header && window.ResizeObserver) new ResizeObserver(syncHeaderHeight).observe(header);
+  if (window.ResizeObserver) {  // a count or the look's font makes a tab wider
+    const tabs = new ResizeObserver(showActiveTab);
+    document.querySelectorAll(".tab-btn").forEach(tab => tabs.observe(tab));
+  }
 });
 
 // --- Install location: asked like Steam does, but only when there is a real choice ---
@@ -5714,7 +5889,7 @@ function driveIcon(dev) {
 }
 
 // Resolves a drive id, undefined when there is nothing to choose (the server's default applies),
-// or null when the player cancelled.
+// or null when the player cancelled or no drive has room, which is said here.
 async function chooseInstallDrive(title, sizeBytes) {
   let devices = [];
   try {
@@ -5727,6 +5902,13 @@ async function chooseInstallDrive(title, sizeBytes) {
     unusable: d.supports_lepton === false ? `Cannot hold games (${d.filesystem || "unsupported format"})`
       : need && d.free_bytes <= need * 1.1 ? "Not enough free space" : "" }));
   const usable = drives.filter(d => !d.unusable);
+  if (drives.length && !usable.length) {
+    const full = drives.filter(d => d.supports_lepton !== false);
+    showToast(full.length
+      ? `Not enough free space for ${title}. It needs about ${formatBytes(need * 1.1)}; ${full.map(d => `${d.name} has ${d.free_formatted} free`).join(", ")}.`
+      : `No connected drive can hold games: ${drives.map(d => `${d.name}, ${d.unusable.toLowerCase()}`).join("; ")}.`, "error");
+    return null;
+  }
   if (usable.length <= 1) return usable.length ? usable[0].id : undefined;
   return pickDrive({
     title: `Install ${title}`,
@@ -5787,13 +5969,11 @@ function pickDrive({ title, note, okLabel, listLabel, drives, offerDefault }) {
       if (btn && !btn.disabled) select(btn.dataset.drive);
     };
     const finish = async (answer) => {
-      modal.classList.remove("open");
       list.onclick = ok.onclick = cancel.onclick = modal.onclick = null;
-      if (window.gamepadNav) window.gamepadNav.updateFocusables();
+      closeDialog("install-drive-modal");
       if (answer && offerDefault && makeDefault.checked) {
         try {
-          const saved = await apiPost("/api/storage/default", { device_id: answer });
-          if (!saved.success) throw new Error(saved.error);
+          await apiPost("/api/storage/default", { device_id: answer });
         } catch (e) {
           showToast(`The install goes on, but your default drive was not changed. ${e.message}`, "warning");
         }
@@ -5803,10 +5983,13 @@ function pickDrive({ title, note, okLabel, listLabel, drives, offerDefault }) {
     ok.onclick = () => finish(chosen);
     cancel.onclick = () => finish(null);
     modal.onclick = (e) => { if (e.target === modal) finish(null); };
-    modal.classList.add("open");
-    if (window.gamepadNav) window.gamepadNav.updateFocusables();
-    ok.focus({ preventScroll: true });
+    openDialog("install-drive-modal", ok);
   });
+}
+
+// "1 game", "3 games"
+function countOf(n, thing) {
+  return `${n} ${thing}${n === 1 ? "" : "s"}`;
 }
 
 function formatBytes(bytes) {
@@ -5818,7 +6001,7 @@ function formatBytes(bytes) {
 }
 
 // === Performance: CPU, memory, temperatures ===
-state.perf = { history: [], timer: null, chipTimer: null };
+state.perf = { history: [] };
 
 function gb(bytes) {
   return (bytes / 1024 ** 3).toFixed(bytes >= 10 * 1024 ** 3 ? 0 : 1);
@@ -5880,21 +6063,15 @@ function renderPerf(snap) {
   body.innerHTML = rows.join("") + (chips ? `<div class="temp-row">${chips}</div>` : "") + pressure;
 }
 
+let perfPoll = null;
+
+async function lookAtGuard() {
+  if (state.activeTab === "system") await Promise.all([loadGuard(), loadKeepAwake()]);
+}
+
 async function loadPerf() {
-  try {
-    renderPerf(await apiGet("/api/system/perf"));
-  } catch (e) { /* next round */ }
-}
-
-function startPerfLive() {
-  clearInterval(state.perf.timer);
-  loadPerf();
-  state.perf.timer = setInterval(loadPerf, 2000);
-}
-
-function stopPerfLive() {
-  clearInterval(state.perf.timer);
-  state.perf.timer = null;
+  if (playOverlayOpen()) return;  // its own look at the numbers is enough
+  renderPerf(await apiPoll("/api/system/perf"));
 }
 
 function openPerformanceCard() {
@@ -6071,10 +6248,9 @@ window.setCoversOnline = setCoversOnline;
 
 document.addEventListener("DOMContentLoaded", () => {
   loadGithubReports();
-  loadPerf();
-  state.perf.chipTimer = setInterval(() => { if (!state.perf.timer) loadPerf(); }, 5000);
-  if (state.activeTab === "system") { startPerfLive(); loadGuard(); loadKeepAwake(); loadStartingGames(); }
-  setInterval(() => { if (state.activeTab === "system") { loadGuard(); loadKeepAwake(); } }, 6000);
+  perfPoll = startPolling(loadPerf, () => (state.activeTab === "system" ? pace(2, 10, 30) : pace(5, 30)));
+  if (state.activeTab === "system") loadStartingGames();
+  startPolling(lookAtGuard, () => pace(6, 30));
 });
 
 // === Steam artwork, drawn by the dashboard ===
@@ -6298,9 +6474,13 @@ async function composeArtwork(game) {
     }
   }
   if (!Object.keys(slots).length) return false;
-  const res = await apiPost(base, { slots });
-  if (res.success) state.artwork.version[game.package] = Date.now();
-  return !!res.success;
+  await apiPost(base, { slots });
+  state.artwork.version[game.package] = Date.now();
+  return true;
+}
+
+function artworkWaits(game) {
+  return !!(game.artwork && game.artwork.pending && game.artwork.pending.length) && !state.artwork.done.has(game.package);
 }
 
 // One game at a time, quietly in the background, once per game per session.
@@ -6310,8 +6490,7 @@ async function composePendingArtwork() {
   let changed = false;
   try {
     for (const game of state.installed || []) {
-      const pending = game.artwork && game.artwork.pending && game.artwork.pending.length;
-      if (!pending || state.artwork.done.has(game.package)) continue;
+      if (!artworkWaits(game)) continue;
       state.artwork.done.add(game.package);
       try {
         if (await composeArtwork(game)) changed = true;
@@ -6377,8 +6556,7 @@ function openMediaViewer(index) {
   if (!viewer || !state.media.shots.length) return;
   state.media.index = index;
   stepMediaViewer(0);
-  viewer.classList.add("open");
-  if (window.gamepadNav) window.gamepadNav.updateFocusables();
+  openDialog("media-viewer", ".media-nav.next");
 }
 window.openMediaViewer = openMediaViewer;
 
@@ -6392,9 +6570,7 @@ function stepMediaViewer(delta) {
 window.stepMediaViewer = stepMediaViewer;
 
 function closeMediaViewer() {
-  const viewer = document.getElementById("media-viewer");
-  if (viewer) viewer.classList.remove("open");
-  if (window.gamepadNav) window.gamepadNav.updateFocusables();
+  closeDialog("media-viewer");
 }
 window.closeMediaViewer = closeMediaViewer;
 
@@ -6452,6 +6628,7 @@ const ICONS = {
   arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
   update: '<path d="M12 20V9M7 13.5l5-5 5 5M5 4.5h14"/>',
   wifi: '<path d="M2.5 9a14 14 0 0 1 19 0M5.8 12.6a9.2 9.2 0 0 1 12.4 0M9 16.1a4.5 4.5 0 0 1 6 0"/><circle cx="12" cy="19.4" r="1.1" fill="currentColor" stroke="none"/>',
+  why: '<circle cx="12" cy="12" r="9"/><path d="M9.6 9.4a2.5 2.5 0 1 1 3.5 2.3c-.8.4-1.1.9-1.1 1.8M12 16.8h.01"/>',
   show: '<path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>',
 };
 function icon(name, cls = "") {
@@ -6501,6 +6678,7 @@ function skinContext() {
     playtime: formatPlaytime,
     ago: timeAgo,
     primaryButton: libraryPrimaryButton,
+    start: startAction,
     updateButton: libraryUpdateButton,
     updateTitle: libraryUpdateTitle,
     // showButton(game, cls, {short, icon}): Show for a running VR game, "" for anything else.
@@ -6512,7 +6690,7 @@ function skinContext() {
     cardHtml: libraryCardHtml,
     sortSelect: () => {
       const options = [["recent", "Recently played"], ["name", "Name"], ["installed", "Recently installed"], ["size", "Size"]];
-      return `<select class="select-styled compact library-sort-select" aria-label="Sort the library" onchange="setLibrarySort(this.value)">${options.map(([v, l]) => `<option value="${v}"${state.librarySort === v ? " selected" : ""}>${l}</option>`).join("")}</select>`;
+      return `<select class="select-styled compact library-sort-select" aria-label="Sort the library" data-nav-key="tool:sort" onchange="setLibrarySort(this.value)">${options.map(([v, l]) => `<option value="${v}"${state.librarySort === v ? " selected" : ""}>${l}</option>`).join("")}</select>`;
     },
   };
 }
@@ -6575,7 +6753,7 @@ function renderAppearance() {
   if (!box) return;
   const cur = currentSkin();
   box.innerHTML = SKINS.map(k => `
-    <button type="button" class="skin-tile${k.id === cur ? " on" : ""}" role="radio" aria-checked="${k.id === cur}" onclick="chooseSkin('${k.id}')">
+    <button type="button" class="skin-tile${k.id === cur ? " on" : ""}" data-nav-key="look:${k.id}" role="radio" aria-checked="${k.id === cur}" onclick="chooseSkin('${k.id}')">
       <span class="skin-thumb skin-thumb-${k.id}" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
       <span class="skin-text">
         <span class="skin-name">${escapeHtml(k.name)}${k.id === "a" ? '<em>Default</em>' : ""}</span>

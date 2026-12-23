@@ -60,6 +60,8 @@
   --danger-rgb: 255 122 107;
   --danger: rgb(var(--danger-rgb));
   --danger-fill: #c9383f;
+  --danger-text: #ffbdb5;
+  --kofi: #ffb3b1;
   --focus: #ffffff;
   --glow: 0 0 0 transparent;
 
@@ -214,13 +216,12 @@ body.page-scrolls .main-content {
 .telemetry-chip.lepton.missing { color: var(--warn); border-color: rgb(var(--warn-rgb) / 0.4); background: rgb(var(--warn-rgb) / 0.1); }
 .telemetry-chip.stop-chip { background: #ffffff; color: var(--accent-ink); border-color: #ffffff; font-weight: 700; }
 .telemetry-chip.stop-chip:hover { background: #efe9e2; }
-.telemetry-chip.show-chip { background: var(--ok); color: var(--accent-ink); border-color: var(--ok); min-height: 44px; }
 .telemetry-chip.porting-chip { color: #ffffff; background: rgba(255, 255, 255, 0.1); border-color: rgba(255, 255, 255, 0.22); font-size: 0.85rem; }
 .telemetry-chip.update-alert { color: #ffffff; background: rgb(var(--warn-rgb) / 0.18); border-color: rgb(var(--warn-rgb) / 0.5); box-shadow: none; animation: none; }
 .telemetry-chip.kofi-chip { justify-content: center; width: 44px; padding: 0; background: rgba(255, 255, 255, 0.1); border-color: rgba(255, 255, 255, 0.16); color: #ffb3b1; }
 .telemetry-chip.kofi-chip svg { width: 18px; height: 18px; }
 .telemetry-chip.kofi-chip span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.telemetry-chip.kofi-chip:hover { background: #ff5e5b; border-color: #ff5e5b; color: #ffffff; box-shadow: none; transform: none; }
+.telemetry-chip.kofi-chip:hover { background: var(--kofi-fill); border-color: var(--kofi-fill); color: #ffffff; box-shadow: none; transform: none; }
 .telemetry-chip.clickable:hover { background: rgba(255, 255, 255, 0.18); border-color: rgba(255, 255, 255, 0.3); transform: none; }
 
 /* --------------------------------------------------------------- the ornament (tabs) */
@@ -278,18 +279,15 @@ body.page-scrolls .main-content {
   font-weight: 600;
   line-height: 1.3;
   box-shadow: 0 10px 24px -8px rgba(0, 0, 0, 0.6);
-  opacity: 0;
-  visibility: hidden;
+  opacity: 0;  /* not visibility: the label is the button's name for a screen reader */
   pointer-events: none;
-  transition: opacity 0.15s ease, transform 0.15s ease, visibility 0s linear 0.15s;
+  transition: opacity 0.15s ease, transform 0.15s ease;
 }
 .tab-btn:hover .tab-label,
 .tab-btn:focus-visible .tab-label,
 .tab-btn.gamepad-focused .tab-label {
   opacity: 1;
-  visibility: visible;
   transform: translate(0, -50%);
-  transition: opacity 0.15s ease, transform 0.15s ease, visibility 0s;
 }
 .tab-btn .tab-badge {
   position: absolute;
@@ -1059,14 +1057,17 @@ a { color: inherit; }
     margin: 12px 12px 0;
     width: auto;
     align-self: stretch;
-    padding: 20px var(--win-pad) 10px;
+    padding: 16px var(--win-pad) 4px;
+    gap: 10px 8px;
     border-radius: 30px 30px 0 0;
     background: var(--glass);
     border: 1px solid var(--glass-edge);
     border-bottom: 0;
   }
-  .search-wrapper { min-width: 0; max-width: none; flex-basis: 100%; }
-  .telemetry-bar { margin-left: 0; justify-content: flex-start; }
+  /* The logo and the search share the first line, so the page itself starts near the top. */
+  .brand-title, .brand-badge { display: none; }
+  .search-wrapper { flex: 1 1 180px; min-width: 0; max-width: none; }
+  .telemetry-bar { flex: 1 1 100%; margin-left: 0; justify-content: flex-start; }
 
   .status-dock {
     order: 2;
@@ -1087,7 +1088,9 @@ a { color: inherit; }
     font-size: 0.85rem;
   }
   .dock-item { padding: 0 12px; min-height: 36px; }
-  .dock-activity { flex-basis: 100%; margin: 0; padding: 0 12px; justify-content: flex-start; }
+  #dock-cpu, #dock-mem { display: none; }
+  body:has(#tab-downloads.active) .dock-activity { display: none; }  /* the page says it already */
+  .dock-activity { flex-basis: 100%; margin: 0; padding: 0 12px; min-height: 40px; justify-content: flex-start; }
   .dock-activity { gap: 10px; text-align: left; }
   .dock-activity .act-label { max-width: none; flex: 1; }
   .dock-item:has(~ .dock-item:not(:empty):not([hidden]))::after { display: none; }
@@ -1117,11 +1120,12 @@ a { color: inherit; }
     padding: 6px;
   }
   .tab-btn { width: 50px; height: 50px; min-height: 50px; }
-  .tab-btn .tab-label { display: none; }
+  /* Icons only; the names stay for screen readers. */
+  .tab-btn .tab-label, .tab-btn:hover .tab-label { left: 0; top: 0; width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; opacity: 0; transform: none; }
 
   #tab-library > .control-bar > div { justify-content: flex-start; }
 
-  /* Scroll arrows: a short row above the tab bar instead of a column over the content. */
+  /* Scroll arrows (only for a mouse or a laser, see style.css): a short row above the tab bar. */
   .scroll-rail {
     top: auto;
     bottom: 82px;
@@ -1159,6 +1163,10 @@ a { color: inherit; }
   /* Dialogs stop above the scroll arrows, which sit over the bottom of the screen on a phone. */
   .modal-backdrop { align-items: flex-start; padding: 16px 12px; }
   .modal-content { max-height: calc(100vh - 160px) !important; max-height: calc(100dvh - 160px) !important; }
+}
+/* Where a finger scrolls there are no arrows (style.css), so dialogs take the whole height. */
+@media (max-width: 760px) and (pointer: coarse) {
+  .modal-content { max-height: calc(100vh - 32px) !important; max-height: calc(100dvh - 32px) !important; }
 }
 
 @media (prefers-reduced-motion: reduce) {

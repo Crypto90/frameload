@@ -86,7 +86,8 @@ function db(): PDO
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
     ]);
-    $pdo->exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 4000;');
+    $pdo->exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 4000;');
+    write_ahead($pdo);
     migrate($pdo);
     // The maintainers' list is applied on the first start and again whenever seed.php changes.
     require_once APP_DIR . '/seed.php';
@@ -99,6 +100,24 @@ function db(): PDO
     }
     upkeep($pdo);
     return $pdo;
+}
+
+/** Lets requests read while one writes. For this change SQLite does not wait for other requests, so this does. */
+function write_ahead(PDO $pdo): void
+{
+    for ($tries = 40; $pdo->query('PRAGMA journal_mode')->fetchColumn() !== 'wal'; $tries--) {
+        try {
+            $pdo->query('PRAGMA journal_mode = WAL')->fetchColumn();
+        } catch (PDOException $e) {
+            if (!$tries) {
+                throw $e;
+            }
+        }
+        if (!$tries) {
+            return; // a drive that cannot do it: everything works, only slower
+        }
+        usleep(100000);
+    }
 }
 
 function migrate(PDO $pdo): void

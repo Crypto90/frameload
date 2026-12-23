@@ -100,7 +100,7 @@ class LibraryCase(unittest.TestCase):
         self.patch(StorageManager, "get_devices", lambda: [
             {"id": d, "name": NAMES[d], "path": os.path.dirname(path)} for d, path in self.libraries.items()])
         self.patch("frameload.manager.storage.default_device_id", lambda: self.default)
-        self.patch(GameLauncher, "running_containers", lambda: list(self.containers))
+        self.patch(GameLauncher, "running_containers", lambda strict=False: list(self.containers))
         self.patch(InstalledManager, "_get_running_lepton_containers", lambda: [])
         self.patch(config, "DATA_DIR", os.path.join(self.tmp, "data"))
         self.patch("frameload.manager.backup.BACKUP_DIR", os.path.join(self.tmp, "backups"))

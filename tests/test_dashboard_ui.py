@@ -109,6 +109,7 @@ class TestStorageTab(unittest.TestCase):
                            ("escapeHtml", "jsArg", "driveIcon", "DRIVE_TYPE_ICONS", "renderStorageDrives"))
         script += f"""
 const els = {{ "storage-drives-list": {{ innerHTML: "" }} }};
+var window = {{}};
 var document = {{ getElementById: (id) => els[id] || null }};
 renderStorageDrives({json.dumps(devices)}, null);
 process.stdout.write(els["storage-drives-list"].innerHTML);
@@ -124,6 +125,9 @@ process.stdout.write(els["storage-drives-list"].innerHTML);
         self.assertNotIn("SSD", html)
         # A drive name with an apostrophe still selects its drive.
         self.assertIn("selectStorageDrive(&quot;ext_Nico&#39;s_SD&quot;)", html)
+        # A controller and the keyboard reach a drive, and find it again after a redraw.
+        self.assertEqual(html.count('role="button" tabindex="0" aria-pressed="false"'), 3)
+        self.assertIn('data-nav-key="drive:ext_Nico&#39;s_SD"', html)
 
 
 class TestGamePage(unittest.TestCase):
@@ -321,14 +325,17 @@ const document = { getElementById: id => id === "sideload-form" ? form : field(i
 const window = {}, state = { porting: {} };
 const showToast = () => {}, formatBytes = String, renderCompatNotice = () => {}, selectSideloadDrive = () => {};
 const loadSteamStatus = () => {}, loadInstalled = () => {}, loadStorageOverview = () => {};
-const fetch = async (url, options) => {
-  const body = JSON.parse(options.body);
+const renderSideloadChoices = () => {}, sideloadChoices = () => ({});
+const no = message => Object.assign(new Error(message), { status: 200, data: { success: false, error: message } });
+const apiPost = async (url, body) => {
   if (url.endsWith("inspect")) {
     const inspection = files[body.source_path];
-    return { json: async () => inspection ? { success: true, inspection } : { error: "damaged" } };
+    if (!inspection) throw no("damaged");
+    return { success: true, inspection };
   }
   sent.push([body.source_path, body.title, body.force_flat]);
-  return { json: async () => ({ success: works, error: works ? "" : "it is running" }) };
+  if (!works) throw no("it is running");
+  return { success: true };
 };
 """ + re.search(r"^let sideloadFilled = .*$", app, re.M).group(0) + "\n" + "\n".join(
             declaration(app, name) for name in ("fillSideloadForm", "inspectSideloadPath", "setupSideloadForm")) + """
@@ -384,6 +391,8 @@ const els = {}, toasts = [], posts = [];
 var window = {}, document = { getElementById: (id) => els[id] = els[id] || element() };
 let answer;
 async function apiPost(url, data) { posts.push([url, data.device_id]); return answer(); }
+function openDialog() {}
+function closeDialog() {}
 function showToast(text, type) { toasts.push([text, type]); }
 async function choose(asDefault, server) {
   answer = server; toasts.length = posts.length = 0;
@@ -396,7 +405,7 @@ async function choose(asDefault, server) {
 (async () => process.stdout.write(JSON.stringify([
   await choose(true, () => ({ success: true })),
   await choose(true, () => { throw new Error("The drive is full, so this was not saved."); }),
-  await choose(true, () => ({ success: false, error: "That drive is not connected." })),
+  await choose(true, () => { throw new Error("That drive is not connected."); }),
   await choose(false, () => { throw new Error("not asked"); }),
 ])))();
 """
@@ -441,14 +450,15 @@ class TestWhoIsAsking(unittest.TestCase):
 const parts = {}, out = [];
 const document = { getElementById: id => parts[id] };
 const clearInterval = () => { ended = true; };
-let ended, reloads, answer, pairingWatch = 1;
+const state = { accessTimer: 1 };
+let ended, reloads, answer;
 const loadAccess = () => { reloads += 1; };
 async function apiGet(url) { if (!answer) throw new Error(url); return answer; }
 """ + watch + """
 (async () => {
   for (answer of [null, { active: true, withdrawn: "", refused: [] }, { active: true, withdrawn: "", refused: ["192.168.1.66"] },
                   { active: false, withdrawn: "", refused: [] }, { active: false, withdrawn: "192.168.1.9", refused: ["192.168.1.9"] }]) {
-    for (const id of ["access-code", "access-code-note", "access-code-box"]) parts[id] = { textContent: "123456", style: { display: "block" } };
+    for (const id of ["access-code", "access-code-note", "access-code-left", "access-code-box"]) parts[id] = { textContent: "123456", style: { display: "block" } };
     ended = false; reloads = 0;
     await watchPairingCode();
     out.push([ended, reloads, parts["access-code-box"].style.display, parts["access-code"].textContent, parts["access-code-note"].textContent]);
