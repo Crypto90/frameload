@@ -20,7 +20,7 @@ import tarfile
 import threading
 import time
 import uuid
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from .. import config
 from ..config import ANCHOR_DIR, BACKUP_DIR
@@ -435,7 +435,8 @@ class SaveBackupManager:
     @staticmethod
     def restore_backup(package_name: str, backup_filename: str) -> Dict[str, Any]:
         """Puts a game's saves back to exactly the state of a backup (see restore_tree.py), after a backup of the
-        present state. Raises an error, and nothing has changed, when any of that is not possible."""
+        present state. Raises an error, and nothing has changed, when any of that is not possible; only what cannot be
+        read does not stop it: then the old files stay in a folder, and `warning` says where."""
         if not SaveBackupManager._is_of(backup_filename, package_name):
             raise ValueError(NOT_ITS_BACKUP)
         with fsutil.game_change(package_name, "restored"), power.busy("Restoring saves"):
@@ -473,7 +474,7 @@ class SaveBackupManager:
             if what["needs"] > free:
                 raise OSError(f"Restoring this backup needs {what['needs'] >> 20} MB more, and the game's drive has "
                               f"{free >> 20} MB free")
-            safety = SaveBackupManager._backup_present(package_name, base, name)
+            safety, whole = SaveBackupManager._backup_present(package_name, base, name)
             lacks_files = name in (_read_auto().get(INCOMPLETE) or []) and not what["left_out"]
             with fsutil.drive_writes(data_dir) as flush:
                 _in_namespace("build", backup_path, data_dir, work,
@@ -484,7 +485,18 @@ class SaveBackupManager:
             with contextlib.suppress(OSError, ValueError):  # else finish_restores() does it
                 SaveBackupManager._finish_restore(data_dir)
             raise
-        fsutil.remove_tree(old)
+        warnings = [] if what["private"] else ["This backup only has the game's shared files: FrameLoad up to v1.3.1 did not "
+                                               "back up private saves. Those stayed as they are."]
+        if whole:
+            fsutil.remove_tree(old)
+        else:  # a broken save on a worn card, say: that is why somebody restores one
+            kept = os.path.join(data_dir, f"old-saves~{old[-8:]}")
+            try:
+                os.rename(old, kept)
+            except OSError:
+                kept = old
+            warnings.append("Some of the present files could not be read, so the backup made of them lacks those. All of them "
+                            f"are in {kept} now: delete that folder once the game has its saves.")
         dep = InstalledManager.get_game(package_name) or {}
         if dep.get("installed_by") == "frameload":  # the game's settings lie among its files, too: today's count
             from .tuning import TuningManager
@@ -493,22 +505,20 @@ class SaveBackupManager:
             except Exception as e:  # the next start writes them too
                 print(f"[FrameLoad] Could not write the settings of {package_name} after restoring its saves: {e}")
         return {"success": True, "safety_backup": safety, "left_out": what["left_out"],
-                "warning": "" if what["private"] else "This backup only has the game's shared files: FrameLoad up to v1.3.1 "
-                                                      "did not back up private saves. Those stayed as they are."}
+                "warning": " ".join(warnings)}
 
     @staticmethod
-    def _backup_present(package_name: str, base: str, restoring: str) -> str:
-        """The backup a restore can be taken back with, "" when the game has nothing yet."""
+    def _backup_present(package_name: str, base: str, restoring: str) -> Tuple[str, bool]:
+        """The backup a restore can be taken back with, "" when the game has nothing yet, and whether it lacks nothing
+        that would be put back."""
         try:
             result = SaveBackupManager.backup_saves(package_name, base, automatic=True, restoring=True)
         except NoSaveData:
-            return ""
+            return "", True
         except OSError as e:
             raise OSError(f"The present saves could not be backed up first ({str(e).rstrip('.')})") from e
         SaveBackupManager._note_automatic(package_name, result, BEFORE_RESTORE, restoring)
-        if not result.get("complete", True) and ODD_LINK not in result["warning"]:
-            raise OSError(f"The present saves could not be backed up completely first: {result['warning'].rstrip('.')}")
-        return result["filename"]
+        return result["filename"], result.get("complete", True) or ODD_LINK in result["warning"]
 
     @staticmethod
     def _finish_restore(data_dir: str) -> bool:

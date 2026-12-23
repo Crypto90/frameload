@@ -283,11 +283,23 @@ class TestRestore(RestoreCase):
                     patch.object(SaveBackupManager, "backup_saves", side_effect=OSError("no room")), \
                     self.assertRaisesRegex(OSError, "could not be backed up first .no room.. Nothing was restored"):
                 SaveBackupManager.restore_backup(PKG, name)
-            incomplete = {"filename": "x", "complete": False, "warning": "a file is missing."}
-            with patch.object(SaveBackupManager, "backup_saves", return_value=incomplete), \
-                    self.assertRaisesRegex(OSError, "could not be backed up completely"):
-                SaveBackupManager.restore_backup(PKG, name)
         self.assertEqual(self.state(), before)
+
+    def test_a_broken_save_does_not_stop_the_restore(self):
+        self.put({f"{SAVES}/save.db": "level 5"})
+        name = SaveBackupManager.backup_saves(PKG)["filename"]
+        self.put({f"{SAVES}/save.db": "broken", f"{SAVES}/new": "9"})
+        os.environ["FAKE_TAR"] = "one"  # a file that cannot be read: a worn card, say
+        res = SaveBackupManager.restore_backup(PKG, name)
+        kept = next(n for n in os.listdir(self.data) if n not in ("internal", "external"))
+        self.assertIn(f"are in {os.path.join(self.data, kept)} now", res["warning"])
+        SaveBackupManager.finish_restores()
+        state = self.state()
+        self.assertEqual({n: t for n, t in state.items() if "save" in t or "level" in t or n.endswith(("save.db", "new"))},
+                         {f"{SAVES}/save.db": "level 5", f"{kept}/old/{SAVES}/save.db": "broken", f"{kept}/old/{SAVES}/new": "9"})
+        os.environ["FAKE_TAR"] = ""  # it is no part of the saves
+        whole = SaveBackupManager.backup_saves(PKG)["path"]
+        self.assertFalse([m.name for m in backup.read_archive(whole) if kept in m.name])
 
     def test_a_restore_that_is_cut_off_is_undone_at_the_next_start(self):
         self.put({f"{SAVES}/save.db": "level 5", f"{SHARED}/song.dat": "song"})
