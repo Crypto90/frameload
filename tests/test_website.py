@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 from frameload.manager import compat_reports  # noqa: E402
 

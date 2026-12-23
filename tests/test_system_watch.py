@@ -1,5 +1,6 @@
 """CPU/memory readings, keeping the headset awake, and the freeze guard."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import http.client
 import json

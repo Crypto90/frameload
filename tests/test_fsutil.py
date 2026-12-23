@@ -1,5 +1,6 @@
 """Tests for the shared file helpers: package names, replacing JSON files, one change per game at a time."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import json
 import os

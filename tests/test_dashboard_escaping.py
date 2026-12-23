@@ -3,6 +3,7 @@
 app.js and the six looks run in Node with an empty page; what they write into the page is read back with
 Python's HTML parser."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import glob
 import json

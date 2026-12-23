@@ -1,6 +1,7 @@
 """What keeps a player's saves: moving, backing up, restoring and uninstalling games, and cards that come back
 under another path. `podman` is a stand-in script here that runs the commands it is given."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import contextlib
 import http.client

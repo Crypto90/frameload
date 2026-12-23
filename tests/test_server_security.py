@@ -1,5 +1,6 @@
 """The dashboard API is unauthenticated: only its own pages may call it."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import contextlib
 import http.client

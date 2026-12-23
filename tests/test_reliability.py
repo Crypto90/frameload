@@ -1,5 +1,6 @@
 """Steam shortcut state, save backups, access control, uploads, updater integrity, logs and artwork."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import hashlib
 import http.client

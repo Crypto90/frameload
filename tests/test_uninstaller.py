@@ -1,4 +1,5 @@
 """Unit tests for FrameLoad clean uninstaller."""
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 import json
 import os
 import shutil

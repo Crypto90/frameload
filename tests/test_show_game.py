@@ -1,6 +1,7 @@
 """A VR game that plays its sound behind FrameLoad's window: Show <game>, the automatic hide of
 Steam's menu at the first frame, closing FrameLoad's window, and what the Launch Log says about it."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import http.client
 import json

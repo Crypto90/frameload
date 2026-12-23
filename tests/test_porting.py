@@ -1,5 +1,6 @@
 """Porting through FramePort's command line, migration of old installs, and the self-test."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import http.client
 import json

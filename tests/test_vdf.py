@@ -1,5 +1,6 @@
 """Tests for binary VDF encoding and decoding."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import unittest
 from frameload.system.steam_vdf import shortcut_appid, steam_gameid, vdf_decode, vdf_encode

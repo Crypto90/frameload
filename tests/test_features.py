@@ -6,6 +6,7 @@
 - One-Click Deep Linking (frameload:// protocol handler)
 """
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import json
 import os
