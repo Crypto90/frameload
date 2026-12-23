@@ -137,7 +137,11 @@ def _runs(base: str, appid: Any) -> bool:
     tells), or it is a Windows or Linux app (then its processes have the folder that launch.sh gave them)."""
     if os.path.isdir(os.path.join(base, "lepton-app")):
         from ..manager.launcher import CONTAINER_PREFIX, GameLauncher
-        return bool(appid) and f"{CONTAINER_PREFIX}{appid}" in GameLauncher.running_containers()
+        try:
+            return bool(appid) and f"{CONTAINER_PREFIX}{appid}" in GameLauncher.running_containers(strict=True)
+        except OSError:
+            # podman does not answer. A launcher without a lock leaves nobody who knows, so the game stays as it is.
+            return bool(appid) and bool(shutil.which("podman")) and GameLauncher.launcher_runs({"base": base}) is not False
     marks = {os.fsencode(f"STEAM_COMPAT_DATA_PATH={base}/pfx"), os.fsencode(f"XDG_DATA_HOME={base}/data")}
     for path in glob.glob("/proc/[0-9]*/environ"):
         with contextlib.suppress(OSError), open(path, "rb") as f:

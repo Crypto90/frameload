@@ -246,10 +246,10 @@ class GameLauncher:
         try:
             return bool(dep.get("appid")) and name in GameLauncher.running_containers(strict=True)
         except OSError:
-            return GameLauncher._launcher_runs(dep)
+            return GameLauncher.launcher_runs(dep)
 
     @staticmethod
-    def _launcher_runs(dep: Dict[str, Any]) -> Optional[bool]:
+    def launcher_runs(dep: Dict[str, Any]) -> Optional[bool]:
         from .guard import running_games
         base = dep.get("base") or dep.get("anchor") or ""
         if not base:
@@ -276,7 +276,7 @@ class GameLauncher:
             subprocess.run(["podman", "kill", name], capture_output=True, timeout=20)
         except (OSError, subprocess.SubprocessError):
             podman = False  # it is not asked again: every question would take until its time limit
-        still = GameLauncher._runs if podman else GameLauncher._launcher_runs
+        still = GameLauncher._runs if podman else GameLauncher.launcher_runs
         runs, end = still(dep), time.monotonic() + STOP_WAIT
         for _ in range(10):
             if not runs or time.monotonic() > end:
@@ -313,7 +313,7 @@ class GameLauncher:
             runs, podman = has_container and name in GameLauncher.running_containers(strict=True), True
         except OSError as e:
             print(f"[FrameLoad] Stopping {package_name}: {e}")
-            runs, podman = GameLauncher._launcher_runs(dep), False
+            runs, podman = GameLauncher.launcher_runs(dep), False
         if runs is False:
             return {"success": True, "package": package_name, "stopped": False, "message": "It is not running."}
         if by:
