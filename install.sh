@@ -8,10 +8,8 @@ err() { printf '\033[1;31m ✖  %s\033[0m\n' "$*" >&2; }
 warn(){ printf '\033[1;33m ℹ  %s\033[0m\n' "$*"; }
 fail() { err "$*"; exit 1; }
 
-# Prevent running as root/sudo directly so paths and Steam ownership match user
 if [[ "$(id -u)" -eq 0 && -n "${SUDO_USER:-}" ]]; then
-    say "Detected sudo execution. Re-running as user '$SUDO_USER'..."
-    exec su - "$SUDO_USER" -c "bash '$0' $*"
+    fail "Run this as your normal user, not with sudo: FrameLoad lives in your own home folder. Nothing was changed."
 fi
 
 # Ensure user runtime environment variables are exported for systemd user bus
@@ -112,6 +110,7 @@ install_files() {
     for name in frameload $(ls -A "$WORK/new" | grep -vx '\.git') .git; do
         [[ -e "$WORK/new/$name" || -L "$WORK/new/$name" ]] || continue  # -L: a link whose target went first
         if { [[ -e "$target/$name" || -L "$target/$name" ]] && ! mv "$target/$name" "$WORK/old/"; } || ! mv "$WORK/new/$name" "$target/"; then
+            # shellcheck disable=SC2045  # what the release brings, no spaces
             for name in $(ls "$WORK/old"); do
                 [[ ! -e "$target/$name" ]] || mv "$target/$name" "$WORK/new/" || true
             done
@@ -197,6 +196,21 @@ print(", ".join(g["title"] or g["package"] for g in running_games(installed_game
 ' 2>/dev/null | tail -n1
 }
 
+# A path in the Exec line of a desktop entry. One with special characters is quoted, with what has a meaning there escaped;
+# the backslashes are double, because a desktop entry's own escapes are undone before the quotes are read. Any other stays
+# as it is: outside a desktop, xdg-open (frameload:// links) does not understand the quotes.
+desktop_path() {
+    if [[ "$1" =~ ^[A-Za-z0-9_./+:@,-]+$ ]]; then
+        printf '%s' "$1"
+        return
+    fi
+    local path="${1//\\/\\\\\\\\}"
+    path="${path//\"/\\\\\"}"
+    path="${path//\`/\\\\\`}"
+    path="${path//\$/\\\\\$}"
+    printf '"%s"' "${path//%/%%}"
+}
+
 FRAMELOAD_DIR="$HOME/.local/share/frameload"
 APPLICATIONS_DIR="$HOME/.local/share/applications"
 SYSTEMD_USER_DIR="$HOME/.config/systemd/user"
@@ -207,6 +221,12 @@ say "Installing FrameLoad on $(hostname)..."
 mkdir -p "$FRAMELOAD_DIR/bin" "$FRAMELOAD_DIR/cache" "$FRAMELOAD_DIR/data" "$FRAMELOAD_DIR/backups"
 mkdir -p "$HOME/Applications/quest-frame"
 mkdir -p "$APPLICATIONS_DIR" "$SYSTEMD_USER_DIR"
+
+# The README's pictures, which releases up to v1.6.1 brought along: 14 MB that nothing on the headset uses
+if [[ -d "$SCRIPT_DIR/docs/images" && ! -e "$SCRIPT_DIR/.git" ]]; then
+    (cd "$SCRIPT_DIR/docs/images" && rm -rf features looks steam banner.jpg banner_option?_*.jpg steamframe_*.jpg screenshot_*.png)
+    rmdir "$SCRIPT_DIR/docs/images" "$SCRIPT_DIR/docs" 2>/dev/null || true
+fi
 
 # 2. Configure podman for Lepton (prevent keyring quota leak)
 say "Configuring rootless podman leak fix for Lepton..."
@@ -263,8 +283,8 @@ cat > "$APPLICATIONS_DIR/frameload.desktop" <<EOF
 [Desktop Entry]
 Name=FrameLoad
 Comment=On-Device VR Sideloading, Catalog Downloader & Game Manager
-Exec=$SCRIPT_DIR/run.sh %u
-Icon=$SCRIPT_DIR/frameload/web/static/assets/icon.png
+Exec=$(desktop_path "$SCRIPT_DIR/run.sh") %u
+Icon=${SCRIPT_DIR//\\/\\\\}/frameload/web/static/assets/icon.png
 Terminal=false
 Type=Application
 Categories=Game;VR;Utility;
@@ -281,13 +301,15 @@ ok "Created and registered $APPLICATIONS_DIR/frameload.desktop"
 mkdir -p "$HOME/.local/bin"
 cat > "$HOME/.local/bin/frameload" <<EOF
 #!/usr/bin/env bash
-exec "$SCRIPT_DIR/run.sh" "\$@"
+exec $(printf '%q' "$SCRIPT_DIR/run.sh") "\$@"
 EOF
 chmod +x "$HOME/.local/bin/frameload"
 ok "Installed the frameload command in ~/.local/bin"
 
 # 4. Create systemd user service (for background operation)
 say "Setting up background systemd user service..."
+UNIT_DIR="${SCRIPT_DIR//%/%%}"  # systemd reads % as the start of a specifier
+PYTHONPATH_LINE="${UNIT_DIR//\\/\\\\}"
 cat > "$SYSTEMD_USER_DIR/frameload.service" <<EOF
 [Unit]
 Description=FrameLoad On-Device VR Sideloading Daemon
@@ -295,11 +317,13 @@ After=network.target
 
 [Service]
 Type=simple
-WorkingDirectory=$SCRIPT_DIR
-Environment=PYTHONPATH=$SCRIPT_DIR
+WorkingDirectory=$UNIT_DIR
+Environment="PYTHONPATH=${PYTHONPATH_LINE//\"/\\\"}"
 ExecStart=/usr/bin/python3 -m frameload.cli serve --host 0.0.0.0 --port 5050
 Restart=on-failure
 RestartSec=5
+# Another FrameLoad server has the port (server.py): trying again every 5 seconds would not change that.
+RestartPreventExitStatus=69
 
 [Install]
 WantedBy=default.target
@@ -321,7 +345,7 @@ else
     cat > "$HOME/.config/autostart/frameload.desktop" <<EOF
 [Desktop Entry]
 Name=FrameLoad
-Exec=$SCRIPT_DIR/run.sh --daemon
+Exec=$(desktop_path "$SCRIPT_DIR/run.sh") --daemon
 Type=Application
 Terminal=false
 X-GNOME-Autostart-enabled=true
@@ -358,17 +382,17 @@ bash "$SCRIPT_DIR/run.sh" --daemon || true
 say "Adding FrameLoad shortcut to Steam library with full Grid artwork..."
 python3 -c "
 import sys
-sys.path.insert(0, '$SCRIPT_DIR')
+sys.path.insert(0, sys.argv[1])
 from frameload.system.shortcuts import register_frameload
 
-res = register_frameload('$SCRIPT_DIR')
+res = register_frameload(sys.argv[1])
 if res.get('success'):
     print('✔ Successfully registered FrameLoad in Steam shortcuts.vdf!')
     for u in res.get('users', {}):
         print(f'  - Steam User ID: {u} (Artwork installed)')
 else:
     print('ℹ Steam registration notice:', res.get('error'))
-" || true
+" "$SCRIPT_DIR" || true
 
 if pgrep -x steam >/dev/null 2>&1; then
     printf '\n\033[1;33mℹ Steam is currently running. Please restart Steam (or switch to Gaming Mode) to see FrameLoad in your library.\033[0m\n'

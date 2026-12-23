@@ -1,6 +1,7 @@
 """Send to GitHub: the token kept on the headset only, the issue a report becomes, one issue per problem
 (later sessions with the same signature become comments), and the routes the dashboard uses."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import http.client
 import io

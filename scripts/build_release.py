@@ -2,10 +2,18 @@
 """FrameLoad Release Artifacts Builder.
 Creates standalone distribution tarballs, self-extracting shell installer (.sh),
 and cryptographic checksums (SHA256SUMS).
+
+The same commit always gives the same files, byte for byte, so anyone can check a release by building it again.
+
+    build_release.py                      builds into dist/
+    build_release.py --check-tag vX.Y.Z   only checks that this tag, the version and CHANGELOG.md belong together
 """
 from __future__ import annotations
 
+import argparse
+import gzip
 import hashlib
+import io
 import os
 import shutil
 import subprocess
@@ -26,28 +34,61 @@ def sha256_file(filepath: str) -> str:
     return h.hexdigest()
 
 
+# What a release holds. The pictures in docs/ stay out: they are three times as big as FrameLoad itself, and the README
+# in the archive links to them on GitHub.
+RELEASED = ["frameload", "install.sh", "run.sh", "uninstall.sh", "setup.py", "README.md", "CHANGELOG.md", "LICENSE"]
+PICTURES = f"https://raw.githubusercontent.com/Crypto90/frameload/v{VERSION}/docs/images/"
+
+
+def _git(*args: str) -> str:
+    """What git says about this checkout; empty when ROOT_DIR is none (an unpacked source archive)."""
+    if not os.path.exists(os.path.join(ROOT_DIR, ".git")):
+        return ""
+    return subprocess.run(["git", *args], cwd=ROOT_DIR, capture_output=True, text=True, encoding="utf-8", check=True).stdout
+
+
+def released_files() -> list[str]:
+    """The files of a release, sorted: what git tracks, so nothing that just lies around gets into it."""
+    files = [name for name in _git("ls-files", "-z", "--", *RELEASED).split("\0") if name]
+    if not files:
+        for item in RELEASED:
+            path = os.path.join(ROOT_DIR, item)
+            files += [item] if os.path.isfile(path) else [
+                os.path.relpath(os.path.join(folder, name), ROOT_DIR).replace(os.sep, "/")
+                for folder, _, names in os.walk(path) if os.path.basename(folder) != "__pycache__"
+                for name in names if not name.endswith(".pyc")]
+    return sorted(files)
+
+
+def release_time(files: list[str]) -> int:
+    """The time every file in the archive gets: the commit's. It must change from release to release, because Python
+    takes a module's time to tell whether the __pycache__ of the installed version is out of date."""
+    return int(os.environ.get("SOURCE_DATE_EPOCH") or _git("log", "-1", "--format=%ct")
+               or max(os.path.getmtime(os.path.join(ROOT_DIR, name)) for name in files))
+
+
 def create_standalone_tarball() -> str:
     """Packages FrameLoad into a standalone tar.gz archive."""
     archive_name = f"frameload-v{VERSION}-standalone.tar.gz"
     archive_path = os.path.join(DIST_DIR, archive_name)
 
     print(f"📦 Packaging {archive_name}...")
-    with tarfile.open(archive_path, "w:gz") as tar:
-        # Include frameload package directory
-        frameload_pkg = os.path.join(ROOT_DIR, "frameload")
-        tar.add(frameload_pkg, arcname="frameload",
-                filter=lambda info: None if "__pycache__" in info.name or info.name.endswith(".pyc") else info)
-
-        # Include root runner, installer scripts, and documentation
-        for item in ["install.sh", "run.sh", "uninstall.sh", "setup.py", "README.md", "CHANGELOG.md", "LICENSE"]:
-            p = os.path.join(ROOT_DIR, item)
-            if os.path.isfile(p):
-                tar.add(p, arcname=item)
-
-        # Include docs if available
-        docs_dir = os.path.join(ROOT_DIR, "docs")
-        if os.path.isdir(docs_dir):
-            tar.add(docs_dir, arcname="docs")
+    files = released_files()
+    mtime = release_time(files)
+    changed = _git("status", "--porcelain", "--", *RELEASED)
+    if changed:
+        print(f"ℹ Not committed yet; new files (??) are left out of the archive:\n{changed}", end="")
+    # No name and no time of its own in the gzip header, and the same owner and rights for everyone in the archive.
+    with open(archive_path, "wb") as out, gzip.GzipFile("", "wb", 9, out, mtime=0) as packed, \
+            tarfile.open(fileobj=packed, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        for name in files:
+            with open(os.path.join(ROOT_DIR, name), "rb") as f:
+                data = f.read()
+            if name == "README.md":
+                data = data.replace(b"(docs/images/", f"({PICTURES}".encode())
+            info = tarfile.TarInfo(name)
+            info.size, info.mtime, info.mode = len(data), mtime, 0o755 if name.endswith(".sh") else 0o644
+            tar.addfile(info, io.BytesIO(data))
 
     sz_mb = os.path.getsize(archive_path) / (1024 * 1024)
     print(f"✔ Created {archive_path} ({sz_mb:.2f} MB)")
@@ -133,6 +174,16 @@ def generate_checksums(files: list[str]) -> str:
     return checksums_path
 
 
+def wrong_for_tag(tag: str) -> list[str]:
+    """Why this checkout must not be released under this tag; empty when it may."""
+    problems = []
+    if tag != f"v{VERSION}":
+        problems.append(f"The tag is {tag}, but frameload/__init__.py says {VERSION} (its tag is v{VERSION}).")
+    if not extract_changelog_section(VERSION):
+        problems.append(f"CHANGELOG.md has no section '## [v{VERSION}]' with this version's notes.")
+    return problems
+
+
 def extract_changelog_section(version: str, changelog_path: str | None = None) -> str | None:
     """Extracts the section for a specific version from CHANGELOG.md.
     Supports headings like:
@@ -215,6 +266,31 @@ def extract_git_commits(version: str) -> str | None:
     return None
 
 
+def release_text(version: str, changes: str) -> str:
+    """The description of a release on GitHub."""
+    display_ver = f"v{version.lstrip('v')}"
+    return f"""# 🚀 FrameLoad {display_ver}
+
+Install, port, play and manage Android VR games and apps on the **Valve Steam Frame**, from inside the headset.
+
+## ⚡ 1-Click On-Device Installation
+
+Open Konsole on your Steam Frame in Desktop Mode and run:
+```bash
+curl -fsSL https://raw.githubusercontent.com/Crypto90/frameload/main/install.sh | bash
+```
+
+## ✨ Highlights & Changes in {display_ver}
+
+{changes}
+
+## 📦 Distribution Packages
+- **`frameload-{display_ver}-standalone.tar.gz`**: Standalone distribution archive including all web UI assets and dependencies.
+- **`frameload-installer.sh`**: Self-extracting on-device installer script.
+- **`SHA256SUMS`**: Cryptographic integrity checksums.
+"""
+
+
 def create_release_notes(version: str = VERSION) -> str:
     """Generates RELEASE_NOTES.md describing release contents and authentic version changes."""
     notes_path = os.path.join(DIST_DIR, "RELEASE_NOTES.md")
@@ -231,30 +307,11 @@ def create_release_notes(version: str = VERSION) -> str:
             changelog_section = f"### Commits & Changes in {display_ver}\n{git_commits}"
         else:
             changelog_section = (
-                f"- **Universal Sideloading Hub:** Sideload Quest APKs/XAPKs, PCVR EXEs, and Linux native ARM64 apps.\n"
-                f"- **Storage & Updates:** Automated storage management, update alerts, and runtime maintenance."
+                "- **Universal Sideloading Hub:** Sideload Quest APKs/XAPKs, PCVR EXEs, and Linux native ARM64 apps.\n"
+                "- **Storage & Updates:** Automated storage management, update alerts, and runtime maintenance."
             )
 
-    content = f"""# 🚀 FrameLoad {display_ver}
-
-An all-in-one, on-device VR sideloading engine, mirror catalog browser, and game manager engineered specifically for the **Valve Steam Frame (Galileo / Roy)** running SteamOS and the Lepton Android runtime container.
-
-## ⚡ 1-Click On-Device Installation
-
-Open Konsole on your Steam Frame in Desktop Mode and run:
-```bash
-curl -fsSL https://raw.githubusercontent.com/Crypto90/frameload/main/install.sh | bash
-```
-
-## ✨ Highlights & Changes in {display_ver}
-
-{changelog_section}
-
-## 📦 Distribution Packages
-- **`frameload-{display_ver}-standalone.tar.gz`**: Standalone distribution archive including all web UI assets and dependencies.
-- **`frameload-installer.sh`**: Self-extracting on-device installer script.
-- **`SHA256SUMS`**: Cryptographic integrity checksums.
-"""
+    content = release_text(clean_ver, changelog_section)
     with open(notes_path, "w", encoding="utf-8") as f:
         f.write(content.strip() + "\n")
     print(f"📝 Created {notes_path}")
@@ -262,6 +319,17 @@ curl -fsSL https://raw.githubusercontent.com/Crypto90/frameload/main/install.sh 
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Builds the files of a FrameLoad release into dist/.")
+    parser.add_argument("--check-tag", metavar="TAG", help="only check that TAG, the version and CHANGELOG.md belong together")
+    args = parser.parse_args()
+    if args.check_tag:
+        problems = wrong_for_tag(args.check_tag)
+        if problems:
+            sys.exit("\n".join(problems) + "\nNothing was built. Remove this tag (and its release, if there is one) on GitHub, "
+                     "correct what is wrong, then publish again.")
+        print(f"{args.check_tag} is this version.")
+        return
+
     os.makedirs(DIST_DIR, exist_ok=True)
     create_release_notes()
     tarball = create_standalone_tarball()

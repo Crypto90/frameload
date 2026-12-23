@@ -1,5 +1,6 @@
 """Downloads: broken connections, the queue, and what a mirror's lists and archives may do on this headset."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import errno
 import hashlib

@@ -1,5 +1,6 @@
 """The dashboard's look (System > Appearance): saved on the headset, served from the first paint."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import http.client
 import json

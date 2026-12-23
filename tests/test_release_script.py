@@ -6,6 +6,7 @@ import unittest
 import zipfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 from frameload.installer import release_script  # noqa: E402
 

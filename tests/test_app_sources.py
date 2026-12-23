@@ -5,6 +5,7 @@ FIXTURE_FINGERPRINT signs every index-v1*.jar, OTHER_FINGERPRINT adds the second
 index-v1-two-signers.jar.
 """
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import base64
 import hashlib

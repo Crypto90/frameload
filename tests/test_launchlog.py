@@ -1,5 +1,6 @@
 """The launch log's rules: every one of them must read a real line and give a finding that can be shown."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import io
 import json

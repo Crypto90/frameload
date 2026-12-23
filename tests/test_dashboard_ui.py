@@ -1,5 +1,6 @@
 """Dashboard wording and small UI behaviour: names that exist, drive badges, the Move dialog, hints."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import json
 import os

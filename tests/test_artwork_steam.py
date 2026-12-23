@@ -1,6 +1,7 @@
 """Steam artwork: the app's own icon from its APK, placeholders the dashboard redraws, and grid files
 under the id Steam actually uses."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import base64
 import io

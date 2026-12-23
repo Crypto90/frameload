@@ -1,5 +1,6 @@
 """Unit tests for vrSrc mirror spoofing, catalog parsing, thumbnails, and security audit."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import hashlib
 import io

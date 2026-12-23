@@ -1,5 +1,6 @@
 """Regression tests for bugs found in the v1.3.2 audit."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import json
 import os
@@ -138,7 +139,7 @@ class TestLauncherAndScripts(unittest.TestCase):
     def test_installer_provides_the_frameload_command(self):
         install_sh = read_text(os.path.join(REPO, "install.sh"))
         self.assertIn('"$HOME/.local/bin/frameload"', install_sh)
-        self.assertIn('exec "$SCRIPT_DIR/run.sh" "\\$@"', install_sh)
+        self.assertIn("""exec $(printf '%q' "$SCRIPT_DIR/run.sh") "\\$@\"""", install_sh)
 
 
 if __name__ == "__main__":

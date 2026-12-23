@@ -1,6 +1,7 @@
 """The documented ways to remove FrameLoad and to open its window: uninstall.sh, `frameload uninstall-app`,
 System > Clean Uninstallation and `frameload window`."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import os
 import shutil
@@ -207,25 +208,29 @@ class TestStopsOnlyFrameLoadServers(unittest.TestCase):
     def test_a_server_started_without_systemd_is_found_by_its_command_line(self):
         server = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "frameload.cli", "serve"])
         other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "frameload.cli", "list"])
-        self.addCleanup(other.kill)
-        self.addCleanup(server.kill)
+        elsewhere = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "frameload.cli", "serve"],
+                                     env={**os.environ, "HOME": "/home/somebody-else"})
+        for process in (server, other, elsewhere):
+            self.addCleanup(process.wait)
+            self.addCleanup(process.kill)
         time.sleep(0.3)
         Uninstaller._stop_server_started_without_systemd()
         self.assertIsNotNone(server.wait(timeout=10))
         self.assertIsNone(other.poll(), "only servers are stopped")
+        self.assertIsNone(elsewhere.poll(), "and only those of this home folder")
 
 
 @unittest.skipIf(os.name == "nt" or not shutil.which("bash"), "uninstall.sh runs on Linux")
 class TestUninstallScript(unittest.TestCase):
-    """Runs uninstall.sh against a throwaway home. systemctl, podman and pkill are stubbed, so a FrameLoad
-    running on the machine that runs the tests is left alone."""
+    """Runs uninstall.sh against a throwaway home. systemctl and podman are stubbed, and servers of another home folder
+    are not touched, so a FrameLoad running on the machine that runs the tests is left alone."""
 
     def setUp(self):
         self.home = tempfile.mkdtemp(prefix="fl-home-")
         self.addCleanup(shutil.rmtree, self.home, True)
         stubs = os.path.join(self.home, "stubs")
         os.makedirs(stubs)
-        for name in ("systemctl", "podman", "pkill", "update-desktop-database", "xdg-mime"):
+        for name in ("systemctl", "podman", "update-desktop-database", "xdg-mime"):
             path = os.path.join(stubs, name)
             with open(path, "w", encoding="utf-8", newline="\n") as f:
                 f.write("#!/bin/sh\nexit 0\n")
@@ -289,6 +294,26 @@ class TestUninstallScript(unittest.TestCase):
         self.assertEqual(os.listdir(data), ["backups"])
         self.assertFalse(os.path.exists(os.path.join(self.home, ".local", "bin", "frameload")))
         self.assertTrue(os.path.isfile(os.path.join(REPO, "frameload", "cli.py")), "a checkout elsewhere is never deleted")
+
+    def test_ends_the_servers_of_this_home_folder_only(self):
+        """Also when the program folder is gone, and uninstall.sh does the work itself."""
+        program = tempfile.mkdtemp(prefix="fl-server-")
+        self.addCleanup(shutil.rmtree, program, True)
+        os.makedirs(os.path.join(program, "frameload"))
+        with open(os.path.join(program, "frameload", "cli.py"), "w", encoding="utf-8") as f:
+            f.write("import time\ntime.sleep(60)\n")
+        shutil.copy(os.path.join(REPO, "uninstall.sh"), self.home)
+        for script in (os.path.join(REPO, "uninstall.sh"), os.path.join(self.home, "uninstall.sh")):
+            servers = [subprocess.Popen([sys.executable, "-m", "frameload.cli", "serve"], cwd=program,
+                                        env={**self.env, "HOME": home}) for home in (self.home, program)]
+            for server in servers:
+                self.addCleanup(server.wait)
+                self.addCleanup(server.kill)
+            time.sleep(0.3)
+            run = subprocess.run(["bash", script, "--yes"], cwd=self.home, env=self.env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIsNotNone(servers[0].wait(timeout=10))
+            self.assertIsNone(servers[1].poll(), "somebody else's server")
 
     def test_piped_without_a_terminal_changes_nothing(self):
         result = self.run_script(stdin="y\ny\nn\n")

@@ -427,7 +427,8 @@ class Uninstaller:
     def _stop_server_started_without_systemd() -> None:
         """Ends FrameLoad servers that run.sh --daemon, the autostart entry or install.sh started directly.
 
-        They are found by their command line: the pid file run.sh writes can be stale and name anything."""
+        They are found by their command line: the pid file run.sh writes can be stale and name anything. One with
+        another home folder has its own games and settings and stays."""
         try:
             pids = [int(n) for n in os.listdir("/proc") if n.isdigit()]
         except OSError:
@@ -438,9 +439,13 @@ class Uninstaller:
             try:
                 with open(f"/proc/{pid}/cmdline", "rb") as f:
                     args = f.read().split(b"\0")
+                if b"frameload.cli" not in args or b"serve" not in args:
+                    continue
+                with open(f"/proc/{pid}/environ", "rb") as f:
+                    homes = [os.fsdecode(v[5:]) for v in f.read().split(b"\0") if v.startswith(b"HOME=")]
             except OSError:
                 continue
-            if b"frameload.cli" in args and b"serve" in args:
+            if any(os.path.realpath(home) == os.path.realpath(HOME) for home in homes):
                 try:
                     os.kill(pid, signal.SIGTERM)
                 except OSError:

@@ -1,5 +1,6 @@
 """F-Droid store: index parsing, release selection, search, and checksum-verified downloads."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import hashlib
 import os

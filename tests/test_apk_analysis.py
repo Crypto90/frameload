@@ -1,5 +1,6 @@
 """APK inspection: binary manifest parsing and the Steam Frame compatibility verdict."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import os
 import shutil

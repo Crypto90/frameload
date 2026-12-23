@@ -1,5 +1,6 @@
 """config.json: saved in one step, never lost to a full drive, a power cut or a wrong hand edit."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import errno
 import http.client

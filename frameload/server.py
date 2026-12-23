@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 import hashlib
 import html
 import ipaddress
@@ -640,16 +641,6 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                         "type": "vrp_compatible",
                         "status": "active",
                         "note": "Paste your vrp-public.json from the Telegram channel. The config contains baseUri and password (base64)."
-                    },
-                    {
-                        "id": "frameload_builtin",
-                        "name": "FrameLoad Built-in Catalog",
-                        "description": "Curated offline catalog bundled with FrameLoad, updated with each release.",
-                        "config_source": "https://github.com/Crypto90/frameload",
-                        "website": "https://github.com/Crypto90/frameload",
-                        "type": "json_catalog",
-                        "status": "active",
-                        "note": "Always available offline. Sync pulls latest from GitHub."
                     },
                     {
                         "id": "custom",
@@ -1745,6 +1736,10 @@ def on_download_complete(task) -> None:
         sys.stderr.write(f"{RED}✖ [Auto-Install Failed]: {exc}{RESET}\n")
 
 
+# How the server ends when its port is taken. The service is not started again then (RestartPreventExitStatus, install.sh).
+PORT_IN_USE = 69
+
+
 def run_server(host: str = "0.0.0.0", port: int = 5050) -> None:
     # A log line with a character the console cannot encode must not take the server down, and the last lines before
     # an end have to be in the log.
@@ -1753,6 +1748,16 @@ def run_server(host: str = "0.0.0.0", port: int = 5050) -> None:
             stream.reconfigure(errors="replace", line_buffering=True)
         except (AttributeError, ValueError):
             pass
+
+    # The port comes first: a second server beside a running one must end before it touches the installed games.
+    # Browsers that connect from now on wait until serve_forever() below.
+    try:
+        server = FrameLoadHTTPServer((host, port), FrameLoadApiHandler)
+    except OSError as e:
+        if e.errno != errno.EADDRINUSE:
+            raise
+        print(f"{RED}Port {port} is in use: FrameLoad's server (or another program) runs already.{RESET}")
+        sys.exit(PORT_IN_USE)
 
     # Hook auto-installer into downloader
     downloader = Downloader.get()
@@ -1840,7 +1845,6 @@ def run_server(host: str = "0.0.0.0", port: int = 5050) -> None:
     if os.path.exists("/proc/locks"):  # Linux: games run here
         FreezeGuard.start()
 
-    server = FrameLoadHTTPServer((host, port), FrameLoadApiHandler)
     print(f"{CYAN}============================================================{RESET}")
     print(f"🚀 {GREEN}FrameLoad Server running at http://{host}:{port}{RESET}")
     print(f"📱 Access directly on Steam Frame or over Wi-Fi from any browser")

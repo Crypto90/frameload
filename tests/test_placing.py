@@ -1,5 +1,6 @@
 """Installing over an installed app: which drive it goes to, a game that is running, and an install that fails."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import errno
 import json

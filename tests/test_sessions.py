@@ -1,6 +1,7 @@
 """How a game's session ended ("What happened"): the launcher's record, the outcome, the kept evidence,
 the report Copy Log hands out, and the routes the dialog uses."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import http.client
 import json

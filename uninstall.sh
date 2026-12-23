@@ -93,9 +93,20 @@ if [[ "$NON_INTERACTIVE" != true ]]; then
     esac
 fi
 
+# Ends the FrameLoad servers of this home folder, whoever started them. One with another home folder is not ours.
+stop_servers() {
+    local proc args
+    for proc in /proc/[0-9]*; do
+        mapfile -d '' -t args 2>/dev/null < "$proc/cmdline" || continue
+        [[ "${args[0]:-}" == *python* && "${args[*]:1:3}" == "-m frameload.cli serve" ]] || continue
+        grep -qzxF "HOME=$HOME" "$proc/environ" 2>/dev/null || continue
+        kill "${proc#/proc/}" 2>/dev/null || true
+    done
+}
+
 # A server started without systemd (run.sh --daemon, the autostart entry) would keep writing into the
 # folders that are about to be deleted.
-pkill -f "frameload.cli serve" 2>/dev/null || true
+stop_servers
 
 # The FrameLoad that is installed: this script's own folder, or the standard install folder.
 APP_DIR=""
@@ -170,7 +181,7 @@ else
     warn "FrameLoad's Steam shortcut was left in Steam; remove it there (Manage > Remove non-Steam game)."
 fi
 
-pkill -f "frameload.cli serve" 2>/dev/null || true
+stop_servers
 
 say "FrameLoad was uninstalled."
 if [[ "$KEEP_BACKUPS" == true && -d "$FRAMELOAD_DIR/backups" ]]; then

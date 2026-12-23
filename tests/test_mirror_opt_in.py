@@ -1,5 +1,6 @@
 """The VR game mirror is off until the player turns it on, and nothing contacts a mirror while it is off."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import copy
 import errno
@@ -390,6 +391,7 @@ class TestApi(MirrorCase):
     def test_the_switch(self):
         self.assertFalse(self.call("GET", "/api/mirrors")[1]["enabled"])
         self.assertEqual(self.call("GET", "/api/mirrors")[1]["active_base_url"], "")
+        self.assertEqual([s["id"] for s in self.call("GET", "/api/mirrors")[1]["known_sources"]], ["vrsrc", "custom"])
         catalog = self.call("GET", "/api/catalog?kind=vr")[1]
         self.assertEqual((catalog["mirror_enabled"], catalog["total_count"]), (False, 0))
         self.assertEqual(self.call("POST", "/api/mirrors/enabled", {"enabled": True})[1]["enabled"], True)
