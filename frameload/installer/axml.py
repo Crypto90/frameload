@@ -113,7 +113,14 @@ def _pool_string(data: bytes, pool_off: int, index: int) -> str:
 
 
 def parse_axml(data: bytes) -> Element:
-    """Parses a binary XML document and returns its root element."""
+    """Parses a binary XML document and returns its root element. AxmlError for anything it cannot read."""
+    try:
+        return _parse_axml(data)
+    except struct.error as e:
+        raise AxmlError("damaged binary XML") from e
+
+
+def _parse_axml(data: bytes) -> Element:
     if len(data) < 8:
         raise AxmlError("file too short")
     ftype, fhsize, _ = struct.unpack_from("<HHI", data, 0)
@@ -191,6 +198,7 @@ class ManifestInfo:
     permissions: Set[str] = field(default_factory=set)
     meta: Dict[str, Any] = field(default_factory=dict)
     split_required: bool = False
+    split: str = ""             # this APK is only a part of an app: "config.arm64_v8a", "asset_pack"
 
     @property
     def is_vr(self) -> bool:
@@ -230,6 +238,7 @@ def read_manifest(data: bytes) -> ManifestInfo:
     if version_name is not None and not isinstance(version_name, ResRef):
         info.version_name = str(version_name)
     info.split_required = bool(root.attrs.get("isSplitRequired", False))
+    info.split = str(root.attrs.get("split") or "")
 
     sdk = root.find("uses-sdk")
     if sdk is not None:
