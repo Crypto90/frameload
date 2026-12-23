@@ -66,7 +66,7 @@ async function mixedLibrary(page, newFrameLoad = true) {
     game[GAMMA].compat = { level: "blocked", label: "Cannot run on Steam Frame", issues: [{ severity: "error", message: "It needs a Meta library." }] };
     Object.assign(game[BETA], { compat: { level: "needs_port", label: "Needs porting" }, port_failed: true, port_error: "Signed twice." });
     game[ALPHA].community = { status: "partial", label: "Partly works", note: "Stutters", url: "https://frameload.crypto90.de/game/x" };
-    game[ALPHA].last_session = { abnormal: true, end: 5 };
+    Object.assign(game[ALPHA], { last_session: { abnormal: true, end: 5 }, old_adapter: true });
   });
   await answer(page, "/api/updates", { app: { has_update: newFrameLoad, current_version: "1.0.0", latest_version: "1.0.1", is_git: false },
     games: { updates_count: 1, games: [{ package: ALPHA, title: "Alpha Arena", new_version: "1.4", size_formatted: "2 GB" }] } });
@@ -76,6 +76,8 @@ async function mixedLibrary(page, newFrameLoad = true) {
     tasks: ["downloading", "queued", "paused", "waiting", "waiting_for_game", "installing", "completed", "canceled", "error"].map((status) => task(status)) });
   await page.route((u) => u.pathname.startsWith("/api/sessions/"), (route) => route.fulfill({ json: { exists: true, client_local: true, copy_text: "x", excerpt: ["a line"], lines: ["a line"],
     findings: [{ severity: "error", title: "It crashed", advice: "Try again." }], record: { package: ALPHA, title: "Alpha Arena", headline: "It crashed", outcome: "crashed", end: 5, cause: "It crashed" } } }));
+  await answer(page, "/api/installed/backups", { total_bytes: 3, skipped: [{ package: BETA, title: "Beta Beats", size_bytes: 5 }], backups: [{ filename: "a", package: ALPHA, title: "Alpha Arena", modified: 5, size_bytes: 1, kind: "update", complete: false, installed: true }] });
+  await answer(page, "/api/storage/moves", { moves: [{ id: "m", packages: [BETA], package: BETA, title: "Beta Beats", target_name: "a card", step: "copying", running: true, percent: 40, written: 1, total: 2, written_formatted: "1 GB", total_formatted: "2 GB" }] });
   await answer(page, "/api/access/devices", { local: true, addresses: [], devices: [{ id: "a", label: "A phone", created: 5 }] });
 }
 
@@ -121,6 +123,7 @@ const controlFaults = () => {
     for (let p = el.parentElement; p; p = p.parentElement) scrolls = scrolls || (/auto|scroll/.test(getComputedStyle(p).overflowX) && p.scrollWidth > p.clientWidth);
     if (!scrolls && (box.right > width + 1 || box.left < -1)) faults.push(`${id} is off the page: ${Math.round(box.left)} to ${Math.round(box.right)} of ${width}`);
     const field = /INPUT|SELECT|TEXTAREA/.test(el.tagName);
+    if (isTextField(el) && el.id !== "search-input" && box.width < 140) faults.push(`${id} is only ${Math.round(box.width)} px wide`);
     const name = (el.getAttribute("aria-labelledby") || "").split(" ").filter(Boolean).map((i) => text(document.getElementById(i))).join(" ")
       || el.getAttribute("aria-label") || (field ? text(el.labels && el.labels[0]) : text(el));
     if (!/[\p{L}\p{N}]/u.test(name)) faults.push(`${id} has no name`);
@@ -132,7 +135,7 @@ const controlFaults = () => {
 async function contrastFaults(page) {
   await page.evaluate(() => scrollTo(0, 0));
   const measure = () => page.evaluate(() => Array.from(document.querySelectorAll(".badge, .download-state, .doctor-state, .temp-chip, .a-flag, .a-compat, .sp-pip, .c-row i, .e-chip, .f-pill, "
-    + ".tuning-micro-note, .storage-game-breakdown, .btn-danger, .btn-secondary, .btn-primary, .btn-kofi, .card-btn")).filter((el) => {
+    + ".tuning-micro-note, .storage-game-breakdown, .btn-danger, .btn-secondary, .btn-primary, .btn-kofi, .card-btn, .storage-backup-note, .storage-backup-text span, .storage-backup-text em, .storage-task-text span:not(.storage-task-bar), #inspect-meta, .job-result span, #access-code-note")).filter((el) => {
     const r = el.getBoundingClientRect(), top = gamepadNav.getActiveModal(), hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
     return el.innerText.trim() && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && !el.disabled && (!top || top.contains(el))
       && hit && (el.contains(hit) || hit.contains(el));  // on the screen, under nothing
@@ -191,6 +194,42 @@ const checks = {
       await focusIs(page, `${tileKey(look)}:${GAMMA}`, `look ${look}, the game ${runs ? "started" : "ended"}`);
     }
   },
+  async "everything read again keeps the focus on every control of Storage and System"(open) {
+    const page = await open({ look: "a", before: async (p) => {
+      await mixedLibrary(p);
+      await answer(p, "/api/installed/backups", { total_bytes: 3, skipped: [], backups: ["1", "2", "3"].map((n) => ({ filename: `${ALPHA}_save_${n}.tar.gz`, package: ALPHA,
+        title: "Alpha Arena", modified: Number(n), size_bytes: 1, kind: "manual", complete: true, installed: true })) });
+      await answer(p, "/api/tuning/hand-tracking", { summary: "", games: [ALPHA, BETA].map((name) => ({ package: name, title: name, requirement: "required", effective: "hands", framebridge: true })) });
+      await change(p, "/api/system", (d) => { d.is_steam_frame = true; d.lepton.installed = false; });
+    } });
+    for (const tab of ["storage", "system"]) {
+      await page.evaluate((t) => goToTab(t), tab);
+      await page.waitForLoadState("networkidle");
+      const lost = await page.evaluate(async () => {
+        const name = (el) => el && el.isConnected && `${el.id || (el.closest("[data-nav-key]") || el).dataset.navKey || ""} ${el.textContent.trim().replace(/[\d.]+/g, "")}`;  // the free space moves on
+        const lost = [], count = gamepadNav.getFocusableCandidates().filter((el) => el.closest(".tab-panel")).length;
+        for (let i = 0; i < count; i++) {
+          const el = gamepadNav.getFocusableCandidates().filter((e) => e.closest(".tab-panel"))[i], before = name(el);
+          gamepadNav.setFocus(el, { scroll: false });
+          await Promise.all([loadInstalled(), loadStorageOverview(), loadSaveBackups(), loadSystemTelemetry(), loadHandStatus(), loadAccess(), loadGuard(), loadPortingStatus()]);
+          if (name(gamepadNav.focusedElement) !== before) lost.push(`${before} -> ${name(gamepadNav.focusedElement)}`);
+        }
+        return lost;
+      });
+      assert.equal(lost.join("; "), "");
+    }
+    // One uninstalled or deleted hands over to its neighbour, also when nobody told the controller about it.
+    await page.evaluate(() => goToTab("storage"));
+    await until(page, () => document.querySelectorAll(".storage-backup-row").length === 3);
+    const key = await page.evaluate(() => {
+      const row = document.querySelectorAll(".storage-backup-row")[1];
+      gamepadNav.setFocus(row.querySelector("button"));
+      row.remove();
+      gamepadNav.navigateSpatial("down");
+      return gamepadNav.focusedElement.closest("[data-nav-key]").dataset.navKey;
+    });
+    assert.equal(key, `backup:${ALPHA}_save_3.tar.gz`);
+  },
   async "a dialog takes the focus, keeps it and gives it back"(open) {
     const page = await open({ look: "a" });
     for (const look of LOOKS) {
@@ -230,6 +269,46 @@ const checks = {
     await change(page, "/api/installed", (d) => { d.games = d.games.filter((g) => g.package !== GAMMA); });
     await page.evaluate(() => loadInstalled());
     await focusIs(page, next, "after the uninstall");
+  },
+  async "a button that goes when it is pressed hands the focus on"(open) {
+    let runs = true, awake = true;
+    const page = await open({ look: "a", tab: "storage", before: async (p) => {
+      await change(p, "/api/installed", (d) => { d.games.find((g) => g.package === GAMMA).is_running = runs; });
+      await answer(p, "/api/installed/stop-all", () => { runs = false; return { success: true, stopped: 1 }; });
+      await answer(p, "/api/power", () => ({ available: false, held: awake, manual: awake, reason: "x" }));
+      await answer(p, "/api/power/keep-awake", () => { awake = false; return { available: false, held: false, manual: false }; });
+      await p.addInitScript((pkg) => document.addEventListener("DOMContentLoaded", () => state.play.dismissed.add(pkg)), GAMMA);
+    } });
+    const press = async (id) => {
+      await page.waitForSelector(id, { state: "visible" });
+      await page.evaluate((i) => { gamepadNav.setFocus(document.querySelector(i)); return pad.press(0); }, id);
+      await page.waitForSelector(id, { state: "hidden" });
+      await until(page, () => gamepadNav.focusedElement.checkVisibility({ visibilityProperty: true }) && document.activeElement === gamepadNav.focusedElement);
+    };
+    await press("#header-stop-game");
+    await page.click(".storage-game-row");
+    await press('[onclick="deselectAllStorageGames()"]');
+    assert.match((await focus(page)).ring, /^storage:/);
+    await page.evaluate(() => goToTab("system"));
+    await press("#awake-off");
+  },
+  async "the arrows alone reach every control of System"(open) {
+    const page = await open({ look: "a", tab: "system", size: { width: 1024, height: 700 } });
+    await page.waitForLoadState("networkidle");
+    const missed = await page.evaluate(() => {
+      const nav = gamepadNav, scroll = Element.prototype.scrollIntoView;
+      Element.prototype.scrollIntoView = function (how) { scroll.call(this, { ...how, behavior: "auto" }); };
+      const found = new Set([nav.startingPoint()]);
+      for (const el of found) {  // what is found on the way is looked at, too
+        for (const way of ["down", "up", "left", "right"]) {
+          nav.setFocus(el);
+          nav.navigateSpatial(way);
+          found.add(nav.focusedElement);
+        }
+      }
+      return nav.getFocusableCandidates().filter((el) => !found.has(el)).map((el) => el.id || el.textContent.trim());
+    });
+    assert.deepEqual(missed, []);
   },
   async "Enter presses what Tab reached, not what the arrows reached before"(open) {
     const page = await open({ look: "d", tab: "storage" });
@@ -390,6 +469,39 @@ const checks = {
       }
     }
   }])),
+  async "a message does not cover the buttons for ticked games"(open) {
+    for (const phone of [false, true]) {
+      const page = await open({ look: "a", tab: "storage", phone });
+      await page.addStyleTag({ content: atOnce });
+      await page.click(".storage-game-row");
+      for (const look of LOOKS) {
+        await wear(page, look);
+        const covered = await page.evaluate(() => {
+          showToast("Moving Alpha Arena to microSD Card (card). The Storage tab shows how far it is.");
+          return Array.from(document.querySelectorAll("#storage-batch-bar button")).filter((button) => {
+            const box = button.getBoundingClientRect();
+            return !button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+          }).map((button) => button.textContent.trim());
+        });
+        assert.deepEqual(covered, [], `look ${look}${phone ? ", phone" : ""}`);
+      }
+    }
+  },
+  async "a name without a space stays inside its dialog"(open) {
+    const page = await open({ look: "a", phone: true, before: (p) => change(p, "/api/installed", (d) => { d.games.forEach((g) => { g.title = `my_game_${"x".repeat(90)}`; }); }) });
+    await page.addStyleTag({ content: atOnce });
+    const places = { page: `openGameModal("${ALPHA}", "installed")`, question: `uninstallGame("${ALPHA}"); 0`, playing: `openPlayOverlay("${ALPHA}")`,
+      settings: `await openTuningModal("${ALPHA}")`, link: 'offerPendingLink([{ id: "l", title: "x".repeat(99), kind: "download", host: "h.example", url: "https://h.example/x.apk" }])' };
+    for (const look of LOOKS) {
+      await wear(page, look);
+      for (const [name, code] of Object.entries(places)) {
+        await page.evaluate(() => { state.link.current = null; });
+        await goTo(page, code);
+        const [wide, room] = await page.evaluate(() => { const box = gamepadNav.getActiveModal().querySelector(".modal-content"); return [box.scrollWidth, box.clientWidth]; });
+        assert.ok(wide <= room + 1, `look ${look}, ${name}: ${wide} px in ${room}`);
+      }
+    }
+  },
   async "on a phone every section starts near the top"(open) {
     for (const [look, most] of [["a", 260], ["b", 260], ["f", 190]]) {
       const page = await open({ look, phone: true, before: (p) => mixedLibrary(p, false) });
@@ -489,6 +601,17 @@ const checks = {
     await facts("org.apps.radio", "installed");
     assert.equal(await page.isVisible("#modal-mods-section"), true);
   },
+  async "a game an older FrameLoad ported can be ported again from its page"(open) {
+    const page = await open({ look: "d", before: mixedLibrary });
+    const buttons = async (pkg) => {
+      await page.evaluate((p) => openGameModal(p, "installed"), pkg);
+      return page.evaluate(() => Array.from(document.querySelectorAll("#modal-actions button")).map((b) => b.textContent));
+    };
+    assert.ok((await buttons(ALPHA)).includes("Port Again"));
+    await page.evaluate((pkg) => { state.installed.find((g) => g.package === pkg).is_running = true; }, ALPHA);
+    assert.ok(!(await buttons(ALPHA)).includes("Port Again"));
+    assert.ok(!(await buttons("com.studio.delta")).includes("Port Again"));
+  },
   async "numbers and times are words a player reads"(open) {
     const page = await open({ look: "d", before: mixedLibrary });
     await until(page, () => state.downloads.length && state.updates.app);
@@ -515,6 +638,7 @@ const checks = {
     await page.click("#lv-play");
     await sleep(100);  // it still connects
     assert.deepEqual(await streams(), [1, 2]);
+    assert.equal(await page.evaluate(() => streams.asked), "quality=480p&switch=1");  // the old stream may still run
     await page.click("#lv-play");
     assert.deepEqual(await streams(), [0, 2]);
     await sleep(500);
@@ -630,6 +754,67 @@ const checks = {
       page.waitForResponse((r) => new URL(r.url()).pathname === path, { timeout: 9000 }));
     await page.waitForSelector("#connection-banner", { state: "hidden", timeout: 9000 });
     await Promise.all(again);
+  },
+  async "a port is followed over a lost answer, and ends when FrameLoad was restarted"(open) {
+    const page = await open({ look: "a" });
+    const job = { id: "j1", kind: "port", package: ALPHA, status: "running", step: 1, progress: 43, steps: ["One", "Two"], log: [], error: "" };
+    let how = "answers";
+    await page.route((u) => u.pathname === "/api/porting/jobs/j1", (route) => (how === "is away" ? route.abort()
+      : how === "is new" ? route.fulfill({ status: 404, json: { error: "Job not found" } }) : route.fulfill({ json: job })));
+    const port = () => page.evaluate(() => { state.porting.jobId = "j1"; state.porting.announced = null; return pollPortingJob(); });
+    const now = () => page.evaluate(() => [state.activity.port && state.activity.port.percent, document.getElementById("header-porting").style.display]);
+    await port();
+    assert.deepEqual(await now(), [43, ""]);
+    assert.equal(await page.evaluate((j) => { const games = state.installed; state.installed = []; renderPortingJob(j); state.installed = games; return state.activity.port.label; }, job), `Porting ${ALPHA}`);
+    how = "is away";
+    await sleep(1500);
+    assert.deepEqual(await now(), [43, ""]);
+    Object.assign(job, { status: "done", result: { compat: { label: "Ready" } } });  // it ended meanwhile
+    how = "answers";
+    await until(page, () => !state.activity.port);
+    assert.ok((await toasts(page)).some(([type, text]) => type === "success" && text === "Porting Alpha Arena: finished."));
+    await page.evaluate(() => openPortingModal());
+    how = "is new";  // it does not know the job any more, which was done
+    await page.evaluate(() => pollPortingJob());
+    assert.match(await page.innerText("#porting-modal-status"), /The game is in your library/);
+    Object.assign(job, { status: "running" });
+    how = "answers";
+    await port();
+    how = "is new";
+    await page.evaluate(() => pollPortingJob());
+    assert.deepEqual(await now(), [null, "none"]);
+    assert.match(await page.innerText("#porting-modal"), /This did not work\.[^]*FrameLoad was restarted before this was done/);
+  },
+  async "a move that a restart of FrameLoad cut off is named"(open) {
+    const page = await open({ look: "a", tab: "storage" });
+    const job = { id: "m1", packages: [ALPHA], package: ALPHA, title: "Alpha Arena", target_name: "microSD Card (card)", number: 1, step: "copying", running: true, percent: 40 };
+    let moves = [job];
+    await page.route((u) => u.pathname === "/api/storage/moves", async (route) => { const json = { moves }; await sleep(100); await route.fulfill({ json }); });
+    await page.evaluate(() => runPoll(movesPoll));
+    assert.match(await page.innerText("#storage-moves"), /Moving Alpha Arena/);
+    const later = page.evaluate(() => runPoll(movesPoll));  // the answer that is on its way does not know the next move yet
+    await sleep(50);
+    await page.evaluate(() => watchedMoves.add("m2"));
+    await later;
+    assert.deepEqual(await toasts(page), []);
+    moves = [job, { ...job, id: "m2", running: false, percent: 100, result: { results: [{ moved: true, title: "Alpha Arena" }] } }];
+    await page.evaluate(() => runPoll(movesPoll));
+    assert.deepEqual((await toasts(page)).map(([, text]) => text), ["Alpha Arena is now on microSD Card (card)."]);
+    moves = [];
+    await page.evaluate(() => runPoll(movesPoll));
+    assert.match((await toasts(page)).map(([, text]) => text).join(), /FrameLoad was probably restarted while it moved Alpha Arena/);
+    assert.deepEqual(await page.evaluate(() => [movingGames.size, state.activity.move, document.getElementById("storage-moves").innerText]), [0, null, ""]);
+  },
+  async "an install link that did not reach FrameLoad is asked again"(open) {
+    const page = await open({ look: "a" });
+    const link = { id: "l1", title: "An app", kind: "download", host: "h.example", url: "https://h.example/x.apk" };
+    await page.route("**/api/links/confirm", (route) => route.abort());
+    const offered = () => page.evaluate((l) => { offerPendingLink([l]); return document.getElementById("link-modal").classList.contains("open"); }, link);
+    assert.equal(await offered(), true);
+    await page.evaluate(() => answerLink(true));
+    assert.equal(await offered(), true);
+    await page.evaluate(() => answerLink(false));
+    assert.equal(await offered(), false);
   },
   async "a page nobody can see asks for nothing, and for everything when it is seen again"(open) {
     const page = await open({ look: "a" });
@@ -846,6 +1031,12 @@ const checks = {
     assert.match(await page.innerText("#catalog-grid"), /The mirror refused access/);
     await answer(page, "/api/catalog", { error: "Broken" }, 500);
     assert.match(await says("", 0), /Could not load the catalog\. Broken\s*Try Again/i);
+    const other = await open({ look: "a", tab: "catalog" });  // the mirror is turned off on another device meanwhile
+    await until(other, () => state.catalog.items.length);
+    await other.evaluate(() => goToTab("library"));
+    await answer(other, "/api/catalog", { ...none, mirror_enabled: false });
+    await other.evaluate(() => goToTab("catalog"));
+    await until(other, () => /The VR game mirror is off/.test(document.getElementById("catalog-grid").innerText));
   },
   async "finished downloads are announced once, and not again at every start"(open) {
     let tasks = ["one", "two", "three"].map((id) => ({ id, status: "completed", progress_percent: 100, game: { name: `App ${id}`, package_name: `x.${id}` } }));
@@ -863,6 +1054,24 @@ const checks = {
     assert.deepEqual((await toasts(page)).filter((t) => /installed/.test(t[1])), [["success", "App four is installed."]]);
   },
   // --- storage, pairing, a paired phone --------------------------------------------------------
+  async "an installed update is offered no more"(open) {
+    let version = "1", asked = 0;
+    const page = await open({ look: "d", before: async (p) => {
+      await change(p, "/api/installed", (d) => { d.games.find((g) => g.package === ALPHA).version_code = version; });
+      await answer(p, "/api/updates", () => { asked++; return { app: { current_version: "1.0.0" }, games: { games: version === "1" ? [{ package: ALPHA, new_version: "2" }] : [] } }; });
+    } });
+    const offered = () => page.evaluate(() => [document.getElementById("library-updates-banner").style.display, document.querySelectorAll("#library-grid .badge.update").length]);
+    await until(page, () => state.updates.app);
+    assert.deepEqual(await offered(), ["flex", 1]);
+    const before = asked;
+    await page.evaluate(() => refreshRunningGames());  // nothing new: nothing is asked
+    await sleep(100);
+    assert.equal(asked, before);
+    version = "2";
+    await page.evaluate(() => refreshRunningGames());
+    await until(page, () => !state.updates.games.length);
+    assert.deepEqual(await offered(), ["none", 0]);
+  },
   async "Select All means what the filter shows"(open) {
     const page = await open({ look: "a", tab: "storage" });
     await until(page, () => document.querySelectorAll(".storage-game-row").length === 5);
@@ -875,6 +1084,39 @@ const checks = {
     assert.match(await page.innerText("#storage-batch-bar"), /2 games \(.*\), 1 hidden by the filter/);
     await page.click("#storage-select-all-btn");
     assert.deepEqual(await picked(), ["org.apps.notes"]);
+  },
+  async "what is ticked is uninstalled and moved on the drive the list shows"(open) {
+    const page = await open({ look: "a", tab: "storage" });
+    let card = (route) => route.fulfill({ status: 500, json: { error: "The card did not answer" } });
+    const asked = [];
+    await page.route((u) => u.pathname === "/api/storage" && u.searchParams.get("device") === "ext_card", (route) => card(route));
+    await page.route((u) => u.pathname.startsWith("/api/storage/batch-"), (route) => { asked.push(route.request().postDataJSON().device_id); return route.fulfill({ json: { success: false, error: "No" } }); });
+    const both = async () => {
+      await page.evaluate((pkg) => { toggleStorageGameSelection(pkg); return executeBatchUninstall(); }, ALPHA);
+      await page.evaluate(() => { const wait = executeBatchMove(); document.getElementById("confirm-yes").click(); return wait; });
+      assert.deepEqual(await page.evaluate(() => Array.from(document.getElementById("batch-move-target").options).map((o) => o.value)), ["ext_card", "ext_stick"]);
+      await page.evaluate(() => deselectAllStorageGames());
+    };
+    await page.evaluate(() => selectStorageDrive("ext_card"));
+    await sleep(200);  // no answer from the card
+    await both();
+    let answered;
+    card = (route) => new Promise((go) => { answered = go; }).then(() => route.continue());  // a slow one
+    await page.evaluate(() => selectStorageDrive("ext_card"));
+    await both();
+    assert.deepEqual(asked, ["internal", "internal", "internal", "internal"]);
+    await page.evaluate((pkg) => { toggleStorageGameSelection(pkg); openBatchUninstallModal(); }, ALPHA);
+    answered();
+    await until(page, () => state.storage.data.active_device.id === "ext_card");
+    assert.deepEqual(await page.evaluate(() => [state.storage.selectedPackages.size, !!gamepadNav.getActiveModal()]), [0, false]);
+  },
+  async "after Uninstall Selected the page asks what Steam still shows"(open) {
+    const page = await open({ look: "a", tab: "storage" });
+    await answer(page, "/api/storage/batch-uninstall", { success: true, uninstalled_count: 1, reclaimed_formatted: "1 GB", results: [{ package: GAMMA, success: true }] });
+    await answer(page, "/api/steam/status", { restart_needed: true, pending: [], removed: ["Gamma Golf"], can_restart: true });
+    await page.evaluate((pkg) => { state.storage.selectedPackages.add(pkg); return executeBatchUninstall(); }, GAMMA);
+    await until(page, () => document.getElementById("steam-banner").style.display === "block");
+    assert.equal(await page.textContent("#steam-banner-title"), "1 uninstalled game is still in your Steam library");
   },
   async "Move Selected keeps the chosen drive and asks first"(open) {
     const page = await open({ look: "a", tab: "storage" });
@@ -964,7 +1206,7 @@ async function openLive(open, { error = "", ...options }) {
     window.fetch = async (url, given = {}) => {
       if (!String(url).startsWith("/api/live/stream")) return real(url, given);
       if (text) return new Response(JSON.stringify({ error: text }), { status: 503 });
-      streams.open++; streams.all++;
+      streams.open++; streams.all++; streams.asked = String(url).split("?")[1];
       given.signal.addEventListener("abort", () => { streams.open--; });
       await new Promise((r) => setTimeout(r, streams.wait));
       given.signal.throwIfAborted();

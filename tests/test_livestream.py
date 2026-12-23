@@ -200,7 +200,7 @@ class TestViewers(unittest.TestCase):
         with open(os.path.join(os.path.dirname(live.__file__), "..", "web", "templates", "live.html"), encoding="utf-8") as f:
             page = f.read()
         self.assertEqual(page.count("connect(true)"), 1)
-        self.assertIn('quality.addEventListener("change", () => { store.set("quality", quality.value); if (!paused) connect(true); });', page)
+        self.assertIn('quality.addEventListener("change", () => { store.set("quality", quality.value); if (paused) chosen = true; else connect(true); });', page)
 
     @unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc")
     def test_an_encoder_that_ends_by_itself_leaves_nothing_behind(self):

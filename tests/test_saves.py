@@ -1527,7 +1527,7 @@ class TestRoutes(SavesCase):
         self.assertEqual((status, body["uninstalled_count"]), (200, 1))
         self.assertEqual((self.names(self.card()), self.names(self.internal)), ([], [PKG]))
         with open(os.path.join(os.path.dirname(HERE), "frameload", "web", "static", "js", "app.js"), encoding="utf-8") as f:
-            self.assertEqual(f.read().count("device_id: state.storage.activeDeviceId })"), 2)
+            self.assertEqual(f.read().count("device_id: shownDriveId() })"), 2)
 
 
 if __name__ == "__main__":

@@ -1147,6 +1147,7 @@ a { color: inherit; }
   .storage-batch-bar { bottom: 84px; left: 50%; width: calc(100% - 24px); }
 
   .sp-head h2 { font-size: 2rem; }
+  .sp-head p span { white-space: normal; overflow-wrap: anywhere; }
   .control-bar h2, #tab-catalog > .control-bar::before { font-size: 1.6rem !important; }
   .sp-seg { border-radius: 26px; }
   .sp-seg button { padding: 0 14px; }

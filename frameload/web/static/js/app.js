@@ -426,7 +426,7 @@ function setupTabs() {
 
       if (targetId === "catalog") openCatalogTab();
       else if (targetId === "library") { loadInstalled(); loadSteamStatus(); }
-      else if (targetId === "storage") loadStorageOverview();
+      else if (targetId === "storage") { loadStorageOverview(); if (movesPoll) runPoll(movesPoll); }
       else if (targetId === "system") { loadSystemTelemetry(); loadMirrorStatus(); loadHandStatus(); loadPortingStatus(); loadAccess(); loadGuard(); loadKeepAwake(); loadStartingGames(); loadCompatList(); loadGithubReports(); }
       if (targetId === "system" && perfPoll) runPoll(perfPoll);
 
@@ -890,6 +890,13 @@ function openCatalogTab() {
   else refreshCatalog();
 }
 
+// The VR list says whether the mirror is on: it may have been turned off on another device.
+function noteMirror(data) {
+  if (typeof data.mirror_enabled !== "boolean") return;
+  state.mirrorEnabled = data.mirror_enabled;
+  updateCatalogHint();
+}
+
 async function refreshCatalog() {
   const { request, items } = state.catalog;
   const turn = state.catalog.turn = (state.catalog.turn || 0) + 1;
@@ -905,6 +912,7 @@ async function refreshCatalog() {
   } catch (e) {
     return;  // the pages on screen are still good
   }
+  noteMirror(data);
   fresh.length = Math.min(fresh.length, items.length);
   state.catalog.items = fresh;
   state.catalog.page = Math.max(1, Math.ceil(fresh.length / 40));
@@ -937,10 +945,7 @@ async function loadCatalog(page = 1, append = false) {
     const data = await catalogPage(page, 40);
     if (request !== state.catalog.request) return true;  // the source or search changed meanwhile
 
-    if (typeof data.mirror_enabled === "boolean") {
-      state.mirrorEnabled = data.mirror_enabled;
-      updateCatalogHint();
-    }
+    noteMirror(data);
     const newItems = data.items || [];
     state.catalog.totalPages = data.total_pages || 1;
     state.catalog.totalCount = data.total_count || 0;
@@ -1466,6 +1471,10 @@ function showLibrary(games, redraw) {
   state.installed = Array.isArray(games) ? games : [];
   state.installedLoaded = true;  // from now on "no game is running" can be told (noteSessionAlerts)
   if (redraw || state.libraryDrawn !== librarySignature()) renderInstalledGrid();
+  // Something was updated, installed or uninstalled: its Update button and the banner's count go or come.
+  const versions = state.installed.map(g => `${g.package} ${g.version_code}`).sort().join();
+  if (state.updates.app && versions !== state.libraryVersions) checkForUpdates(false);
+  state.libraryVersions = versions;
   renderStopChip();
   offerPlayOverlay();
   if (state.installed.some(artworkWaits)) setTimeout(composePendingArtwork, 500);
@@ -1775,6 +1784,7 @@ function renderStopChip() {
     playing.style.display = running.length && !screenOpen ? "" : "none";
     playing.innerHTML = `${icon("play")}${running.length === 1 ? escapeHtml(running[0].title) : `${running.length} Games Running`}`;
   }
+  if (window.gamepadNav) window.gamepadNav.updateFocusables();  // Stop may have been what was pressed
 }
 
 const MENU_LEFT_OPEN = "Steam's menu could not be closed from here. Press the Steam button on your controller.";
@@ -2274,7 +2284,8 @@ function renderSystemTab(sys) {
     : `<span style="color:var(--accent-amber);">No Proton found in your Steam libraries</span>`;
 
   document.getElementById("sys-os").textContent = `${sys.os_name} ${sys.os_version} (${sys.arch})`;
-  document.getElementById("sys-lepton").innerHTML = leptonHtml;
+  const lepton = document.getElementById("sys-lepton");
+  if (lepton.drawn !== leptonHtml) lepton.innerHTML = lepton.drawn = leptonHtml;  // its button keeps the focus
   document.getElementById("sys-proton").innerHTML = protonHtml;
   document.getElementById("sys-storage").textContent = `${sys.storage.free_gb} GB free / ${sys.storage.total_gb} GB (${sys.storage.percent_used}% used)`;
   const notFrame = document.getElementById("sys-not-frame-note");
@@ -2292,13 +2303,14 @@ async function loadHandStatus() {
     const games = (data.games || []).filter(g => g.requirement !== "none" || g.mode !== "auto");
     list.innerHTML = games.length
       ? games.map(g => `
-          <button type="button" class="hand-game-row" onclick="openTuningModal(${jsArg(g.package)})">
+          <button type="button" class="hand-game-row" data-nav-key="hand:${escapeHtml(g.package)}" onclick="openTuningModal(${jsArg(g.package)})">
             <span class="hand-game-title">${escapeHtml(g.title || g.package)}</span>
             <span class="hand-game-meta">${g.requirement === "required" ? "requires hands" : g.requirement === "optional" ? "supports hands" : "no hand tracking"}</span>
             <span class="badge ${g.effective === "hands" ? "installed" : ""}">${labels[g.effective] || g.effective}${g.framebridge ? "" : " *"}</span>
           </button>`).join("") + (games.some(g => !g.framebridge)
             ? `<p class="tuning-micro-note" style="margin-top:8px;">* Not a FramePort-ported build: the Frame's runtime decides, FrameLoad's switch has no effect.</p>` : "")
       : `<p class="tuning-micro-note">None of your installed games ask for hand tracking.</p>`;
+    if (window.gamepadNav) window.gamepadNav.updateFocusables();
   } catch (e) {
     summary.textContent = "Could not load hand tracking status.";
   }
@@ -2575,7 +2587,7 @@ function openGameModal(id, mode = "catalog") {
       ${update}
       ${lepton ? `<button class="btn-secondary" onclick="openTuningModal(${arg})">Settings</button>` : ""}
       ${start.icon === "port" && game.port_failed && game.port_error ? `<span class="tuning-micro-note" style="flex-basis:100%; color:var(--accent-amber);">Last port failed: ${escapeHtml(game.port_error)}</span>` : ""}
-      ${game.old_adapter && !needsPort && !game.is_running ? `<button class="btn-secondary" onclick="closeModal(); portGame(${arg})">Port Again</button>
+      ${game.old_adapter && start.icon === "play" && !game.is_running ? `<button class="btn-secondary" onclick="closeModal(); portGame(${arg})">Port Again</button>
         <span class="tuning-micro-note" style="flex-basis:100%;">An older FrameLoad ported this game. If it crashes while it loads, press Port Again: that takes a few minutes and keeps your saves.</span>` : ""}
       <button class="btn-secondary" onclick="openLogModal(${arg})">Launch Log</button>
       ${lepton && game.last_session && game.last_session.abnormal ? `<button class="btn-secondary" onclick="openSessionDialog(${arg})">What Happened</button>` : ""}
@@ -2652,8 +2664,17 @@ async function startMove(url, body) {
 }
 
 async function askMoves() {
+  const known = Array.from(watchedMoves), before = state.moves || [];
   const moves = (await apiPoll("/api/storage/moves")).moves || [];
   state.moves = moves;
+  // FrameLoad lists a move until long after its end, but not one from before a restart.
+  const cutOff = known.filter(id => !moves.some(m => m.id === id) && watchedMoves.delete(id));
+  if (cutOff.length) {
+    const names = cutOff.map(id => (before.find(m => m.id === id) || {}).title || "a game").join(", ");
+    showToast(`FrameLoad was probably restarted while it moved ${names}. Look in Storage which drive it is on, then move it again if needed.`, "warning");
+    loadInstalled();
+    loadStorageOverview();
+  }
   const running = moves.filter(m => m.running);
   movingGames.clear();
   running.forEach(m => { watchedMoves.add(m.id); m.packages.forEach(pkg => movingGames.add(pkg)); });
@@ -3181,12 +3202,24 @@ function toggleStorageMenu() {
 }
 window.toggleStorageMenu = toggleStorageMenu;
 
+// The drive whose games the list shows. activeDeviceId is the one that was asked for: it may still be on its way, or
+// not have answered, and what is ticked in the list is not on it.
+function shownDriveId() {
+  const { data, activeDeviceId } = state.storage;
+  return (data && data.active_device && data.active_device.id) || activeDeviceId || "internal";
+}
+
 async function loadStorageOverview(deviceId = state.storage.activeDeviceId) {
   state.storage.activeDeviceId = deviceId;
   try {
     const data = await apiGet(`/api/storage?device=${encodeURIComponent(deviceId || "internal")}`);
     if (deviceId !== state.storage.activeDeviceId) return;  // another drive was chosen meanwhile
+    const before = shownDriveId();
     state.storage.data = data;
+    if (shownDriveId() !== before) {  // what was ticked while this drive was on its way is on the other one
+      state.storage.selectedPackages.clear();
+      closeBatchModal();
+    }
     if (data.active_device) {
       state.storage.activeDeviceId = data.active_device.id;
     }
@@ -3265,6 +3298,7 @@ async function loadStorageOverview(deviceId = state.storage.activeDeviceId) {
 
   } catch (err) {
     console.error("Error loading storage overview:", err);
+    if (deviceId === state.storage.activeDeviceId) state.storage.activeDeviceId = shownDriveId();
     if (!state.storage.data) {
       document.getElementById("storage-games-list").innerHTML = `
         <div class="error-state">
@@ -3307,7 +3341,7 @@ function renderSaveBackups() {
     <p class="storage-backup-note warn">There was no room to back up the saves of ${escapeHtml(s.title)} before its last update (${formatBytes(s.size_bytes)}).
       Free some space on the internal storage, or make a backup yourself on its page.</p>`).join("");
   const rows = (data.backups || []).filter(wanted).map(b => `
-    <div class="storage-backup-row">
+    <div class="storage-backup-row" data-nav-key="backup:${escapeHtml(b.filename)}">
       <div class="storage-backup-text">
         <strong>${escapeHtml(b.title)}</strong>
         <span>${escapeHtml(backupDate(b))} · ${formatBytes(b.size_bytes)} · ${BACKUP_KINDS[b.kind] || ""}${b.complete ? "" : ' · <em>some files are missing from it</em>'}${
@@ -3327,7 +3361,11 @@ const restoringSaves = new Set();
 
 async function restoreSaveBackup(pkg, filename) {
   const backup = ((state.storage.backups || {}).backups || []).find(b => b.filename === filename);
-  if (!backup || restoringSaves.has(pkg)) return;
+  if (!backup) return;
+  if (restoringSaves.has(pkg)) {
+    showToast(`The saves of ${backup.title} are being restored already.`, "info");
+    return;
+  }
   if (!await confirmDialog(`Restore the saves of ${backup.title}?`,
     `The game goes back to ${backupDate(backup)}. What it saved since then is replaced, and songs and mods that were added since are gone. ` +
     "FrameLoad backs up the present state first, so you can go back to it here.", { yes: "Restore" })) return;
@@ -3601,6 +3639,8 @@ function updateStorageBatchBar() {
 
   if (bar) {
     bar.classList.toggle("visible", count > 0);
+    const nav = window.gamepadNav;
+    if (!count && nav && bar.contains(nav.focusedElement)) nav.setFocus(document.querySelector(".storage-game-row") || nav.startingPoint());
   }
 
   if (uninstallBtn) {
@@ -3612,7 +3652,7 @@ function updateStorageBatchBar() {
   const moveSelect = document.getElementById("batch-move-target");
   if (moveGroup && moveSelect && state.storage.data && state.storage.data.devices) {
     const devices = state.storage.data.devices;
-    const currentDevId = state.storage.activeDeviceId || "internal";
+    const currentDevId = shownDriveId();
     const otherDevices = devices.filter(d => d.id !== currentDevId && d.supports_lepton !== false);
     if (otherDevices.length > 0 && count > 0) {
       moveGroup.style.display = "inline-flex";
@@ -3653,7 +3693,7 @@ async function executeBatchMove() {
   packages.forEach(pkg => movingGames.add(pkg));
   showToast(`Moving ${what} to ${target.name}. The Storage tab shows how far it is.`, "info");
   try {
-    await startMove("/api/storage/batch-move", { packages, target_device_id: target.id, device_id: state.storage.activeDeviceId });
+    await startMove("/api/storage/batch-move", { packages, target_device_id: target.id, device_id: shownDriveId() });
     deselectAllStorageGames();
   } catch (err) {
     packages.forEach(pkg => movingGames.delete(pkg));
@@ -3712,7 +3752,7 @@ async function executeBatchUninstall() {
 
   try {
     const data = await apiPost("/api/storage/batch-uninstall",
-      { packages: packages, keep_saves: keepSaves, device_id: state.storage.activeDeviceId });
+      { packages: packages, keep_saves: keepSaves, device_id: shownDriveId() });
     const failed = (data.results || []).filter(r => !r.success);
     if (data.uninstalled_count) {
       showToast(`Uninstalled ${data.uninstalled_count} ${data.uninstalled_count === 1 ? "game" : "games"}. Reclaimed ${data.reclaimed_formatted}.`, "success");
@@ -3730,6 +3770,7 @@ async function executeBatchUninstall() {
     loadStorageOverview();
     loadInstalled();
     loadSystemTelemetry();
+    loadSteamStatus();
   } catch (err) {
     showToast(err.offline ? "FrameLoad does not answer. What was uninstalled shows here once it is back." : err.message, "error");
   } finally {
@@ -4768,7 +4809,7 @@ function renderPortingJob(job) {
   const title = portingJobTitle(job);
 
   state.activity.port = active ? {
-    label: `${job.kind === "port" ? "Porting" : "Getting porting tools"}${job.kind === "port" && job.package ? " " + ((state.installed || []).find(g => g.package === job.package) || {}).title || "" : ""}`.trim(),
+    label: job.kind === "port" && job.package ? title : job.kind === "port" ? "Porting" : "Getting porting tools",
     percent, queued: job.status === "queued",
   } : null;
   renderShellStatus();
@@ -4843,13 +4884,27 @@ function notePortingJob(id) {
   pollPortingJob();
 }
 
+// A job as the server knows it (its `error` is why it failed). After a restart FrameLoad does not know it any more: then
+// it is what it was at the last look, and one that was not done has ended there.
+async function readPortingJob(id) {
+  const last = state.porting.job && state.porting.job.id === id ? state.porting.job : { id, kind: "port" };
+  try {
+    return await apiGet(`/api/porting/jobs/${encodeURIComponent(id)}`).catch(answerOf);
+  } catch (e) {
+    if (e.status !== 404) throw e;
+    return ["done", "error"].includes(last.status) ? last : { ...last, status: "error",
+      error: "FrameLoad was restarted before this was done. Start it again if it does not begin again by itself in a few minutes." };
+  }
+}
+
 async function pollPortingJob() {
   clearTimeout(state.porting.timer);
   const id = state.porting.jobId;
   if (!id) return;
   try {
-    const job = await apiGet(`/api/porting/jobs/${encodeURIComponent(id)}`).catch(answerOf);  // `error`: why a job failed
+    const job = await readPortingJob(id);
     if (state.porting.jobId !== id) return;  // another job took over while this answer was on its way
+    state.porting.job = job;
     renderPortingJob(job);
     if (job.status === "running" || job.status === "queued") {
       state.porting.watching = id;
@@ -4890,7 +4945,7 @@ async function pollPortingJob() {
   } catch (e) {
     const status = document.getElementById("porting-modal-status");
     if (status) status.textContent = `Could not read progress: ${e.message}`;
-    state.porting.watching = null;
+    if (state.porting.jobId === id) state.porting.timer = setTimeout(pollPortingJob, Math.max(3000, connection.wait));  // it goes on, or ends, meanwhile
   }
 }
 
@@ -5063,6 +5118,7 @@ async function loadAccess() {
             ${data.local ? `<button class="btn-secondary compact" onclick="removePairedDevice(${jsArg(d.id)})">Remove</button>` : ""}
           </div>`).join("")
       : `<p class="tuning-micro-note">No other device is paired.</p>`;
+    if (window.gamepadNav) window.gamepadNav.updateFocusables();
   } catch (e) {
     list.textContent = "";
   }
@@ -5762,6 +5818,7 @@ async function answerLink(install) {
       loadSteamStatus();
     }
   } catch (e) {
+    if (e.offline) state.link.answered.delete(link.id);  // asked again when it still waits
     showToast(e.message, "error");
   }
 }
@@ -6171,6 +6228,7 @@ function renderKeepAwake(st) {
   if (!badge || !text) return;
   document.getElementById("awake-busy").checked = st.while_busy !== false;
   document.getElementById("awake-off").style.display = st.manual ? "" : "none";
+  if (window.gamepadNav) window.gamepadNav.updateFocusables();  // Allow Sleep goes when it was pressed
   if (!st.available) {
     badge.textContent = "Not available";
     text.textContent = "This system has no sleep inhibitor (systemd-inhibit), so FrameLoad cannot keep it awake.";

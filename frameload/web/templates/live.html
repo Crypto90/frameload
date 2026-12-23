@@ -163,6 +163,7 @@
       set(k, v) { try { localStorage.setItem("frameload.live." + k, v); } catch (e) { /* private window */ } },
     };
     let session = 0, paused = false, link = null, retry = null, bytes = 0;  // link: ends the request of this session
+    let chosen = false;  // a quality was picked while the picture was paused: the next Play asks for it
     let wantSound = store.get("sound", "0") === "1";
     quality.value = store.get("quality", "720p");
     volume.value = store.get("volume", "1");
@@ -213,6 +214,7 @@
         resp = await fetch(`/api/live/stream?quality=${encodeURIComponent(store.get("quality", quality.value))}${choose ? "&switch=1" : ""}`, { cache: "no-store", signal });
       } catch (e) { return again(mine, "The headset is not reachable."); }
       if (mine !== session) return;
+      if (resp.status === 401) { location.reload(); return; }  // this device was removed: the page to pair it again
       if (!resp.ok) {
         let msg = `The live view could not start (${resp.status}).`;
         try { msg = (await resp.json()).error || msg; } catch (e) { /* not JSON */ }
@@ -320,7 +322,8 @@
         setLive(false);
         veilOn("Paused. The headset stops streaming when nobody watches.", false);
       } else {
-        connect();
+        connect(chosen);
+        chosen = false;
       }
     }
     function setSound(on) {
@@ -344,7 +347,7 @@
       if (video.volume > 0 && video.muted) setSound(true); else renderButtons();
     });
     liveBtn.addEventListener("click", () => { if (video.buffered.length) video.currentTime = video.buffered.end(video.buffered.length - 1) - 0.15; });
-    quality.addEventListener("change", () => { store.set("quality", quality.value); if (!paused) connect(true); });
+    quality.addEventListener("change", () => { store.set("quality", quality.value); if (paused) chosen = true; else connect(true); });
     $("lv-full").addEventListener("click", fullscreen);
     video.addEventListener("dblclick", fullscreen);
     document.addEventListener("keydown", e => {
