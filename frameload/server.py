@@ -759,8 +759,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 self.send_json({"error": "That code is wrong or has expired. Get a new one on the headset."},
                                status=HTTPStatus.FORBIDDEN)
                 return
-            cookie = f"{access.COOKIE_NAME}={token}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict"
-            self.send_json({"success": True}, headers={"Set-Cookie": cookie})
+            self.send_json({"success": True}, headers=session_cookie(token))
             return
         if "package" in body and not is_valid_package(body["package"]):
             self.send_json({"error": "Invalid package name"}, status=HTTPStatus.BAD_REQUEST)
@@ -1434,10 +1433,12 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             page = f.read()
         page = page.replace('data-skin="a" data-mode="light"', f'data-skin="{skin}" data-mode="{daylight}"', 1)
         page = page.replace('href="/static/css/skins/a.css"', f'href="/static/css/skins/{skin}.css"', 1)
+        headers = {}
         if not self.client_is_local():  # a paired PC or phone: it gets what only makes sense away from the headset
             page = page.replace('<html lang="en"', '<html lang="en" data-remote="1"', 1)
+            headers = session_cookie(self.session_token())  # its year starts again: a device in use stays paired
         body = page.encode("utf-8")
-        self.send_checked(f'"{hashlib.sha256(body).hexdigest()[:32]}"', lambda: body, "text/html; charset=utf-8")
+        self.send_checked(f'"{hashlib.sha256(body).hexdigest()[:32]}"', lambda: body, "text/html; charset=utf-8", headers)
 
     def discard_body(self, limit: int = 4 * 1024 * 1024) -> None:
         """Reads a refused request's body, so the client gets the answer rather than a reset
@@ -1473,14 +1474,16 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
         except (ConnectionError, TimeoutError):
             pass  # the client has gone
 
-    def send_checked(self, tag: str, read: Callable[[], bytes], content_type: str) -> None:
+    def send_checked(self, tag: str, read: Callable[[], bytes], content_type: str,
+                     headers: Optional[Dict[str, str]] = None) -> None:
         """A page or a file. The browser keeps it, but asks with every use whether tag is still the current one."""
         known = [t.strip().removeprefix("W/") for t in self.headers.get("If-None-Match", "").split(",")]
         if tag not in known:
-            self.send_body(read(), content_type, cache="no-cache", headers={"ETag": tag})
+            self.send_body(read(), content_type, cache="no-cache", headers={"ETag": tag, **(headers or {})})
             return
         self.send_response(HTTPStatus.NOT_MODIFIED)
-        self.send_header("ETag", tag)
+        for name, value in {"ETag": tag, **(headers or {})}.items():
+            self.send_header(name, value)
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
 
@@ -1577,6 +1580,10 @@ class FrameLoadHTTPServer(ThreadingHTTPServer):
         with self._remote_lock:
             self._remote.pop(request, None)
         super().shutdown_request(request)
+
+
+def session_cookie(token: str) -> Dict[str, str]:
+    return {"Set-Cookie": f"{access.COOKIE_NAME}={token}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict"}
 
 
 SKINS = ("a", "b", "c", "d", "e", "f")  # static/css/skins/<id>.css; "a" (Big Picture) is the default

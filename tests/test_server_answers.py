@@ -291,6 +291,16 @@ class TestCopies(ServerCase):
         self.assertEqual((status, b"pairing-code" in page), (200, True))  # a removed device gets the pairing page
         self.assertIn(b'data-remote="1"', self.request("GET", "/", {"If-None-Match": tag, **self.pair()}, address="127.0.0.2")[2])
 
+    def test_a_device_in_use_keeps_its_session(self):
+        device = self.pair()
+        _, headers, _ = self.request("GET", "/", device, address="127.0.0.2")
+        for known in ("", headers["ETag"]):
+            cookie = self.request("GET", "/", {"If-None-Match": known, **device}, address="127.0.0.2")[1]["Set-Cookie"]
+            self.assertEqual(cookie.split("; ")[0], device["Cookie"])
+            self.assertIn("Max-Age=31536000; HttpOnly; SameSite=Strict", cookie)
+        self.assertNotIn("Set-Cookie", self.request("GET", "/", device)[1])  # the headset needs none
+        self.assertNotIn("Set-Cookie", self.request("GET", "/", {"Cookie": device["Cookie"] + "x"}, address="127.0.0.2")[1])
+
     def test_a_placeholder_cover_is_not_kept(self):
         self.patch(server_module, "DATA_DIR", self.tmp)
         with patch("frameload.installer.artwork.ArtworkManager._fetch_cover_art", return_value=None):
