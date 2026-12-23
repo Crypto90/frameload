@@ -93,6 +93,11 @@ ONE_GAME_ROUTES = frozenset({
     "/api/reports/github/send",
 })
 
+# What a POST may only give as text. A number would be taken for one of this program's open files and closed after use:
+# the next connection then gets its place, and with it what the program writes there.
+TEXT_FIELDS = ("source_path", "apk_path", "obb_path", "device_id", "target_device_id", "task_id", "url", "title", "preset",
+               "mod_name", "mod_id", "target_subpath")
+
 _mirror_lock = threading.Lock()
 _mirror_instance: Optional[VrpMirror] = None
 _local_names: Optional[frozenset] = None
@@ -769,6 +774,10 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             return
         if not self.require_package(path, body):
             return
+        wrong = [key for key in TEXT_FIELDS if not isinstance(body.get(key), (str, type(None)))]
+        if wrong:
+            self.send_json({"error": f"{wrong[0]} has to be text"}, status=HTTPStatus.BAD_REQUEST)
+            return
 
         if path in ("/api/access/code", "/api/access/revoke", "/api/access/hosts"):
             # Only someone at the headset can let another device in or remove one, or trust another host name.
@@ -1193,7 +1202,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
         elif path == "/api/storage/moves/cancel":
             self.send_json({"success": MoveJobs.cancel(str(body.get("id", "")))})
         elif path == "/api/local/inspect":
-            source_path = body.get("source_path") or body.get("apk_path", "")
+            source_path = body.get("source_path") or body.get("apk_path") or ""
             try:
                 res = PackageLoader.inspect_source(source_path, **program_choices(body))
                 # Where the app is installed already: the form chooses that drive.
@@ -1203,7 +1212,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             except Exception as e:
                 self.send_json({"error": str(e)}, status=HTTPStatus.BAD_REQUEST)
         elif path == "/api/local/install":
-            source_path = body.get("source_path") or body.get("apk_path", "")
+            source_path = body.get("source_path") or body.get("apk_path") or ""
             title = body.get("title", "")
             obb_path = body.get("obb_path")
             # Unticked means "decide from the APK", not "force VR".
@@ -1315,7 +1324,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             except porting.PortingError as e:
                 self.send_json({"error": str(e)}, status=HTTPStatus.CONFLICT)
         elif path == "/api/system/protocol":
-            url = body.get("url", "")
+            url = body.get("url") or ""
             res = ProtocolHandler.handle_url(url)
             self.send_json(res)
         elif path == "/api/system/install_lepton":

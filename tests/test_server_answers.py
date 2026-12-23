@@ -183,6 +183,19 @@ class TestErrors(ServerCase):
             status, headers, body = self.request("GET", "/")
         self.assertEqual((status, headers["Content-Length"]), (500, str(len(body))))
 
+    def test_a_number_is_no_file(self):
+        """Python takes a number in place of a path for one of the program's open files, and closes it after use."""
+        with open(os.path.join(self.tmp, "server.log"), "w", encoding="utf-8") as log, \
+                patch("frameload.manager.mods.InstalledManager.get_game", return_value={"package": "com.a.b", "base": self.tmp}):
+            for path in ("/api/installed/mods/inject", "/api/local/inspect", "/api/local/install", "/api/system/protocol"):
+                for value in (log.fileno(), True, 1.5, [], {"a": 1}):
+                    for key in ("source_path", "apk_path", "obb_path", "url"):
+                        status, _, body = self.request("POST", path, body={"package": "com.a.b", key: value})
+                        self.assertEqual((status, json.loads(body)["error"]), (400, f"{key} has to be text"))
+            os.fstat(log.fileno())  # still open
+            for path in ("/api/local/inspect", "/api/local/install"):  # nothing chosen
+                self.assertEqual(self.request("POST", path, body={"source_path": None, "apk_path": None})[0], 400)
+
     def test_any_pairing_code_gets_an_answer(self):
         access.new_code()
         with patch("frameload.server.time.sleep"):
