@@ -1,6 +1,7 @@
 """What keeps a player's saves: moving, backing up, restoring and uninstalling games, and cards that come back
 under another path. `podman` is a stand-in script here that runs the commands it is given."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import contextlib
 import http.client
@@ -15,6 +16,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import types
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
@@ -27,7 +29,7 @@ from axml_builder import manifest, write_apk  # noqa: E402
 from frameload import cli, config  # noqa: E402
 from frameload.installer import placing  # noqa: E402
 from frameload.installer.lepton_quest import LeptonInstaller  # noqa: E402
-from frameload.manager import backup, installed, sessions, storage  # noqa: E402
+from frameload.manager import backup, guard, installed, sessions, storage  # noqa: E402
 from frameload.manager.backup import DamagedBackup, SaveBackupManager  # noqa: E402
 from frameload.manager.installed import InstalledManager  # noqa: E402
 from frameload.manager.launcher import GameLauncher  # noqa: E402
@@ -35,7 +37,7 @@ from frameload.manager.mods import ModManager  # noqa: E402
 from frameload.manager.storage import StorageManager  # noqa: E402
 from frameload.manager.tuning import TuningManager  # noqa: E402
 from frameload.manager.uninstaller import Uninstaller  # noqa: E402
-from frameload.system import fsutil, shortcuts, steam_session  # noqa: E402
+from frameload.system import fsutil, power, shortcuts, steam_session  # noqa: E402
 from frameload.system.steam_vdf import vdf_decode, vdf_encode  # noqa: E402
 
 PKG = "com.studio.game"
@@ -214,8 +216,8 @@ class TestMove(SavesCase):
         taken = os.path.join(self.card(), PKG)
         real = fsutil.unshare
 
-        def slow(args, timeout=3600):
-            result = real(args, timeout)
+        def slow(args, *rest, **how):
+            result = real(args, *rest, **how)
             if args[0] == "cp":
                 write(os.path.join(taken, "other"), "the other copy")
             return result
@@ -226,7 +228,7 @@ class TestMove(SavesCase):
         self.assertEqual(read(self.save_of(self.internal)), "level 9")
 
         shutil.rmtree(taken)
-        with patch("frameload.system.fsutil.tree_stats", side_effect=[(3, 30), (2, 20)]), self.assertRaises(OSError):
+        with patch("frameload.system.fsutil.tree_files", side_effect=[{"a": (3, 30)}, {}]), self.assertRaises(OSError):
             fsutil.move_tree(folder, taken)
         self.assertEqual(self.names(self.card()), [])
         self.assertTrue(os.path.isfile(self.save_of(self.internal)))
@@ -234,12 +236,12 @@ class TestMove(SavesCase):
     def test_a_copy_on_its_way_is_not_in_the_library(self):
         self.game(self.internal)
         seen = []
-        real = fsutil.tree_stats
+        real = fsutil.tree_files
 
         def look(path):
             seen.append(([g["anchor"] for g in InstalledManager.list_installed()], self.names(self.card())))
             return real(path)
-        with patch("frameload.system.fsutil.tree_stats", side_effect=look):
+        with patch("frameload.system.fsutil.tree_files", side_effect=look):
             StorageManager.move_game(PKG, "ext_SD")
         for anchors, names in seen:
             self.assertEqual(anchors, [os.path.join(self.internal, PKG)])
@@ -304,6 +306,8 @@ class TestMove(SavesCase):
 
                     def save(*args, **kwargs):
                         result = real(*args, **kwargs)
+                        if moment == "copied" and args[0][0] != "cp":
+                            return result  # the files are only looked at
                         threads.append(threading.Thread(
                             target=lambda: saved.append(TuningManager.save_game_tuning(PKG, change))))
                         threads[-1].start()
@@ -348,8 +352,8 @@ class TestMove(SavesCase):
         write(os.path.join(folder, ".launch_error"), "an earlier start")
         real = fsutil.unshare
 
-        def copy(args, timeout=3600):
-            result = real(args, timeout)
+        def copy(args, *rest, **how):
+            result = real(args, *rest, **how)
             if args[0] == "cp":  # the launcher of the game the move has just stopped
                 write(os.path.join(folder, ".session_end"), "1 2 137\n")
                 os.remove(os.path.join(folder, ".launch_error"))
@@ -369,6 +373,230 @@ class TestMove(SavesCase):
         new = os.path.join(self.card(), PKG)
         self.assertEqual(self.tiles(), [(f"{new}/launch.sh", 77)])
         self.assertNotIn("moved_from", json.loads(read(os.path.join(new, "deployment.json"))))
+
+
+    def test_the_original_goes_only_once_the_drive_has_the_copy(self):
+        folder = self.game(self.internal)
+        seen = []
+
+        @contextlib.contextmanager
+        def drive(where):
+            def flush():
+                seen.append((where, self.names(self.internal), [n.split("~")[0] for n in self.names(self.card())]))
+                if len(seen) in broken:
+                    raise OSError(5, "Input/output error")
+            yield flush
+        for broken in ({1}, {2}, set()):
+            seen.clear()
+            with patch.object(fsutil, "drive_writes", drive):
+                if broken:
+                    with self.assertRaisesRegex(OSError, "Input/output"):
+                        StorageManager.move_game(PKG, "ext_SD")
+                    self.assertEqual((read(self.save_of(self.internal)), self.names(self.card())), ("level 9", []))
+                else:
+                    StorageManager.move_game(PKG, "ext_SD")
+        # Once under the copy's own name, once more after it became the game; the original was there both times.
+        self.assertEqual(seen, [(self.card(), [PKG], [f".moving-{PKG}"]), (self.card(), [PKG], [PKG])])
+        self.assertFalse(os.path.exists(folder))
+
+    def test_a_drive_that_reports_an_error_is_one(self):
+        class Libc:
+            def syncfs(self, fd):
+                return -1
+        with fsutil.drive_writes(self.tmp) as flush:
+            flush()
+            with patch("ctypes.CDLL", return_value=Libc()), patch("ctypes.get_errno", return_value=5), \
+                    self.assertRaisesRegex(OSError, "could not store everything"):
+                flush()
+
+    def test_a_save_only_the_container_can_see_counts(self):
+        self.game(self.internal)
+        real = fsutil.unshare
+
+        def look(args, *rest, **how):
+            code, out = real(args, *rest, **how)
+            if args[0] == "find" and ".moving-" in args[1]:
+                entries = [e for e in out.split("\0") if "save.dat" not in e]
+                self.assertEqual(len(entries), out.count("\0"))
+                out = "\0".join(entries)
+            return code, out
+        with patch.object(fsutil, "unshare", look), patch.object(fsutil, "tree_stats", return_value=(1, 1)), \
+                self.assertRaisesRegex(OSError, "does not match the original"):
+            StorageManager.move_game(PKG, "ext_SD")
+        self.assertEqual((read(self.save_of(self.internal)), self.names(self.card())), ("level 9", []))
+
+    def test_the_game_cannot_be_started_while_it_is_moved(self):
+        folder = self.game(self.internal)
+        self.assertTrue(TuningManager.apply_tuning_to_game(PKG))  # its real launcher
+        real, starts = fsutil.unshare, []
+
+        def copy(args, *rest, **how):
+            if args[0] == "cp":
+                starts.append(subprocess.run(["bash", os.path.join(folder, "launch.sh")], capture_output=True, text=True))
+                starts.append(guard.running_games(guard.installed_games()))
+            return real(args, *rest, **how)
+        with patch.object(fsutil, "unshare", copy):
+            self.assertTrue(StorageManager.move_game(PKG, "ext_SD")["moved"])
+        self.assertEqual(starts[0].returncode, 1)
+        self.assertIn("moving this game to another drive", starts[0].stderr)
+        self.assertEqual(starts[1], [])  # nor does the freeze guard take it for a running game
+        self.assertEqual(read(os.path.join(self.card(), PKG, ".launch.lock")), "")
+
+    def test_a_move_to_a_folder_goes_to_a_drive_or_nowhere(self):
+        self.game(self.internal)
+        with self.assertRaisesRegex(ValueError, "internal .*ext_SD"):
+            StorageManager.move_game(PKG, self.tmp)
+        self.assertEqual(self.names(self.internal), [PKG])
+        res = StorageManager.move_game(PKG, os.path.join(self.media, "SD"))
+        self.assertEqual((res["to_device"], self.names(self.card())), ("ext_SD", [PKG]))
+
+    def test_private_saves_count_in_a_games_size(self):
+        folder = self.game(self.internal)
+        write(self.save_of(self.internal), "x" * 300_000)
+        with patch.object(storage, "get_dir_size", return_value=1000):  # what this user can see
+            game = StorageManager.get_storage_overview("internal")["games"][0]
+            self.assertGreaterEqual(game["saves_bytes"], 300_000)
+            self.assertGreater(game["total_bytes"], game["saves_bytes"] + game["app_bytes"])
+            self.assertGreaterEqual(StorageManager.move_targets(PKG)["size_bytes"], 300_000)
+            usage = shutil._ntuple_diskusage(10**9, 0, 200_000)
+            with patch("frameload.manager.storage.shutil.disk_usage", return_value=usage), \
+                    self.assertRaisesRegex(OSError, "Insufficient disk space"):
+                StorageManager.move_game(PKG, "ext_SD")
+        with patch.object(fsutil, "podman", return_value=None):
+            game = StorageManager.get_storage_overview("internal")["games"][0]
+        self.assertEqual(game["saves_bytes"], 300_000)
+        self.assertEqual(game["app_bytes"], os.path.getsize(os.path.join(folder, "lepton-app", "game.apk")))
+
+    def test_a_running_game_is_stopped_and_waited_for(self):
+        folder = self.game(self.internal)
+        lock = write(os.path.join(folder, ".launch.lock"), "")
+        # The launcher of a stopped game writes its last lines before it ends.
+        script = f"exec 9>>'{lock}'; flock 9; echo ready; read x; sleep 0.7; echo '1 2' >>'{folder}/.playtime'"
+        with subprocess.Popen(["bash", "-c", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as game:
+            game.stdout.readline()
+            with patch.object(GameLauncher, "stop", side_effect=lambda pkg, by: print("stop", file=game.stdin, flush=True)) as stop:
+                self.assertTrue(StorageManager.move_game(PKG, "ext_SD")["moved"])
+            stop.assert_called_once()
+        self.assertEqual(read(os.path.join(self.card(), PKG, ".playtime")), "1 2\n")
+
+        lock = os.path.join(self.card(), PKG, ".launch.lock")
+        with subprocess.Popen(["bash", "-c", f"exec 9>>'{lock}'; flock 9; echo ready; exec sleep 30"],
+                              stdout=subprocess.PIPE) as game, \
+                patch.object(storage, "STOP_WAIT", 0.3), patch.object(GameLauncher, "stop"):
+            game.stdout.readline()
+            with self.assertRaisesRegex(placing.GameRunning, "Close it, then try again"):
+                StorageManager.move_game(PKG, "internal")
+            game.kill()
+        self.assertEqual((self.names(self.internal), self.names(self.card())), ([], [PKG]))
+        self.assertFalse(os.path.exists(sessions._marker_path(PKG)))  # its session was not ended by FrameLoad
+
+    def test_a_copy_that_is_the_very_same_game_is_no_obstacle(self):
+        folder = self.game(self.internal)
+        twin = os.path.join(self.card(), PKG)
+        subprocess.run(["cp", "-a", folder, twin], check=True)
+        self.assertTrue(StorageManager.move_game(PKG, "ext_SD")["moved"])
+        self.assertEqual((self.names(self.internal), self.names(self.card())), ([], [PKG]))
+        # One with another save is somebody's, or a newer one.
+        subprocess.run(["cp", "-a", twin, folder], check=True)
+        write(self.save_of(self.internal), "level 10")
+        dep = json.loads(read(os.path.join(folder, "deployment.json")))
+        self.assertEqual(InstalledManager.get_game(PKG)["anchor"], twin, dep)
+        with self.assertRaisesRegex(FileExistsError, "Rename that folder"):
+            StorageManager.move_game(PKG, "internal")
+        self.assertEqual(read(self.save_of(self.internal)), "level 10")
+
+
+class TestMoveJobs(SavesCase):
+    """Moves the dashboard starts: they run on by themselves and say how far they are."""
+
+    def setUp(self):
+        super().setUp()
+        self.other_drive()
+        p = patch.object(storage.MoveJobs, "_jobs", {})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def slowly(self, steps=3):
+        """cp takes some seconds, in which the drive fills up."""
+        real, free = fsutil.unshare, [10**9]
+
+        def unshare(args, timeout=3600, tick=None):
+            if args[0] == "cp":
+                for _ in range(steps):
+                    free[0] -= 5000
+                    tick()
+                    self.seen.append((storage.MoveJobs.all()[-1], power.busy_reason()))
+                    self.gate.wait(5)
+            return real(args, timeout, tick)
+        def stat(path):
+            return types.SimpleNamespace(f_bfree=free[0], f_bavail=free[0], f_blocks=10**12, f_ffree=1, f_frsize=1)
+        self.seen, self.gate = [], threading.Event()
+        for p in (patch.object(fsutil, "unshare", unshare), patch("frameload.system.fsutil.os.statvfs", stat)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def wait(self, job):
+        for _ in range(100):
+            now = next(j for j in storage.MoveJobs.all() if j["id"] == job["id"])
+            if not now["running"]:
+                return now
+            time.sleep(0.05)
+        self.fail(f"still running: {now}")
+
+    def test_progress_and_result(self):
+        self.game(self.internal)
+        self.slowly()
+        self.gate.set()
+        job = storage.MoveJobs.start([PKG], "ext_SD")
+        self.assertEqual((job["target_name"], job["running"]), ("microSD Card (SD)", True))
+        done = self.wait(job)
+        self.assertEqual((done["percent"], done["result"]["success"], done["result"]["moved_count"]), (100, True, 1))
+        percents = [j["percent"] for j, _ in self.seen]
+        self.assertEqual(percents, sorted(percents))
+        self.assertTrue(0 < percents[0] < percents[-1] <= 95, percents)
+        self.assertEqual((self.seen[0][0]["title"], self.seen[0][0]["step"], self.seen[0][1]), ("Game", "copying", "Moving Game"))
+        self.assertEqual(power.busy_reason(), "")  # the headset may sleep again
+        self.assertEqual(storage.MoveJobs.running(), [])
+
+    def test_canceling_leaves_the_game_where_it_was(self):
+        self.game(self.internal)
+        self.game(self.internal, "com.studio.two")
+        self.slowly()
+        job = storage.MoveJobs.start([PKG, "com.studio.two"], "ext_SD")
+        for _ in range(100):
+            if self.seen:
+                break
+            time.sleep(0.05)
+        self.assertEqual(storage.MoveJobs.running(), ["Game"])
+        self.assertTrue(storage.MoveJobs.cancel(job["id"]))
+        self.gate.set()
+        done = self.wait(job)
+        self.assertEqual((done["result"]["canceled"], done["result"]["success"], done["result"]["moved_count"]), (True, False, 0))
+        self.assertEqual((self.names(self.internal), self.names(self.card())), ([PKG, "com.studio.two"], []))
+        self.assertFalse(storage.MoveJobs.cancel(job["id"]))
+
+    def test_no_time_limit_but_one_for_standing_still(self):
+        self.game(self.internal)
+        self.assertIsNone(self.reached(0))
+        self.assertIn("Nothing could be written to the drive for 15 minutes", self.reached(1000))
+        self.assertEqual(read(self.save_of(self.internal)), "level 9")
+
+    def reached(self, wait):
+        """What a copy says that stands still for `wait` seconds after two hours of work."""
+        clock, free = [0.0], [10**9]
+        with patch("frameload.system.fsutil.os.statvfs",
+                   lambda path: types.SimpleNamespace(f_bfree=free[0], f_ffree=1, f_frsize=1)), \
+                patch("frameload.system.fsutil.time.monotonic", lambda: clock[0]):
+            tick = fsutil._watch_copy(self.tmp, lambda step, written: None)
+            for _ in range(8):
+                clock[0] += 880
+                free[0] -= 1
+                tick()
+            clock[0] += wait
+            try:
+                return tick()
+            except OSError as e:
+                return str(e)
 
 
 class TestBackup(SavesCase):
@@ -435,6 +663,7 @@ class TestBackup(SavesCase):
         res = SaveBackupManager.backup_saves(PKG)
         self.assertEqual(self.archives(), sorted([res["filename"], f"{PKG}_save_x_save_20260101_000000.tar.gz.part"]))
 
+    @patch.object(backup, "KEEP_ALL", 0)  # the ones of the last days stay in any case
     def test_automatic_backups_never_push_out_the_good_ones(self):
         good = [SaveBackupManager.backup_before_change(PKG)["filename"] for _ in range(3)]
         os.environ["FAKE_TAR"] = "cut"
@@ -453,6 +682,7 @@ class TestBackup(SavesCase):
         newest = SaveBackupManager.backup_before_change(PKG)["filename"]  # the ones that lack files go first
         self.assertEqual(self.archives(), good[1:] + [newest])
 
+    @patch.object(backup, "KEEP_ALL", 0)
     def test_an_index_of_an_older_version(self):
         old = [f"{PKG}_save_2026010{i}_000000.tar.gz" for i in range(1, 4)]
         for name in old:
@@ -584,6 +814,17 @@ class TestUninstall(SavesCase):
         res = Uninstaller.uninstall(PKG)
         self.assertFalse(res["success"])
         self.assertIn("not a folder but a file", res["error"])
+
+    def test_a_podman_that_hangs_does_not_hold_it_up_for_ever(self):
+        folder, real = self.game(self.internal, appid=4242), subprocess.run
+
+        def run(cmd, **kwargs):
+            if cmd[:2] == ["podman", "kill"]:
+                raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+            return real(cmd, **kwargs)
+        with patch("subprocess.run", side_effect=run):
+            self.assertTrue(Uninstaller.uninstall(PKG)["success"])
+        self.assertFalse(os.path.exists(folder))
 
     def test_a_steam_list_that_cannot_be_written_does_not_hide_that_the_game_is_gone(self):
         folder = self.game(self.card())
@@ -903,7 +1144,7 @@ class TestTwoFolders(SavesCase):
                     self.assertEqual(self.names(library), [PKG])
 
     def test_saves_that_cannot_be_looked_at_or_were_put_back_are_not_given_up(self):
-        real = installed._files
+        real = installed.tree_files
         for library, other, _ in self.libraries():
             for case in ("private", "put back"):
                 with self.subTest(library=library, case=case):
@@ -915,7 +1156,7 @@ class TestTwoFolders(SavesCase):
                     if case == "put back":
                         write(self.save_of(library), "level 7 (from a friend)")
                         os.utime(self.save_of(library), (1_600_000_000, 1_600_000_000))
-                    hidden = patch.object(installed, "_files", lambda f: None if f == folder else real(f)) \
+                    hidden = patch.object(installed, "tree_files", lambda f: None if f == folder else real(f)) \
                         if case == "private" else contextlib.nullcontext()
                     with hidden:
                         StorageManager.repair_returned_games()
@@ -1236,6 +1477,14 @@ class TestRoutes(SavesCase):
         finally:
             conn.close()
 
+    def get(self, path):
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=20)
+        try:
+            conn.request("GET", path)
+            return json.loads(conn.getresponse().read())
+        finally:
+            conn.close()
+
     def test_a_busy_game_answers_409_with_a_message(self):
         self.game(self.internal)
         with fsutil.game_change(PKG, "moved"):
@@ -1250,6 +1499,36 @@ class TestRoutes(SavesCase):
         status, body = self.post("/api/installed/backup", {"package": PKG})
         self.assertEqual((status, body["complete"]), (200, True))
 
+    def test_the_dashboard_starts_a_move_and_asks_how_far_it_is(self):
+        self.game(self.internal)
+        real, go = fsutil.move_tree, threading.Event()
+
+        def slow(src, dst, live, hold, report, ready):
+            report("copying", 5000)
+            go.wait(10)
+            return real(src, dst, live, hold, report, ready)
+        with patch.object(fsutil, "move_tree", slow), patch.object(storage.MoveJobs, "_jobs", {}):
+            status, answer = self.post("/api/storage/move", {"package": PKG, "target_device_id": "ext_SD", "background": True})
+            self.assertEqual((status, answer["job"]["packages"]), (200, [PKG]))
+            for _ in range(100):
+                move = self.get("/api/storage/moves")["moves"][0]
+                if move["step"] == "copying":
+                    break
+                time.sleep(0.05)
+            self.assertEqual((move["title"], move["written"], move["running"]), ("Game", 5000, True))
+            self.assertTrue(0 < move["percent"] < 95)
+            # Updating FrameLoad restarts it, which would end the move.
+            self.assertIn("Game is being moved", self.post("/api/updates/app", {})[1]["error"])
+            self.assertEqual(self.post("/api/storage/moves/cancel", {"id": "x"})[1], {"success": False})
+            self.assertEqual(self.post("/api/storage/batch-move", {"packages": [PKG], "target_device_id": "nowhere", "background": True})[0], 500)
+            go.set()
+            for _ in range(100):
+                move = self.get("/api/storage/moves")["moves"][0]
+                if not move["running"]:
+                    break
+                time.sleep(0.05)
+        self.assertEqual((move["result"]["success"], move["percent"], self.names(self.card())), (True, 100, [PKG]))
+
     def test_the_storage_tab_says_which_drive_it_shows(self):
         folder = self.game(self.internal)
         shutil.copytree(folder, os.path.join(self.card(), PKG))
@@ -1261,7 +1540,7 @@ class TestRoutes(SavesCase):
         self.assertEqual((status, body["uninstalled_count"]), (200, 1))
         self.assertEqual((self.names(self.card()), self.names(self.internal)), ([], [PKG]))
         with open(os.path.join(os.path.dirname(HERE), "frameload", "web", "static", "js", "app.js"), encoding="utf-8") as f:
-            self.assertEqual(f.read().count("device_id: state.storage.activeDeviceId })"), 2)
+            self.assertEqual(f.read().count("device_id: shownDriveId() })"), 2)
 
 
 if __name__ == "__main__":

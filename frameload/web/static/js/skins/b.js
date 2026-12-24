@@ -45,7 +45,6 @@
   function roundButton(ctx, game) {
     const pkg = ctx.arg(game.package);
     const name = ctx.esc(game.title || game.package);
-    const l = level(game);
     if (game.is_running) {
       // A running VR game can play behind Steam's menu and this window: Show brings it in front.
       const show = game.is_vr
@@ -57,13 +56,8 @@
     const update = ctx.updateFor(game)
       ? `<button type="button" class="sp-round update" aria-label="Update ${name}" title="${ctx.esc(ctx.updateTitle(game))}" onclick="event.stopPropagation(); updateGame(${pkg})">${ctx.icon("update")}</button>`
       : "";
-    if (l === "blocked") return update;
-    if (l === "needs_port" && game.kind === "quest") {
-      const fn = game.port_failed ? "portGame" : "launchGame";
-      const label = game.port_failed ? "Port again" : "Port and play";
-      return `<button type="button" class="sp-round" aria-label="${label}: ${name}" title="${label}" onclick="event.stopPropagation(); ${fn}(${pkg})">${ctx.icon("port")}</button>${update}`;
-    }
-    return `<button type="button" class="sp-round" aria-label="Play ${name}" title="Play" onclick="event.stopPropagation(); launchGame(${pkg})">${ctx.icon("play")}</button>${update}`;
+    const start = ctx.start(game);
+    return `<button type="button" class="sp-round" aria-label="${ctx.esc(start.label)} ${name}" title="${ctx.esc(start.title || start.label)}" onclick="event.stopPropagation(); ${start.press}">${ctx.icon(start.icon)}</button>${update}`;
   }
 
   function cardHtml(ctx, game) {
@@ -77,9 +71,8 @@
     // the app's icon read cleanly on top of it.
     const banner = ctx.esc(ctx.art(game, "banner"));
     return `
-      <div class="sp-card" role="button" tabindex="0" data-sp-key="card:${ctx.esc(game.package)}"
-           aria-label="${title}" onclick="openGameModal(${pkg}, 'installed')"
-           onkeydown="if (event.target === this && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); this.click(); }">
+      <div class="sp-card" role="button" tabindex="0" data-nav-key="card:${ctx.esc(game.package)}"
+           aria-label="${title}" onclick="openGameModal(${pkg}, 'installed')">
         <img class="sp-card-art" src="${ctx.esc(ctx.art(game, "hero"))}" alt="" draggable="false" decoding="async"
              data-fallback="${banner}">
         <span class="sp-card-icon"><img src="${ctx.esc(ctx.art(game, "icon"))}" alt="" draggable="false" decoding="async"
@@ -97,7 +90,7 @@
     const apk = ctx.esc(ctx.art(game, "apk_icon"));
     const c = ctx.community(game);
     return `
-      <button type="button" class="sp-app" data-sp-key="app:${ctx.esc(game.package)}"
+      <button type="button" class="sp-app" data-nav-key="app:${ctx.esc(game.package)}"
               aria-label="${title}, ${kind}${p ? `, ${p.say}` : ""}${c ? `, compatibility list: ${ctx.esc(c.label)}` : ""}"
               title="${title}${c ? ` · ${ctx.esc(c.label)}` : ""}"
               onclick="openGameModal(${pkg}, 'installed')">
@@ -137,7 +130,7 @@
             ? (n ? `<small class="sp-alert">${n}</small>` : "")
             : `<small>${n}</small>`;
           return `<button type="button" class="${filter === id ? "on" : ""}" aria-pressed="${filter === id}"
-                    data-sp-key="seg:${id}" onclick="SpatialLook.filter('${id}')">${label}${count}</button>`;
+                    data-nav-key="tool-filter:${id}" onclick="SpatialLook.filter('${id}')">${label}${count}</button>`;
         }).join("")}
       </div>`;
   }
@@ -151,18 +144,14 @@
       <div class="sp-none">
         <h3>No ${what} here</h3>
         <p>${text}</p>
-        <div class="empty-actions"><button type="button" class="btn-secondary" onclick="SpatialLook.filter('all')">Show Everything</button></div>
+        <div class="empty-actions"><button type="button" class="btn-secondary" data-nav-key="tool-filter:all" onclick="SpatialLook.filter('all')">Show Everything</button></div>
       </div>`;
   }
 
   function library(ctx) {
-    const root = ctx.root;
-    const nav = window.gamepadNav;
-    const held = nav && nav.focusedElement && root.contains(nav.focusedElement) ? nav.focusedElement.dataset.spKey : null;
-
     const shown = ctx.games.filter(g => inFilter(ctx, g, filter));
     const recent = filter === "all" ? ctx.recent : [];
-    root.innerHTML = `
+    ctx.root.innerHTML = `
       ${headHtml(ctx)}
       ${segHtml(ctx)}
       ${recent.length ? `
@@ -170,15 +159,6 @@
         <div class="sp-continue">${recent.map(g => cardHtml(ctx, g)).join("")}</div>
         <h3 class="sp-label">All games and apps</h3>` : ""}
       ${shown.length ? `<div class="sp-grid">${shown.map(g => appHtml(ctx, g)).join("")}</div>` : noneHtml(filter)}`;
-
-    // A re-render (running state, artwork) keeps the controller on the same tile.
-    if (held && nav) {
-      const again = root.querySelector(`[data-sp-key="${CSS.escape(held)}"]`);
-      if (again) {
-        nav.focusedElement = again;
-        again.classList.add("gamepad-focused");
-      }
-    }
   }
 
   function empty(ctx) {
@@ -197,17 +177,8 @@
   window.SpatialLook = {
     filter(id) {
       if (!FILTERS.some(([f]) => f === id)) return;
-      const nav = window.gamepadNav;
-      const root = document.getElementById("library-view");
-      const fromSeg = (nav && nav.focusedElement && root && root.contains(nav.focusedElement)) ||
-                      (root && root.contains(document.activeElement));
       filter = id;
       renderInstalledGrid();
-      if (!fromSeg || !root) return;
-      const btn = root.querySelector(`[data-sp-key="seg:${id}"]`);
-      if (!btn) return;
-      if (nav) nav.setFocus(btn);
-      else btn.focus({ preventScroll: true });
     },
   };
 

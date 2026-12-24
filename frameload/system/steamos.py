@@ -10,7 +10,13 @@ import shutil
 import subprocess
 from typing import Any, Dict, List, Optional, Tuple
 
+try:
+    import tomllib
+except ImportError:  # Python before 3.11
+    tomllib = None  # type: ignore[assignment]
+
 from ..config import ANCHOR_DIR, HOME, STEAM_DIR
+from .fsutil import write_file
 
 LEPTON_APPID = "3029110"
 CONTAINERS_CONF = os.path.join(HOME, ".config/containers/containers.conf")
@@ -133,39 +139,40 @@ def proton_status() -> Dict[str, Any]:
     }
 
 
-def ensure_host_podman_fixes() -> List[str]:
-    """Prevent rootless podman leaking kernel session keyrings per container start."""
-    changed = []
+def ensure_host_podman_fixes(strict: bool = False) -> List[str]:
+    """Prevents rootless podman from leaking a kernel session keyring per container start (keyring = false in
+    containers.conf). Runs when the server starts and from System's button, which wants the reason (strict) when it
+    does not work."""
+    try:
+        return _turn_keyring_off()
+    except (OSError, ValueError) as e:
+        message = f"{CONTAINERS_CONF} was left as it is, because keyring = false could not be added to it: {e}"
+        if strict:
+            raise ValueError(message) from e
+        print(f"[FrameLoad] {message}")
+        return []
+
+
+def _turn_keyring_off() -> List[str]:
     text = ""
     if os.path.exists(CONTAINERS_CONF):
-        try:
-            with open(CONTAINERS_CONF, "r", encoding="utf-8") as f:
-                text = f.read()
-        except OSError:
-            pass
+        with open(CONTAINERS_CONF, "r", encoding="utf-8", newline="") as f:
+            text = f.read()
+    if re.search(r"^\s*keyring\s*=", text, re.M):
+        return []
 
-    if not re.search(r"^\s*keyring\s*=", text, re.M):
-        note = "# FrameLoad: prevent rootless podman keyring exhaustion leak on Lepton\n"
-        if re.search(r"^\[containers\]\s*$", text, re.M):
-            text = re.sub(
-                r"^\[containers\]\s*$",
-                "[containers]\n" + note + "keyring = false",
-                text,
-                count=1,
-                flags=re.M
-            )
-        else:
-            sep = "\n" if text and not text.endswith("\n") else ""
-            text = text + sep + "[containers]\n" + note + "keyring = false\n"
-
-        os.makedirs(os.path.dirname(CONTAINERS_CONF), exist_ok=True)
-        try:
-            with open(CONTAINERS_CONF, "w", encoding="utf-8") as f:
-                f.write(text)
-            changed.append("podman keyring=false configured")
-        except OSError as e:
-            print(f"[FrameLoad] Could not write containers.conf: {e}")
-    return changed
+    lines = "# FrameLoad: prevent rootless podman keyring exhaustion leak on Lepton\nkeyring = false\n"
+    table = re.search(r"^[ \t]*\[[ \t]*containers[ \t]*\][ \t]*(#.*)?(\r?\n|$)", text, re.M)
+    if table:
+        head = text[:table.end()]
+        text = head + ("" if head.endswith("\n") else "\n") + lines + text[table.end():]
+    else:
+        text += ("" if not text or text.endswith("\n") else "\n") + "[containers]\n" + lines
+    if tomllib:
+        tomllib.loads(text)  # podman starts no game with a containers.conf that is not valid
+    os.makedirs(os.path.dirname(CONTAINERS_CONF), exist_ok=True)
+    write_file(CONTAINERS_CONF, text.encode("utf-8"))
+    return ["podman keyring=false configured"]
 
 
 def battery_state() -> Optional[Dict[str, Any]]:
@@ -252,8 +259,6 @@ def get_system_summary() -> Dict[str, Any]:
         "proton": proton_status(),
         "battery": battery_state(),
         "storage": storage_info(),
-        # Lepton's containers run under rootless podman; nothing to fix on a machine without it.
-        "host_fixes": ensure_host_podman_fixes() if shutil.which("podman") else [],
     }
 
 

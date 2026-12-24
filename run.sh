@@ -62,11 +62,15 @@ start_daemon_if_needed() {
         return 0
     fi
 
-    # Try starting via systemd user service first
-    if systemctl --user is-enabled frameload.service >/dev/null 2>&1; then
+    # Try starting via systemd user service first (it is always on port 5050)
+    if [[ "$PORT" == 5050 ]] && systemctl --user is-enabled frameload.service >/dev/null 2>&1; then
         systemctl --user start frameload.service 2>/dev/null || true
-        for _ in {1..6}; do
+        # It can take a while after a start of the headset. A second server would take its port, so this waits as long
+        # as the service runs or is being started, up to 20 seconds.
+        local until=$((SECONDS + 20))
+        while (( SECONDS < until )); do
             if is_server_alive; then return 0; fi
+            [[ "$(systemctl --user is-active frameload.service 2>/dev/null)" =~ ^(active|activating)$ ]] || break
             sleep 0.5
         done
     fi
@@ -74,7 +78,12 @@ start_daemon_if_needed() {
     # Fallback: start direct background process
     stop_own_server
 
-    nohup /usr/bin/python3 -m frameload.cli serve --host 0.0.0.0 --port "$PORT" > "$LOG_FILE" 2>&1 &
+    # What the runs before it wrote stays: it says why the server stopped (System > FrameLoad Log, applog.py).
+    if [[ "$(stat -c %s "$LOG_FILE" 2>/dev/null || echo 0)" -gt 2000000 ]]; then
+        mv -f "$LOG_FILE" "$LOG_FILE.1" || true
+    fi
+    printf -- '--- FrameLoad starts: %s ---\n' "$(date '+%F %T')" 2>/dev/null >> "$LOG_FILE" || true
+    nohup /usr/bin/python3 -m frameload.cli serve --host 0.0.0.0 --port "$PORT" >> "$LOG_FILE" 2>&1 &
     echo $! > "$PID_FILE"
 
     for _ in {1..12}; do

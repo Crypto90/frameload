@@ -1,12 +1,15 @@
 """Porting through FramePort's command line, migration of old installs, and the self-test."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import http.client
+import errno
 import json
 import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.parse
@@ -174,6 +177,21 @@ class TestPorting(LibraryTestCase):
             porting.track_progress(quiet, "  converting...")
         self.assertEqual(quiet["progress"], 82.0)
 
+    def test_a_long_queue_forgets_no_job_that_is_not_done(self):
+        porting.PortingJobs._jobs.clear()
+        self.addCleanup(porting.PortingJobs._jobs.clear)
+        go_on = threading.Event()
+        self.addCleanup(go_on.set)
+        ids = [porting.PortingJobs.start("port", lambda log: go_on.wait(20), package=f"x.y{n}", queue=True)["id"] for n in range(15)]
+        self.assertEqual([i for i in ids if not porting.PortingJobs.get(i)], [])
+        self.assertEqual(porting.PortingJobs.active_id(), next(i for i in ids if porting.PortingJobs.get(i)["status"] == "running"))
+        go_on.set()
+        deadline = time.time() + 10
+        while porting.PortingJobs.active() and time.time() < deadline:
+            time.sleep(0.02)
+        porting.PortingJobs.start("port", lambda log: None, package="x.z", queue=True)
+        self.assertLessEqual(len(porting.PortingJobs._jobs), 11)  # the ended ones do go
+
     def test_jobs_run_in_background_and_one_at_a_time(self):
         pkg = "com.studio.job"
         self.install_unported(pkg)
@@ -201,6 +219,26 @@ class TestPorting(LibraryTestCase):
             time.sleep(0.05)
         self.assertEqual(current["status"], "error")
         self.assertIn("not an installed Quest game", current["error"])
+
+
+class TestTimeLimit(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("bash"), "needs bash")
+    def test_what_the_command_started_ends_with_it(self):
+        """FramePort starts Java. One that hangs kept every other game from being ported until FrameLoad was restarted."""
+        lines, begin = [], time.monotonic()
+        code, out = porting._run(["bash", "-c", "sleep 20 & echo $!; wait"], lines.append, 1)
+        self.assertLess(time.monotonic() - begin, 10)
+        self.assertNotEqual(code, 0)
+        for _ in range(50):
+            try:
+                with open(f"/proc/{int(out)}/stat", encoding="utf-8") as f:
+                    if ") Z " in f.read():
+                        break
+            except OSError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("it still runs")
 
 
 class TestInstallWithoutCompiler(unittest.TestCase):
@@ -386,8 +424,11 @@ class TestAutomaticPorting(LibraryTestCase):
             self.assertEqual(self.wait(job)["status"], "error")
             self.assertEqual(porting.PortingJobs.last_error("setup"), "no network")
             self.assertIsNone(porting.background_maintenance())  # waits before the next attempt
-            porting._save_state(last_attempt=0)
-            self.assertIsNotNone(porting.background_maintenance())
+            for noted in (0, time.time() + 365 * 86400):  # long ago, or by a clock that was wrong
+                porting._save_state(last_attempt=noted)
+                job = porting.background_maintenance()
+                self.assertIsNotNone(job, noted)
+                self.wait(job)
 
     def test_newer_frameport_release_is_picked_up(self):
         porting.setup(lambda line: None)
@@ -403,6 +444,16 @@ class TestAutomaticPorting(LibraryTestCase):
                 self.assertEqual(job["kind"], "update")
                 self.wait(job)
         self.assertEqual(updated, [("https://example.org/new.whl", "v10.0.0")])
+
+    def test_a_frameport_without_the_loading_screen_fix_is_updated_soon(self):
+        porting.setup(lambda line: None)
+        porting._save_state(last_update_check=porting.time.time() - 7 * 3600)
+        for version, checks in (("1.4.2", 0), ("1.4.0", 1)):
+            with patch("frameload.system.steamos.is_steam_frame", return_value=True), \
+                    patch.object(porting, "status", return_value={"installed": True, "tools_ready": True, "managed": True, "version": version}), \
+                    patch.object(porting, "latest_wheel", side_effect=OSError("no network")) as latest:
+                self.assertIsNone(porting.background_maintenance())
+                self.assertEqual(latest.call_count, checks, version)
 
     def test_games_already_in_the_library_are_ported_in_the_background(self):
         porting.setup(lambda line: None)
@@ -558,6 +609,23 @@ class TestAutomaticPorting(LibraryTestCase):
         self.assertEqual(InstalledManager.get_game("com.studio.later")["compat"]["level"], "needs_port")
 
 
+class TestPortAfterAnUpdate(LibraryTestCase):
+    def test_an_updated_game_is_ported_from_its_new_version(self):
+        """The untouched APK of the version before is still there then."""
+        porting.setup(lambda line: None)
+        pkg = "com.studio.updated"
+        for version in (1, 2):
+            apk = write_apk(os.path.join(self.tmp, f"{version}.apk"), manifest(pkg, version_code=version, categories=(VR,)),
+                            libs=["libOVRPlugin.so", "libunity.so"])
+            LeptonInstaller.install_quest_game(pkg, "Game", apk, target_anchor=self.anchor_root)
+            for _ in range(2):  # the second time from the untouched APK that was kept
+                porting.port_installed_game(pkg, lambda line: None)
+                dep = InstalledManager.get_game(pkg)
+                self.assertEqual((dep["version_code"], dep["framebridge"]), (str(version), True))
+                with open(self.path(pkg, "unported.apk"), "rb") as kept, open(apk, "rb") as new:
+                    self.assertEqual(kept.read(), new.read())
+
+
 class TestMigration(LibraryTestCase):
     def make_legacy(self, pkg):
         self.install_unported(pkg)
@@ -673,17 +741,123 @@ class TestMigration(LibraryTestCase):
         self.assertFalse(os.path.exists(os.path.join(wrong_base, "install_txt.json")))
         self.assertEqual(json.loads(read_text(os.path.join(owner_base, "install_txt.json")))["package"], owner)
 
+    def left_release(self, pkg, files, code):
+        """A release an old version left in its data folder. Returns (data folder, the release's OBB folder)."""
+        data = os.path.join(self.tmp, "data")
+        folder = os.path.join(data, f"Left v{code}+1 -VRP", f"Left v{code}+1 -VRP", pkg)
+        for name, text in files.items():
+            write_text(os.path.join(folder, name), text)
+        return data, folder
+
+    def migrate(self, data):
+        with patch.object(migrate, "DATA_DIR", data):
+            return migrate.migrate_installs()
+
     def test_obb_already_in_place_is_left_alone(self):
         pkg = "com.studio.hasobb"
         base = self.make_legacy(pkg)
         code = InstalledManager.get_game(pkg)["version_code"]
-        data = os.path.join(self.tmp, "data")
-        release = os.path.join(data, f"Has v{code}+1 -VRP", f"Has v{code}+1 -VRP", pkg, "main.9.x.obb")
-        write_text(release, "obb")
-        with patch.object(migrate, "DATA_DIR", data):
-            migrate.migrate_installs()
+        data, release = self.left_release(pkg, {f"main.3.{pkg}.obb": "another file than the player's"}, code)
+        self.migrate(data)
         self.assertEqual(os.listdir(os.path.join(base, "lepton-app", "obb")), [f"main.3.{pkg}.obb"])
-        self.assertTrue(os.path.isfile(release))
+        self.assertEqual(read_text(os.path.join(base, "lepton-app", "obb", f"main.3.{pkg}.obb")), "obb")
+        self.assertTrue(os.path.isfile(os.path.join(release, f"main.3.{pkg}.obb")))
+
+    def test_restoring_obb_files_goes_on_after_it_was_cut_off(self):
+        """As FrameLoad up to v1.6.1 left it on a card: marked as done, one file whole, one cut off, one missing."""
+        pkg = "com.studio.cutoff"
+        self.install_unported(pkg)
+        edit_json(self.path(pkg, "deployment.json"), lambda dep: dep.update(layout_version=14))
+        obb = self.path(pkg, "lepton-app", "obb")
+        whole = {f"main.1.{pkg}.obb": "m" * 5000, f"patch.1.{pkg}.obb": "p" * 5000, os.path.join("files", "a.bin"): "a"}
+        write_text(os.path.join(obb, f"main.1.{pkg}.obb"), whole[f"main.1.{pkg}.obb"])
+        write_text(os.path.join(obb, f"patch.1.{pkg}.obb"), "p" * 1234)
+        data, release = self.left_release(pkg, {n: d for n, d in whole.items() if not n.startswith("main")},
+                                          InstalledManager.get_game(pkg)["version_code"])
+
+        def found():
+            return {os.path.relpath(os.path.join(root, n), obb): read_text(os.path.join(root, n))
+                    for root, _, names in os.walk(obb) for n in names}
+
+        # The card is another drive, and full now: nothing half-copied stays, and it is not marked as done.
+        def across(src, dst):
+            if os.path.dirname(src).startswith(release):
+                raise OSError(errno.EXDEV, "Invalid cross-device link")
+            return replace(src, dst)
+
+        def full(src, dst):
+            write_text(dst, "half")
+            raise OSError(errno.ENOSPC, "No space left on device")
+        replace, before = os.replace, found()
+        with patch("os.replace", across), patch.object(migrate.shutil, "copy2", full):
+            self.assertIn("No space left", self.migrate(data)[pkg][0])
+        self.assertEqual(found(), before)
+        self.assertEqual(InstalledManager.get_game(pkg)["layout_version"], 14)
+        with patch("os.replace", across):
+            self.assertIn("installed 2 OBB", self.migrate(data)[pkg][0])
+        self.assertEqual(found(), whole)
+        self.assertFalse(os.path.exists(os.path.dirname(release)))
+        self.assertEqual(self.migrate(data), {})
+
+    def test_a_second_copy_of_the_obb_files_goes(self):
+        """What "adb push <package> /sdcard/Android/obb/<package>" of an install.txt left up to v1.6.1."""
+        pkg = "com.studio.twice"
+        base = self.make_legacy(pkg)
+        obb = os.path.join(base, "lepton-app", "obb")
+        for name, inside in ((f"main.3.{pkg}.obb", "obb"), ("mine.bin", "changed")):
+            write_text(os.path.join(obb, name), "obb")
+            write_text(os.path.join(obb, pkg, name), inside)
+        self.migrate(self.tmp)
+        self.assertEqual(sorted(os.listdir(obb)), [pkg, f"main.3.{pkg}.obb", "mine.bin"])
+        self.assertEqual(os.listdir(os.path.join(obb, pkg)), ["mine.bin"])  # not the same: kept
+
+    def test_the_version_comes_from_the_apk(self):
+        """v1.2.x to v1.3.1 could not read a manifest and noted version 1 for every game."""
+        pkg = "com.studio.wrongversion"
+        self.install_unported(pkg)
+        write_apk(self.path(pkg, "lepton-app", "game.apk"), manifest(pkg, version_code=57, categories=(VR,)))
+        edit_json(self.path(pkg, "deployment.json"),
+                  lambda dep: dep.update(layout_version=3, version_code="1", version_name="1.0", apk_size=1, engine="?"))
+        shutil.rmtree(self.path(pkg, "lepton-app", "obb"))
+        data, _ = self.left_release(pkg, {f"main.57.{pkg}.obb": "obb"}, "57")
+        report = self.migrate(data)[pkg]
+        dep = InstalledManager.get_game(pkg)
+        self.assertEqual((dep["version_code"], dep["apk_size"]),
+                         ("57", os.path.getsize(self.path(pkg, "lepton-app", "game.apk"))))
+        self.assertNotEqual(dep["engine"], "?")
+        self.assertTrue(any("(code 57)" in line for line in report), report)
+        self.assertEqual(os.listdir(self.path(pkg, "lepton-app", "obb")), [f"main.57.{pkg}.obb"])  # its own release
+
+    def test_obb_files_of_older_versions_go_only_where_it_is_certain(self):
+        def migrated(code, names):
+            pkg = f"com.studio.v{code}"
+            write_apk(os.path.join(self.tmp, "v.apk"), manifest(pkg, version_code=code, categories=(VR,)))
+            LeptonInstaller.install_quest_game(pkg, "Game", os.path.join(self.tmp, "v.apk"), target_anchor=self.anchor_root)
+            edit_json(self.path(pkg, "deployment.json"), lambda dep: dep.update(layout_version=15))
+            for name in names:
+                write_text(self.path(pkg, "lepton-app", "obb", name.replace("PKG", pkg)), "obb")
+            self.migrate(self.tmp)
+            return sorted(n.replace(pkg, "PKG") for n in os.listdir(self.path(pkg, "lepton-app", "obb")))
+
+        own = ["Audio_en.obb", "main.2.com.other.obb", "main.old.PKG.obb"]
+        self.assertEqual(migrated(3, [*own, "main.1.PKG.obb", "main.2.PKG.obb", "main.3.PKG.obb", "patch.2.PKG.obb"]),
+                         [*own[:2], "main.3.PKG.obb", own[2], "patch.2.PKG.obb"])
+        # The version before was installed again, or the numbers are not the app's: which are used is not certain.
+        for code, names in ((4, ["main.4.PKG.obb", "main.5.PKG.obb"]), (90, ["main.1.PKG.obb", "main.2.PKG.obb"])):
+            self.assertEqual(migrated(code, names), names)
+
+    def test_a_game_that_could_not_be_migrated_is_tried_again_and_named(self):
+        pkg = "com.studio.full"
+        base = self.make_legacy(pkg)
+        with patch.object(LeptonInstaller, "write_launcher", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+            migrate.migrate_installs()
+        self.assertIn("LEPTON_SPOOF_MODEL", read_text(os.path.join(base, "launch.sh")))
+        games = {c["name"]: c for c in doctor.run_checks()["checks"]}["Installed games"]
+        self.assertEqual(games["state"], "warn")
+        self.assertIn("Quest Game ([Errno 28] No space left on device). Close them, check the free space", games["detail"])
+        migrate.migrate_installs()  # the next start, with room again
+        self.assertIn("STEAM_COMPAT_INSTALL_PATH", read_text(os.path.join(base, "launch.sh")))
+        self.assertNotIn("up to date", {c["name"]: c for c in doctor.run_checks()["checks"]}["Installed games"]["detail"])
 
 
 class TestDoctor(LibraryTestCase):
@@ -701,6 +875,18 @@ class TestDoctor(LibraryTestCase):
         self.assertIn("on_frame", report)
         text = doctor.format_report(report)
         self.assertEqual(len(text.splitlines()), len(report["checks"]))
+
+    def test_it_names_the_games_with_frameloads_own_older_adapter(self):
+        def fixes(version, build, old=()):
+            with patch.object(porting, "status", return_value={"installed": True, "tools_ready": True, "version": version, "limited": ""}), \
+                    patch("frameload.installer.framebridge_patch.find_build", return_value=build), \
+                    patch.object(porting, "note_old_adapters", return_value=list(old)):
+                return next(c for c in doctor.run_checks()["checks"] if c["name"] == "FrameBridge fixes")
+        self.assertIn("framebridge-1.4.0-p2", fixes("1.4.0", {"tag": "framebridge-1.4.0-p2"})["detail"])
+        self.assertIn("updates it by itself", fixes("1.4.0", None)["detail"])
+        check = fixes("1.4.2", None, ["Swords", "Moss"])
+        self.assertEqual(check["state"], "ok")
+        self.assertIn("Swords, Moss. If one crashes while it loads, press Port Again", check["detail"])
 
 
 if __name__ == "__main__":

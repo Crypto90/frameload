@@ -1,5 +1,6 @@
 """Dashboard wording and small UI behaviour: names that exist, drive badges, the Move dialog, hints."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import json
 import os
@@ -108,6 +109,7 @@ class TestStorageTab(unittest.TestCase):
                            ("escapeHtml", "jsArg", "driveIcon", "DRIVE_TYPE_ICONS", "renderStorageDrives"))
         script += f"""
 const els = {{ "storage-drives-list": {{ innerHTML: "" }} }};
+var window = {{}};
 var document = {{ getElementById: (id) => els[id] || null }};
 renderStorageDrives({json.dumps(devices)}, null);
 process.stdout.write(els["storage-drives-list"].innerHTML);
@@ -123,6 +125,9 @@ process.stdout.write(els["storage-drives-list"].innerHTML);
         self.assertNotIn("SSD", html)
         # A drive name with an apostrophe still selects its drive.
         self.assertIn("selectStorageDrive(&quot;ext_Nico&#39;s_SD&quot;)", html)
+        # A controller and the keyboard reach a drive, and find it again after a redraw.
+        self.assertEqual(html.count('role="button" tabindex="0" aria-pressed="false"'), 3)
+        self.assertIn('data-nav-key="drive:ext_Nico&#39;s_SD"', html)
 
 
 class TestGamePage(unittest.TestCase):
@@ -300,6 +305,78 @@ process.stdout.write(JSON.stringify(opened));
         self.assertEqual(json.loads(run_node(script)), ["game", "starting", "free", ["a.game", True], ["b.game", True]])
 
 
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class TestInstallForm(unittest.TestCase):
+    """The name and the 2D tick the form fills in belong to one file."""
+
+    def run_form(self, steps):
+        app = read(WEB, "static", "js", "app.js")
+        script = """
+const fields = {}, sent = [], files = {
+  "/two.apk": { title: "Notes", is_vr: false, source_type: "apk", package_name: "org.notes" },
+  "/vr.apk": { title: "Neon Drift", is_vr: true, source_type: "apk", package_name: "com.neon" },
+  "/bundle.xapk": { title: "Bundle", is_vr: null, source_type: "archive", package_name: "com.bundle" },
+};
+let submit, works = true;
+const field = id => fields[id] = fields[id] || { value: "", checked: false, style: {}, dataset: {}, options: [] };
+const form = { addEventListener: (_, f) => { submit = f; },
+               reset: () => { field("sideload-apk-path").value = field("sideload-title").value = ""; field("sideload-flat").checked = false; } };
+const document = { getElementById: id => id === "sideload-form" ? form : field(id) };
+const window = {}, state = { porting: {} };
+const showToast = () => {}, formatBytes = String, renderCompatNotice = () => {}, selectSideloadDrive = () => {};
+const loadSteamStatus = () => {}, loadInstalled = () => {}, loadStorageOverview = () => {};
+const renderSideloadChoices = () => {}, sideloadChoices = () => ({});
+const no = message => Object.assign(new Error(message), { status: 200, data: { success: false, error: message } });
+const apiPost = async (url, body) => {
+  if (url.endsWith("inspect")) {
+    const inspection = files[body.source_path];
+    if (!inspection) throw no("damaged");
+    return { success: true, inspection };
+  }
+  sent.push([body.source_path, body.title, body.force_flat]);
+  if (!works) throw no("it is running");
+  return { success: true };
+};
+""" + re.search(r"^let sideloadFilled = .*$", app, re.M).group(0) + "\n" + "\n".join(
+            declaration(app, name) for name in ("fillSideloadForm", "inspectSideloadPath", "setupSideloadForm")) + """
+const pick = async path => { field("sideload-apk-path").value = path; await inspectSideloadPath(); };
+const shown = () => [field("sideload-title").value, field("sideload-flat").checked];
+const install = () => submit({ preventDefault() {} });
+setupSideloadForm();
+(async () => { const out = [];
+""" + steps + """
+  console.log(JSON.stringify(out)); })();
+"""
+        return json.loads(run_node(script))
+
+    def test_another_file_gets_its_own_name_and_tick(self):
+        self.assertEqual(self.run_form("""
+  await pick("/two.apk"); out.push(shown());
+  works = false; await install();  // it fails, and the form stays as it is
+  await pick("/vr.apk"); out.push(shown());
+  await pick("/two.apk"); await pick("/bundle.xapk"); out.push(shown());
+  field("sideload-title").value = "Mine"; field("sideload-flat").checked = true;
+  await pick("/bundle.xapk"); out.push(shown());  // Inspect pressed again: what the player changed stays
+  await pick("/vr.apk"); out.push(shown());
+  works = true; await install(); await pick("/two.apk"); out.push(shown());
+"""), [["Notes", True], ["Neon Drift", False], ["Bundle", False], ["Mine", True], ["Neon Drift", False], ["Notes", True]])
+
+    def test_what_was_filled_in_before_the_first_look_stays(self):
+        self.assertEqual(self.run_form("""
+  field("sideload-title").value = "Mine"; field("sideload-flat").checked = true;
+  await pick("/vr.apk"); out.push(shown());
+"""), [["Mine", True]])
+
+    def test_a_path_typed_over_the_inspected_one(self):
+        self.assertEqual(self.run_form("""
+  await pick("/two.apk"); field("sideload-apk-path").value = "/vr.apk"; await install();
+  await pick("/two.apk"); await pick("/damaged.apk"); field("sideload-title").value = "Mine"; await install();
+  field("sideload-apk-path").value = "/x.apk"; field("sideload-flat").checked = true; await install();
+  await pick("/two.apk"); await install();
+  out.push(...sent);
+"""), [["/vr.apk", "", False], ["/damaged.apk", "Mine", False], ["/x.apk", "", True], ["/two.apk", "Notes", True]])
+
+
 class TestSettingsThatWereNotSaved(unittest.TestCase):
     """A full drive, or a drive that is gone: the player is told that the choice was not kept."""
 
@@ -314,6 +391,8 @@ const els = {}, toasts = [], posts = [];
 var window = {}, document = { getElementById: (id) => els[id] = els[id] || element() };
 let answer;
 async function apiPost(url, data) { posts.push([url, data.device_id]); return answer(); }
+function openDialog() {}
+function closeDialog() {}
 function showToast(text, type) { toasts.push([text, type]); }
 async function choose(asDefault, server) {
   answer = server; toasts.length = posts.length = 0;
@@ -326,7 +405,7 @@ async function choose(asDefault, server) {
 (async () => process.stdout.write(JSON.stringify([
   await choose(true, () => ({ success: true })),
   await choose(true, () => { throw new Error("The drive is full, so this was not saved."); }),
-  await choose(true, () => ({ success: false, error: "That drive is not connected." })),
+  await choose(true, () => { throw new Error("That drive is not connected."); }),
   await choose(false, () => { throw new Error("not asked"); }),
 ])))();
 """
@@ -360,6 +439,45 @@ const osk = { updateUI() {}, """ + switch + """ };
         self.assertEqual((before, enabled, stored), (1, False, {"frameload_osk_auto": "false"}))  # it works here all the same
         self.assertEqual(toasts[1:], [["The keyboard setting is kept on this device only. The drive is full, so this was not saved.",
                                        "warning"]])
+
+
+class TestWhoIsAsking(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_the_pairing_code_on_the_headset(self):
+        """It goes when it was used or has expired, and says who entered wrong ones."""
+        watch = declaration(read(WEB, "static", "js", "app.js"), "watchPairingCode")
+        script = """
+const parts = {}, out = [];
+const document = { getElementById: id => parts[id] };
+const clearInterval = () => { ended = true; };
+const state = { accessTimer: 1 };
+let ended, reloads, answer;
+const loadAccess = () => { reloads += 1; };
+async function apiGet(url) { if (!answer) throw new Error(url); return answer; }
+""" + watch + """
+(async () => {
+  for (answer of [null, { active: true, withdrawn: "", refused: [] }, { active: true, withdrawn: "", refused: ["192.168.1.66"] },
+                  { active: false, withdrawn: "", refused: [] }, { active: false, withdrawn: "192.168.1.9", refused: ["192.168.1.9"] }]) {
+    for (const id of ["access-code", "access-code-note", "access-code-left", "access-code-box"]) parts[id] = { textContent: "123456", style: { display: "block" } };
+    ended = false; reloads = 0;
+    await watchPairingCode();
+    out.push([ended, reloads, parts["access-code-box"].style.display, parts["access-code"].textContent, parts["access-code-note"].textContent]);
+  }
+  process.stdout.write(JSON.stringify(out));
+})();
+"""
+        lost, waiting, refused, used, withdrawn = json.loads(run_node(script))
+        self.assertEqual((lost, waiting), ([False, 0, "block", "123456", "123456"],) * 2)
+        self.assertEqual(refused[:4], [False, 0, "block", "123456"])
+        self.assertRegex(refused[4], r"192\.168\.1\.66.*others can still use")
+        self.assertEqual(used[:3], [True, 1, "none"])
+        self.assertEqual(withdrawn[:4], [True, 1, "block", ""])
+        self.assertRegex(withdrawn[4], r"192\.168\.1\.9.*no longer works")
+
+    def test_an_install_link_says_who_chose_its_name(self):
+        page = read(WEB, "templates", "index.html")
+        dialog = page[page.index('id="link-modal"'):]
+        self.assertIn("The name above was chosen by whoever made the link.", dialog[:dialog.index("answerLink(true)")])
 
 
 if __name__ == "__main__":

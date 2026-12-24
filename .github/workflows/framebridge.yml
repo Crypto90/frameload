@@ -1,11 +1,13 @@
 name: Build patched FrameBridge
 
-# FrameLoad's patches to FramePort's FrameBridge adapter (native/framebridge), built for every FramePort release:
+# FrameLoad's patches to FramePort's FrameBridge adapter (native/framebridge), built for the FramePort releases they are
+# for (native/framebridge/PATCHES):
 # * daily (and by hand): FramePort's latest release, when no build of it with the current PATCH_REVISION exists;
 # * a pushed tag framebridge-<FramePort version>-p<revision>: that version.
-# Each build is a prerelease framebridge-<version>-p<revision> holding the adapters, SHA256SUMS and
-# ORIGINAL_SHA256SUMS. FrameLoad on the headset (installer/framebridge_patch.py) looks up the newest one for the
-# FramePort it runs. A failed scheduled run means the patches no longer apply: GitHub mails the repository owner.
+# Each build is a prerelease framebridge-<version>-p<revision> holding the adapters, SHA256SUMS, ORIGINAL_SHA256SUMS and
+# FramePort's licence. FrameLoad on the headset (installer/framebridge_patch.py) looks up the newest one for the
+# FramePort it runs. A version that no patch is for is a green run that builds nothing. A failed scheduled run means that
+# a patch does not apply to a version it is named for: GitHub mails the repository owner.
 on:
   schedule:
     - cron: '17 5 * * *'
@@ -15,15 +17,23 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  # Runs FramePort's build code and the tools it downloads, so this job has no right to change this repository.
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      build: ${{ steps.which.outputs.build }}
+      version: ${{ steps.which.outputs.version }}
+      tag: ${{ steps.which.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
@@ -32,40 +42,75 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          rev="$(cat native/framebridge/PATCH_REVISION)"
           if [[ "$GITHUB_REF" == refs/tags/framebridge-* ]]; then
-            tag="${GITHUB_REF#refs/tags/}"
+            tag="$GITHUB_REF_NAME"
             version="${tag#framebridge-}"; version="${version%-p*}"
           else
-            version="$(curl -fsSL https://api.github.com/repos/spoopyghosty0/frameport/releases/latest | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"].lstrip("vV"))')"
-            tag="framebridge-${version}-p${rev}"
+            version="$(gh api repos/spoopyghosty0/frameport/releases/latest --jq '.tag_name | ltrimstr("v")')"
+            tag="framebridge-${version}-p$(cat native/framebridge/PATCH_REVISION)"
           fi
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "$tag exists already"; echo "skip=1" >> "$GITHUB_OUTPUT"
+          if ! [[ "$version" =~ ^[0-9]+(\.[0-9]+)*$ && "$tag" =~ ^framebridge-[0-9.]+-p[0-9]+$ ]]; then
+            echo "::error::Not a version and tag this can build: ${version@Q}, ${tag@Q}"
+            exit 1
+          fi
+          patches="$(native/framebridge/build.sh --patches "$version")"
+          if [[ -z "$patches" ]]; then
+            echo "::notice::FramePort $version: no patches apply to this version. Nothing to build."
+          elif gh release view "$tag" >/dev/null 2>&1; then
+            echo "::notice::$tag exists already. Nothing to build."
+          else
+            echo "Building $tag with $patches"
+            echo "build=1" >> "$GITHUB_OUTPUT"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Cache the NDK and shader tools
-        if: steps.which.outputs.skip != '1'
-        uses: actions/cache@v4
+        if: steps.which.outputs.build == '1'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/framebridge-cache
           key: framebridge-ndk-r27c
 
       - name: Build
-        if: steps.which.outputs.skip != '1'
+        if: steps.which.outputs.build == '1'
         env:
           FRAMEBRIDGE_CACHE: /tmp/framebridge-cache
-        run: native/framebridge/build.sh "$PWD/framebridge-out" "${{ steps.which.outputs.version }}"
+          VERSION: ${{ steps.which.outputs.version }}
+        run: native/framebridge/build.sh "$PWD/framebridge-out" "$VERSION"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.which.outputs.build == '1'
+        with:
+          name: framebridge
+          path: framebridge-out/
+          if-no-files-found: error
+
+  # Only uploads those files: nothing of the build may ever run here.
+  publish:
+    needs: build
+    if: needs.build.outputs.build == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: framebridge
+          path: framebridge-out
 
       - name: Publish
-        if: steps.which.outputs.skip != '1'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+          TAG: ${{ needs.build.outputs.tag }}
         run: |
-          tag="${{ steps.which.outputs.tag }}"
-          gh release create "$tag" framebridge-out/* --target "$GITHUB_SHA" \
-            --title "FrameBridge adapter for FrameLoad ($tag)" \
-            --notes "FramePort ${{ steps.which.outputs.version }}'s FrameBridge adapter with FrameLoad's patches (native/framebridge at $GITHUB_SHA). Not a FrameLoad release: FrameLoad downloads it by itself." \
-            --prerelease
+          cd framebridge-out
+          gh release create "$TAG" libopenxr_loader_generic-arm64-v8a.so libopenxr_loader_generic-armeabi-v7a.so \
+            SHA256SUMS ORIGINAL_SHA256SUMS LICENSE THIRD_PARTY_NOTICES.md --target "$GITHUB_SHA" --prerelease \
+            --title "FrameBridge adapter for FrameLoad ($TAG)" \
+            --notes "FramePort $VERSION's FrameBridge adapter with FrameLoad's patches. Not a FrameLoad release: FrameLoad downloads it by itself.
+
+          License: GPL-3.0 (LICENSE, THIRD_PARTY_NOTICES.md). Source: https://github.com/spoopyghosty0/frameport/tree/v$VERSION with the patches in https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA/native/framebridge"

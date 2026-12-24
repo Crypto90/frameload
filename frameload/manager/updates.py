@@ -4,21 +4,27 @@ and automated update checks for installed VR titles via the VRP mirror.
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
+import glob
 import hashlib
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import tarfile
+import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from typing import Any, Dict, List, Optional
 
 from .. import __version__
 from ..catalog.downloader import Downloader
 from ..catalog.vrp_mirror import VrpMirror
-from ..config import CACHE_DIR, HOME
 from .installed import InstalledManager
 
 GITHUB_API_BASE = "https://api.github.com"
@@ -29,7 +35,9 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fil
 
 # GitHub allows 60 anonymous API requests an hour per address; the dashboard asks far more often.
 CHECK_INTERVAL = 6 * 3600
+RETRY_INTERVAL = 300  # after a check that did not work
 _check_cache: Dict[str, Any] = {"time": 0.0, "data": None}
+_updating = threading.Lock()
 
 
 def _fetch(url: str, timeout: int = 60) -> bytes:
@@ -60,6 +68,12 @@ def local_changes() -> List[str]:
     return files
 
 
+def _version_code(value: Any) -> Optional[int]:
+    """An app's version code as a number, None when there is none."""
+    text = str(value or "").strip()
+    return int(text) if re.fullmatch(r"[0-9]+", text) else None
+
+
 def expected_sha256(sums_text: str, filename: str) -> str:
     """The checksum SHA256SUMS lists for filename, '' if it is not listed."""
     for line in sums_text.splitlines():
@@ -85,6 +99,79 @@ def safe_extract(archive: str, dest: str) -> None:
             tar.extractall(dest_real)
 
 
+class NotPutBack(RuntimeError):
+    """An update failed half-way, and not every old file could be moved back. The message is for the player."""
+
+
+def _put_back() -> None:
+    """Undoes what an update that was cut off (an empty battery) left half-way, as install.sh does: a file it had moved
+    out without putting the new one in its place may be the only copy."""
+    for work in glob.glob(os.path.join(glob.escape(ROOT_DIR), ".frameload-update.??????")):
+        old = os.path.join(work, "old")
+        for name in os.listdir(old) if os.path.isdir(old) else ():
+            if not os.path.lexists(os.path.join(ROOT_DIR, name)):
+                os.rename(os.path.join(old, name), os.path.join(ROOT_DIR, name))
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _install_release(tarball_url: str, sums_url: str) -> None:
+    """Puts a release into ROOT_DIR the way install.sh does: it is downloaded, checked and unpacked beside the installed
+    files, and only a complete one takes their place, so nothing of the old version stays in the program's folder. Other
+    files in ROOT_DIR stay. Raises with the installed version as it was."""
+    filename = tarball_url.rsplit("/", 1)[-1]
+    wanted = expected_sha256(_fetch(sums_url, 30).decode("utf-8", errors="replace"), filename)
+    if not wanted:
+        raise RuntimeError(f"SHA256SUMS does not list {filename}")
+    _put_back()
+    work = os.path.join(ROOT_DIR, f".frameload-update.{uuid.uuid4().hex[:6]}")  # a name install.sh knows, too
+    new, old, archive = (os.path.join(work, name) for name in ("new", "old", "release.tar.gz"))
+    try:
+        os.makedirs(new)
+        os.mkdir(old)
+        digest = hashlib.sha256()
+        req = urllib.request.Request(tarball_url, headers={"User-Agent": f"FrameLoad-Updater/{__version__}"})
+        with urllib.request.urlopen(req, timeout=60) as resp, open(archive, "wb") as f:
+            for block in iter(lambda: resp.read(1024 * 1024), b""):
+                digest.update(block)
+                f.write(block)
+        if digest.hexdigest() != wanted:
+            raise RuntimeError("The downloaded update does not match its checksum")
+        safe_extract(archive, new)
+        for name in ("frameload/__init__.py", "frameload/cli.py", "install.sh", "run.sh"):
+            if not os.path.isfile(os.path.join(new, name)) or not os.path.getsize(os.path.join(new, name)):
+                raise RuntimeError(f"The download is not complete ({name} is missing)")
+        with contextlib.suppress(OSError, subprocess.SubprocessError):  # on the drive before an old file goes
+            subprocess.run(["sync", "-f", work], capture_output=True, timeout=60)
+        _swap(new, old)
+        shutil.rmtree(old, ignore_errors=True)
+    finally:
+        if not os.path.isdir(old) or not os.listdir(old):  # else it holds what could not be put back
+            shutil.rmtree(work, ignore_errors=True)
+
+
+def _swap(new: str, old: str) -> None:
+    """Moves everything in new into ROOT_DIR, the program first, and what was there into old. When one step fails, all of
+    it goes back."""
+    placed: List[str] = []
+    try:
+        for name in ["frameload", *sorted(set(os.listdir(new)) - {"frameload"})]:
+            here = os.path.join(ROOT_DIR, name)
+            if os.path.lexists(here):
+                os.rename(here, os.path.join(old, name))
+            os.rename(os.path.join(new, name), here)
+            placed.append(name)
+    except OSError as e:
+        try:
+            for name in placed:
+                os.rename(os.path.join(ROOT_DIR, name), os.path.join(new, name))
+            for name in os.listdir(old):
+                os.rename(os.path.join(old, name), os.path.join(ROOT_DIR, name))
+        except OSError:
+            raise NotPutBack(f"The new files could not be put into {ROOT_DIR} ({e}), and some old ones are still in {old}. "
+                             "Run FrameLoad's install command from the README in Desktop Mode to repair it.") from e
+        raise
+
+
 def parse_version(v_str: str) -> tuple[int, ...]:
     """Extracts numeric tuple from version string e.g. 'v1.0.1' -> (1, 0, 1)."""
     clean = v_str.strip().lstrip("vV").split("-")[0].split("+")[0]
@@ -102,11 +189,13 @@ def parse_version(v_str: str) -> tuple[int, ...]:
 class UpdateManager:
     @staticmethod
     def check_app_update(force: bool = False) -> Dict[str, Any]:
-        """Checks GitHub releases and git remote for FrameLoad application updates.
+        """Checks GitHub for a newer FrameLoad release. A git install gets releases too, not every commit on main.
 
-        The answer is reused for six hours unless force is set (the user pressed Check)."""
-        if not force and _check_cache["data"] and time.time() - _check_cache["time"] < CHECK_INTERVAL:
-            return dict(_check_cache["data"])
+        The answer is reused for six hours unless force is set (the user pressed Check). One with "error" says that
+        GitHub could not be asked ("checked" is False then): it is asked again after five minutes."""
+        known = _check_cache["data"]
+        if not force and known and time.time() - _check_cache["time"] < (RETRY_INTERVAL if known.get("error") else CHECK_INTERVAL):
+            return dict(known)
         result = UpdateManager._check_app_update_now()
         _check_cache.update(time=time.time(), data=result)
         return dict(result)
@@ -116,7 +205,7 @@ class UpdateManager:
         current_version = __version__
         cur_tuple = parse_version(current_version)
 
-        is_git = os.path.isdir(os.path.join(ROOT_DIR, ".git"))
+        is_git = os.path.exists(os.path.join(ROOT_DIR, ".git"))  # a file in a second working tree (git worktree)
         has_update = False
         latest_tag = f"v{current_version}"
         release_name = f"FrameLoad {latest_tag}"
@@ -124,9 +213,8 @@ class UpdateManager:
         published_at = ""
         download_url = ""
         checksums_url = ""
-        commits_behind = 0
+        error = ""  # why GitHub did not say anything, for the player
 
-        # 1. Query GitHub Releases API
         api_url = f"{GITHUB_API_BASE}/repos/{REPO_OWNER}/{REPO_NAME}/releases/latest"
         try:
             req = urllib.request.Request(
@@ -154,34 +242,11 @@ class UpdateManager:
                         elif asset.get("name", "") == "SHA256SUMS":
                             checksums_url = asset.get("browser_download_url", "")
         except urllib.error.HTTPError as e:
-            if e.code != 404:
+            if e.code != 404:  # 404: nothing has been released yet
                 print(f"[FrameLoad] Could not check GitHub releases: {e}")
+                error = f"GitHub answered with an error (HTTP {e.code})."
         except Exception as e:
-            pass
-
-        # 2. If running from Git, check if remote main has newer commits
-        if is_git:
-            try:
-                # Fetch remote heads silently
-                subprocess.run(
-                    ["git", "fetch", "--quiet", "origin", "main"],
-                    cwd=ROOT_DIR,
-                    capture_output=True,
-                    timeout=5
-                )
-                res = subprocess.run(
-                    ["git", "rev-list", "--count", "HEAD..origin/main"],
-                    cwd=ROOT_DIR,
-                    capture_output=True,
-                    text=True,
-                    timeout=5
-                )
-                if res.returncode == 0:
-                    commits_behind = int(res.stdout.strip() or 0)
-                    if commits_behind > 0:
-                        has_update = True
-            except Exception:
-                pass
+            error = f"GitHub could not be reached: {getattr(e, 'reason', None) or e}"
 
         return {
             "has_update": has_update,
@@ -194,7 +259,8 @@ class UpdateManager:
             "download_url": download_url,
             "checksums_url": checksums_url,
             "is_git": is_git,
-            "commits_behind": commits_behind,
+            "checked": not error,
+            "error": error,
         }
 
     @staticmethod
@@ -208,42 +274,23 @@ class UpdateManager:
 
         for inst in installed:
             pkg = inst.get("package", "")
+            # Only the same app: another one with the same title would be installed beside it.
             catalog_game = mirror.games_by_pkg.get(pkg)
-
-            # Fallback to name search if package key doesn't match directly
-            if not catalog_game:
-                title_lower = inst.get("title", "").lower().strip()
-                for cg in mirror.games:
-                    if cg.name.lower().strip() == title_lower:
-                        catalog_game = cg
-                        break
-
-            if not catalog_game:
+            if not catalog_game or catalog_game.package_name != pkg:
                 continue
 
-            installed_time = inst.get("installed_time", 0)
-            catalog_updated = catalog_game.last_updated or ""
-
-            # Check if catalog has newer version
-            # If release_name or version_code differs or update date is newer
-            has_game_update = False
-
-            # If version code exists and differs
             inst_ver = inst.get("version_code") or inst.get("settings", {}).get("version_code", "")
             cat_ver = catalog_game.version_code
-
-            if cat_ver and inst_ver and cat_ver != inst_ver:
-                has_game_update = True
-
-            # If installed before catalog update timestamp
-            if not has_game_update and catalog_updated:
+            catalog_updated = catalog_game.last_updated or ""
+            installed_code, listed_code = _version_code(inst_ver), _version_code(cat_ver)
+            if installed_code is not None and listed_code is not None:
+                has_game_update = listed_code > installed_code
+            else:  # only the dates can tell
                 try:
-                    import time
-                    cat_ts = time.mktime(time.strptime(catalog_updated, "%Y-%m-%d"))
-                    if cat_ts > installed_time:
-                        has_game_update = True
-                except Exception:
-                    pass
+                    listed = time.mktime(time.strptime(catalog_updated, "%Y-%m-%d"))
+                    has_game_update = listed > inst.get("installed_time", 0) > 0
+                except (ValueError, OverflowError):
+                    has_game_update = False
 
             if has_game_update:
                 updates_available.append({
@@ -266,58 +313,71 @@ class UpdateManager:
     @staticmethod
     def perform_app_update() -> Dict[str, Any]:
         """Performs a 1-click update of FrameLoad and reconfigures shortcuts & systemd."""
-        is_git = os.path.isdir(os.path.join(ROOT_DIR, ".git"))
+        busy = {"success": False, "error": "FrameLoad is being updated already."}
+        if not _updating.acquire(blocking=False):
+            return busy
+        folder = -1
+        try:
+            with contextlib.suppress(OSError):  # install.sh in a terminal locks the folder, too
+                folder = os.open(ROOT_DIR, os.O_RDONLY)
+                try:
+                    fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return busy
+            return UpdateManager._perform_app_update()
+        finally:
+            if folder >= 0:
+                os.close(folder)
+            _updating.release()
 
+    @staticmethod
+    def _perform_app_update() -> Dict[str, Any]:
+        is_git = os.path.exists(os.path.join(ROOT_DIR, ".git"))
+        status = UpdateManager.check_app_update(force=True)
+        tag = str(status.get("latest_tag", ""))
+
+        if not status.get("checked"):
+            return {"success": False, "error": "GitHub could not be asked for the latest release. Nothing was changed. "
+                                               "Check the network, then try again."}
         if is_git:
             # 1. Update via git pull. Local edits belong to whoever made them: they are named, never stashed.
-            try:
-                res = _git(["pull", "--ff-only", "origin", "main"])
-            except Exception as e:
-                return {"success": False, "error": f"Git update failed: {e}"}
-            update_log = (res.stdout + res.stderr).strip()
-            if res.returncode != 0:
-                # Nothing was pulled: install.sh and the restart are skipped too.
-                changed = local_changes()
-                if changed and "would be overwritten" in update_log:
-                    names = ", ".join(changed[:8]) + (f" and {len(changed) - 8} more" if len(changed) > 8 else "")
-                    error = (f"Local changes in {ROOT_DIR} block the update: {names}. "
-                             "Commit or undo them, then update again.")
-                else:
-                    reason = "\n".join(line for line in update_log.splitlines()
-                                       if line.startswith(("fatal:", "error:"))) or update_log
-                    error = f"git pull failed: {reason[:500] or f'exit code {res.returncode}'}"
-                return {"success": False, "error": error, "details": update_log, "local_changes": changed}
+            update_log = f"FrameLoad {status['current_version']} is the newest release."
+            if status["has_update"]:
+                if shutil.disk_usage(ROOT_DIR).free < 50 * 1024 * 1024:
+                    # git replaces the files one by one: it would stop half-way, and then refuse every other update.
+                    return {"success": False, "error": "The drive is almost full. Nothing was changed. Free at least 50 MB "
+                                                       "under Storage, then update again."}
+                try:
+                    res = _git(["pull", "--ff-only", "origin", f"refs/tags/{tag}"])
+                except Exception as e:
+                    return {"success": False, "error": f"Git update failed: {e}"}
+                update_log = (res.stdout + res.stderr).strip()
+                if res.returncode != 0:
+                    # Nothing was pulled: install.sh and the restart are skipped too.
+                    changed = local_changes()
+                    # index.lock: an update that was cut off half-way (an empty battery) left it, and half of its files.
+                    if changed and ("would be overwritten" in update_log or "index.lock" in update_log):
+                        names = ", ".join(changed[:8]) + (f" and {len(changed) - 8} more" if len(changed) > 8 else "")
+                        error = (f"Local changes in {ROOT_DIR} block the update: {names}. "
+                                 "Commit or undo them, then update again. If you have not changed them yourself, delete that "
+                                 "folder and run FrameLoad's install command from the README in Desktop Mode: your games, "
+                                 "saves and settings are not in it.")
+                    else:
+                        reason = "\n".join(line for line in update_log.splitlines()
+                                           if line.startswith(("fatal:", "error:"))) or update_log
+                        error = f"git pull failed: {reason[:500] or f'exit code {res.returncode}'}"
+                    return {"success": False, "error": error, "details": update_log, "local_changes": changed}
         else:
             # 2. Standalone update via the release tarball, checked against the release's SHA256SUMS
-            status = UpdateManager.check_app_update(force=True)
-            tag = status.get("latest_tag", "")
-            tarball_url = status.get("download_url")
-            sums_url = status.get("checksums_url")
-            if not tarball_url or not sums_url:
+            if not status.get("download_url") or not status.get("checksums_url"):
                 return {"success": False, "error": "The latest release has no update package with checksums; nothing was changed."}
-
-            os.makedirs(CACHE_DIR, exist_ok=True)
-            tmp_archive = os.path.join(CACHE_DIR, "frameload_update.tar.gz")
             try:
-                filename = tarball_url.rsplit("/", 1)[-1]
-                wanted = expected_sha256(_fetch(sums_url, 30).decode("utf-8", errors="replace"), filename)
-                if not wanted:
-                    return {"success": False, "error": f"SHA256SUMS does not list {filename}; nothing was changed."}
-                req = urllib.request.Request(tarball_url, headers={"User-Agent": f"FrameLoad-Updater/{__version__}"})
-                digest = hashlib.sha256()
-                with urllib.request.urlopen(req, timeout=60) as resp, open(tmp_archive, "wb") as f:
-                    for block in iter(lambda: resp.read(1024 * 1024), b""):
-                        digest.update(block)
-                        f.write(block)
-                if digest.hexdigest() != wanted:
-                    return {"success": False, "error": "The downloaded update does not match its checksum; nothing was changed."}
-                safe_extract(tmp_archive, ROOT_DIR)
-                update_log = f"Installed {tag} (checksum verified)."
+                _install_release(status["download_url"], status["checksums_url"])
+            except NotPutBack as e:
+                return {"success": False, "error": str(e)}
             except Exception as e:
-                return {"success": False, "error": f"Update failed: {e}"}
-            finally:
-                if os.path.isfile(tmp_archive):
-                    os.remove(tmp_archive)
+                return {"success": False, "error": f"Update failed: {e}. Nothing was changed."}
+            update_log = f"Installed {tag} (checksum verified)."
         _check_cache.update(time=0.0, data=None)
 
         # 3. Execute install.sh with --no-restart to refresh shortcuts, systemd services, and container settings
@@ -331,7 +391,7 @@ class UpdateManager:
 
         # 4. Trigger systemd service restart in background after response is sent (2s delay)
         try:
-            run_sh = os.path.join(ROOT_DIR, "run.sh")
+            run_sh = shlex.quote(os.path.join(ROOT_DIR, "run.sh"))
             # With the systemd service: restart it. Started by run.sh instead: stop and start that way.
             restart_cmd = (
                 "export XDG_RUNTIME_DIR=\"/run/user/$(id -u)\"; "
@@ -339,7 +399,7 @@ class UpdateManager:
                 "sleep 2; "
                 "if systemctl --user is-active --quiet frameload.service; then "
                 "systemctl --user restart frameload.service; "
-                f"else bash '{run_sh}' --kill; bash '{run_sh}' --daemon; fi"
+                f"else bash {run_sh} --kill; bash {run_sh} --daemon; fi"
             )
             subprocess.Popen(
                 ["bash", "-c", restart_cmd],
@@ -395,7 +455,7 @@ class UpdateManager:
         for up in updates:
             cat_id = up.get("catalog_id")
             cat_game = mirror.get_game(cat_id)
-            if cat_game:
+            if cat_game and cat_game.package_name == up["package"]:
                 task = downloader.add_to_queue(cat_game)
                 queued.append({
                     "package": up["package"],

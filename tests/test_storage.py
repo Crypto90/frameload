@@ -1,5 +1,6 @@
 """Unit tests for FrameLoad Storage Manager."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import os
 import tempfile
@@ -104,11 +105,19 @@ class TestStorageManager(unittest.TestCase):
         internal_anchor = StorageManager.resolve_anchor("internal")
         self.assertTrue(os.path.isdir(internal_anchor))
 
-        # Direct directory path
-        with tempfile.TemporaryDirectory() as tmp_sd:
-            sd_anchor = StorageManager.resolve_anchor(tmp_sd)
-            self.assertTrue(os.path.isdir(sd_anchor))
-            self.assertTrue(sd_anchor.endswith("quest-frame"))
+        # A drive given as its folder, or the games folder on it
+        with tempfile.TemporaryDirectory() as tmp_sd, tempfile.TemporaryDirectory() as other:
+            card = {"id": "ext_card", "name": "microSD Card (card)", "path": tmp_sd, "is_external": True}
+            games = os.path.join(tmp_sd, "quest-frame")
+            with patch.object(StorageManager, "get_devices", return_value=[card]):
+                for name in (tmp_sd, tmp_sd + "/", games, "ext_card"):
+                    self.assertEqual(StorageManager.resolve_anchor(name), games)
+                # A game anywhere else would never be found again.
+                with self.assertRaisesRegex(ValueError, r"not a drive .* one of these: ext_card \(microSD Card"):
+                    StorageManager.resolve_anchor(other)
+                with self.assertRaisesRegex(FileNotFoundError, "not connected. Connected: ext_card"):
+                    StorageManager.resolve_anchor("/run/media/gone")
+            self.assertEqual(os.listdir(other), [])
 
     def test_move_game(self):
         with tempfile.TemporaryDirectory() as tmp_home, tempfile.TemporaryDirectory() as tmp_sd:

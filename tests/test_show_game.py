@@ -1,6 +1,7 @@
 """A VR game that plays its sound behind FrameLoad's window: Show <game>, the automatic hide of
 Steam's menu at the first frame, closing FrameLoad's window, and what the Launch Log says about it."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import http.client
 import json
@@ -120,7 +121,7 @@ class TestFirstFrame(TempCase):
                 f.write(PRESS)
             return dashboard(expression)
         hidden, lines = self.worker("FrameBridge: pacing: 72 fps\n", press_while_hiding)
-        self.assertEqual((hidden, lines[-1]), (1, "result: player"))
+        self.assertEqual((hidden, lines[-1]), (0, "result: player"))
 
     def test_a_menu_that_keeps_coming_back_is_reported_and_closes_the_window(self):
         tries = [False, True]  # the window was not there at the first frame, it is now
@@ -134,6 +135,16 @@ class TestFirstFrame(TempCase):
         self.assertEqual(lines[-1], "result: keeps-reopening")
         self.assertIn("closed FrameLoad's window", " ".join(lines))
         self.assertEqual(hidden, 11)  # ten, and one more once the window is gone
+
+        # Unless the player opened it by then: that press is as good as one at any other time.
+        def pressed():
+            with open(os.path.join(self.tmp, "ui.txt"), "a") as f:
+                f.write("[ToggleDashboard] toggle_dashboard_action\n")
+            return True
+        tries = [lambda: False, pressed]
+        hidden, lines = self.worker("FrameBridge: new layer: 0x1\n", Dashboard(reopen=100), window=5, poll=0.01,
+                                    close_window=lambda: tries.pop(0)())
+        self.assertEqual((hidden, tries), (10, []))
 
         # The same number of hides spread over a longer time is not a bounce.
         hidden, lines = self.worker("FrameBridge: new layer: 0x1\n", Dashboard(reopen=100), window=5, poll=0.01,
@@ -152,6 +163,41 @@ class TestFirstFrame(TempCase):
         self.assertEqual(order[0], "close")
         self.assertEqual(order.count("close"), 1)
         self.assertEqual(lines[-1], "result: hidden 1")
+
+    def test_one_answer_that_takes_too_long_does_not_leave_the_menu_open(self):
+        for failures in (1, 4):
+            dashboard, left = Dashboard(), [TimeoutError("timed out")] * failures
+
+            def evaluate(expression):
+                if left:
+                    raise left.pop()
+                return dashboard(expression)
+            hidden, lines = self.worker("FrameBridge: new layer: 0x1\n", evaluate, retry_wait=0.01)
+            self.assertEqual((hidden, lines[-1]), (1, "result: hidden 1"))
+            self.assertIn("steam ui: timed out", lines)
+
+        calls = []
+
+        def never(error):
+            def evaluate(expression):
+                calls.append(expression)
+                raise error
+            calls.clear()
+            return evaluate
+        _, lines = self.worker("FrameBridge: new layer: 0x1\n", never(TimeoutError("timed out")), retry_wait=0.01)
+        self.assertEqual((len(calls), lines[-1]), (5, "result: error timed out"))
+        # Steam's interface changed: asking again does not help.
+        _, lines = self.worker("FrameBridge: new layer: 0x1\n", never(RuntimeError("TypeError: x is undefined")), retry_wait=0.01)
+        self.assertEqual((len(calls), lines[-1]), (1, "result: error TypeError: x is undefined"))
+
+        # It answered before: what was hidden counts.
+        dashboard = Dashboard()
+
+        def goes_away(expression):
+            if not dashboard.visible:
+                raise ConnectionRefusedError("refused")
+            return dashboard(expression)
+        self.assertEqual(self.worker("FrameBridge: new layer: 0x1\n", goes_away, retry_wait=0.01)[1][-1], "result: hidden 1")
 
     def test_every_run_ends_with_one_result_line(self):
         cases = [
@@ -497,7 +543,7 @@ class TestLaunchLogExplains(TempCase):
         self.write("game", "dashboard.log", data="no VR frames logged; dashboard left as it is\nresult: no-frames\n")
         self.dep["xr_runtime"] = "openxr"
         advice = launchlog.read_log("a.b")["findings"][0]["advice"]
-        self.assertIn("Show Neon Drift", advice)
+        self.assertIn("press Show on Neon Drift's page", advice)
         self.assertIn("not ported", advice)
 
         # A dashboard.log from an earlier start says nothing about this one.
@@ -577,10 +623,10 @@ class TestDashboardWiring(unittest.TestCase):
             cls.js = f.read()
 
     def test_chip_setting_and_toast(self):
-        for needle in ('id="header-show-game"', 'id="close-on-vr-start"'):
+        for needle in ('id="header-now-playing"', 'id="close-on-vr-start"'):
             self.assertTrue(needle in self.page, needle)
-        # Right beside the Stop chip.
-        self.assertRegex(self.page, r'id="header-show-game"[^\n]*</button>\n\s*<button id="header-stop-game"')
+        # The running game's screen, which has Resume, opens right beside the Stop chip.
+        self.assertRegex(self.page, r'id="header-now-playing"[^\n]*</button>\n\s*<button id="header-stop-game"')
         for needle in ("/api/installed/show-game", "/api/ui/starting", "If you only hear the game, press Resume.",
                        steam_ui.MENU_LEFT_OPEN):
             self.assertTrue(needle in self.js, needle)
@@ -592,7 +638,7 @@ class TestDashboardWiring(unittest.TestCase):
             self.assertTrue(needle in self.page, needle)
         launch = self.js[self.js.index("async function launchGame("):]
         self.assertIn('openPlayOverlay(pkg, { launching: true })', launch[:launch.index("\n}\n")])
-        for needle in ('apiGet("/api/guard")', 'apiGet("/api/system/perf")', "showGame(state.play.pkg)",
+        for needle in ('apiPoll("/api/guard")', 'apiPoll("/api/system/perf")', "showGame(state.play.pkg)",
                        "await stopGame(pkg)"):
             self.assertTrue(needle in self.js, needle)
 

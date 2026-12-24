@@ -1,24 +1,29 @@
 """Steam artwork: the app's own icon from its APK, placeholders the dashboard redraws, and grid files
 under the id Steam actually uses."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import base64
+import io
 import os
 import shutil
 import struct
 import sys
 import tempfile
+import time
 import unittest
+import urllib.error
 import zipfile
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from axml_builder import _string_pool, build_axml, manifest, ref  # noqa: E402
+from frameload.config import Config  # noqa: E402
 from frameload.installer import artwork  # noqa: E402
 from frameload.installer.artwork import ArtworkManager, gradient_png  # noqa: E402
 from frameload.installer.axml import read_manifest, resource_files  # noqa: E402
-from frameload.system import shortcuts  # noqa: E402
+from frameload.system import shortcuts, steam_session  # noqa: E402
 from frameload.system.steam_vdf import vdf_decode, vdf_encode  # noqa: E402
 
 ICON_ID, FG_ID, BG_ID = 0x7F020000, 0x7F030001, 0x7F030000
@@ -138,6 +143,77 @@ class TestPlaceholders(Case):
         for slot, data in (("trailer", PNG_SMALL), ("icon", b"\xff\xd8\xff jpeg"), ("hero", b"<svg/>")):
             with self.assertRaises(ValueError):
                 artwork.save_composed(self.art, slot, data)
+
+
+class TestCoverFromTheInternet(Case):
+    COVER = b"\xff\xd8\xff\xe0 a real cover"
+
+    def setUp(self):
+        super().setUp()
+        self.answer, self.asked = None, []
+        for target, value in ((artwork, os.path.join(self.tmp, "thumbs")),):
+            p = patch.object(target, "THUMB_DIR", value)
+            p.start()
+            self.addCleanup(p.stop)
+        p = patch("urllib.request.urlopen", self.urlopen)
+        p.start()
+        self.addCleanup(p.stop)
+        artwork._misses.clear()
+        self.addCleanup(artwork._misses.clear)
+
+    def urlopen(self, req, timeout=0):
+        self.asked.append(req.full_url)
+        if isinstance(self.answer, bytes):
+            return io.BytesIO(self.answer)
+        raise self.answer or urllib.error.URLError(OSError(101, "Network is unreachable"))
+
+    def install(self):
+        ArtworkManager.ensure_artwork("com.art.game", "Art Game", self.art)
+        return artwork.read_state(self.art)["poster"]
+
+    def poster(self):
+        [name] = [n for n in os.listdir(self.art) if n.startswith("poster.")]
+        with open(os.path.join(self.art, name), "rb") as f:
+            return f.read()
+
+    def test_a_game_installed_offline_gets_its_cover_later(self):
+        self.assertEqual(self.install(), "generated")
+        self.assertEqual(os.listdir(self.tmp), ["artwork"])  # no note that there is none
+        for slot in ("poster", "banner", "hero", "logo"):
+            artwork.save_composed(self.art, slot, PNG_LARGE)  # the dashboard was opened
+        self.assertEqual(self.install(), "composed")  # still offline: the drawn one stays
+        self.assertEqual(self.poster(), PNG_LARGE)
+        self.assertEqual(len(self.asked), 2)  # and nobody waits for the network again so soon
+
+        artwork._misses.clear()  # ten minutes later, or after a restart
+        self.answer = self.COVER
+        self.assertEqual(self.install(), "downloaded")
+        self.assertEqual(self.poster(), self.COVER)
+        self.assertEqual(sorted(artwork.artwork_info(self.art, "com.art.game")["pending"]), ["banner", "hero", "icon"])
+        self.asked.clear()
+        self.assertEqual(self.install(), "downloaded")
+        self.assertEqual(self.asked, [])
+
+    def test_a_cover_that_does_not_exist_is_not_looked_for_every_time(self):
+        self.answer = urllib.error.HTTPError("https://x/y", 404, "Not Found", {}, None)
+        self.install()
+        self.assertEqual(len(self.asked), 2)
+        artwork._misses.clear()  # a restart
+        self.install()
+        self.assertEqual(len(self.asked), 2)
+        marker = os.path.join(self.tmp, "thumbs", "com.art.game.miss")
+        for noted in (time.time() - artwork.MISS_TTL - 60, time.time() + 365 * 86400):  # a week ago; by a wrong clock
+            os.utime(marker, (noted, noted))
+            artwork._misses.clear()
+            self.asked.clear()
+            self.install()
+            self.assertEqual(len(self.asked), 2)
+
+    def test_nobody_is_asked_when_the_player_switched_it_off(self):
+        with patch.dict(Config.get()["artwork"], look_online=False):
+            self.assertEqual(self.install(), "generated")
+        self.assertEqual(self.asked, [])
+        self.assertFalse(artwork._misses)  # switched on again, it is looked for at once
 
 
 class TestIconSource(Case):
@@ -268,7 +344,7 @@ class TestSteamGrid(Case):
         p = patch.object(shortcuts, "get_steam_users", return_value=["111"])
         p.start()
         self.addCleanup(p.stop)
-        p = patch("frameload.system.steam_session.note_written")
+        p = patch("frameload.system.steam_session.STATE_FILE", os.path.join(self.tmp, "state", "steam_shortcuts.json"))
         p.start()
         self.addCleanup(p.stop)
         os.makedirs(self.art)
@@ -281,6 +357,7 @@ class TestSteamGrid(Case):
         # Made earlier under another title, so Steam keeps another id than the title gives now.
         with open(self.vdf, "wb") as f:
             f.write(vdf_encode({"shortcuts": {"0": {"appid": 3000000001, "appname": "Old Name", "Exe": f'"{launch}"'}}}))
+        steam_session.note_written(launch, "Old Name")
         result = shortcuts.register_game_in_steam("New Name", launch, os.path.dirname(launch), artwork_dir=self.art)
         self.assertEqual(result["users"]["111"]["appid"], 3000000001)
         grid = sorted(os.listdir(os.path.join(self.steam, "userdata", "111", "config", "grid")))
@@ -310,7 +387,6 @@ class TestSteamGrid(Case):
         # Steam writes back the list it read at its start when it exits, which can lack FrameLoad's
         # own entry (installed while Steam was running).
         from frameload.manager.installed import InstalledManager
-        from frameload.system import steam_session
         app = os.path.join(self.tmp, "FrameLoad")
         assets = os.path.join(app, "frameload", "web", "static", "assets")
         os.makedirs(assets)
@@ -341,7 +417,6 @@ class TestSteamGrid(Case):
     def test_moving_a_game_moves_its_shortcut(self):
         # Same id (pictures, play time, launch options), no dead tile left behind; the running Steam
         # still has the old path, so the game counts as new to it.
-        from frameload.system import steam_session
         old = os.path.join(self.tmp, "internal", "com.art.game", "launch.sh")
         new = os.path.join(self.tmp, "card", "quest-frame", "com.art.game", "launch.sh")
         with open(self.vdf, "wb") as f:
@@ -382,7 +457,6 @@ class TestSteamGrid(Case):
 
     def test_restart_steam_leaves_frameloads_own_tile_alone_when_it_is_there(self):
         from frameload.manager.installed import InstalledManager
-        from frameload.system import steam_session
         app = os.path.join(self.tmp, "FrameLoad")
         os.makedirs(os.path.join(app, "frameload"))
         open(os.path.join(app, "run.sh"), "w").close()

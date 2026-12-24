@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 from frameload.installer import framebridge_patch as fb  # noqa: E402
 

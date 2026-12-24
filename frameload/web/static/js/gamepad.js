@@ -249,10 +249,31 @@ class VRLaserDragEngine {
 /* ==========================================================================
    2. 2D Spatial Gamepad & VR Controller Navigation Engine
    ========================================================================== */
+
+// Everything the arrow keys, a controller and Enter can reach. One list, for moving and for what is under the laser.
+const NAV_TARGETS = ["button", '[tabindex]:not([tabindex="-1"])', "a[href]", 'input:not([type="hidden"])', "select", "textarea"]
+  .map((target) => `${target}:not([disabled]):not([data-nav-skip])`).join(", ");
+
+// A field for typing. Its focus opens Steam's keyboard, so moving past one only marks it; A or Enter starts typing.
+function isTextField(el) {
+  return !!el && (el.tagName === "TEXTAREA"
+    || (el.tagName === "INPUT" && ["text", "search", "url", "number", "password", "email", "tel"].includes(el.type)));
+}
+
+/* The focus rule, for every look and dialog:
+   - focusedElement is what A and Enter press and what carries the ring. It follows the browser's own focus (Tab, a
+     click), so there is only one. Somebody who only points never gets a ring, except on a dialog's first button.
+   - A dialog takes the focus and keeps it; closing it gives the focus back (openDialog / closeDialog in app.js).
+   - A redraw keeps the focused item by its name, data-nav-key ("tile:<package>", "drive:<id>"), never by its place.
+     What is gone hands over to the item that moved up into its place in the same list. Names that start with "tool"
+     are controls around a list, not what a section starts with. */
 class SpatialGamepadNavigator {
   constructor() {
     this.enabled = true;
     this.focusedElement = null;
+    this.focusedPlace = null;  // describe(focusedElement): how to find it again after a redraw
+    this.pointing = false;     // the last input was the laser or a mouse, not keys or a gamepad
+    this.tabbedTo = null;      // what Tab reached: a list there keeps the up and down keys
     this.lastButtonStates = {};
     this.stickHoldTimes = {};
     this.lastAxisTime = 0;
@@ -340,14 +361,38 @@ class SpatialGamepadNavigator {
     window.addEventListener("pointermove", updateLaserAim, { passive: true });
     window.addEventListener("pointerdown", updateLaserAim, { passive: true });
 
+    window.addEventListener("pointerdown", () => { this.pointing = true; }, { passive: true, capture: true });
+    window.addEventListener("keydown", () => { this.pointing = false; }, { capture: true });
+
+    // Tab, a click or a script moved the browser's focus: the ring and the A button go along.
+    document.addEventListener("focusin", (e) => {
+      const el = e.target;
+      if (el === this.focusedElement || !el.matches || !el.matches(NAV_TARGETS)) return;
+      if (!this.focusedElement && this.pointing) return;
+      this.mark(el);
+      this.tabbedTo = el;
+    });
+
     // Keyboard spatial navigation fallback (Arrow keys, Enter, Esc)
     window.addEventListener("keydown", (e) => {
-      if (document.activeElement && (document.activeElement.tagName === "INPUT" || document.activeElement.tagName === "TEXTAREA")) {
+      if (e.defaultPrevented) return;
+      const active = document.activeElement;
+      if (isTextField(active)) {
         if (e.key === "Escape") {
-          document.activeElement.blur();
+          active.blur();
           e.preventDefault();
         }
         return;
+      }
+      // A list: Enter and Space open it, the browser does the rest. One reached with Tab or a click also changes with up
+      // and down, as everywhere; the arrows that moved onto it on their way move on instead of changing it.
+      if (active && active.tagName === "SELECT" && (active !== this.focusedElement || active === this.tabbedTo)) {
+        if (e.key === "ArrowUp" || e.key === "ArrowDown") return;
+        if (e.key === "Escape") {  // done with it: from here the arrows move
+          this.mark(active);
+          e.preventDefault();
+          return;
+        }
       }
 
       switch (e.key) {
@@ -368,12 +413,17 @@ class SpatialGamepadNavigator {
           e.preventDefault();
           break;
         case "Enter":
-        case " ":
-          if (this.focusedElement) {
-            this.focusedElement.click();
-            e.preventDefault();
-          }
+        case " ": {
+          const el = active && active.matches(NAV_TARGETS) ? active : this.focusedElement;
+          if (!el || !this.reachable(el)) break;
+          // The browser presses its own controls itself; a tile, a row or a card is pressed here.
+          const native = el === active && (["BUTTON", "SELECT", "SUMMARY"].includes(el.tagName)
+            || (el.tagName === "INPUT" && e.key === " ") || (el.tagName === "A" && e.key === "Enter"));
+          if (native) break;
+          e.preventDefault();
+          if (!e.repeat) this.press(el);
           break;
+        }
         case "Escape":
           this.triggerBack();
           e.preventDefault();
@@ -400,18 +450,7 @@ class SpatialGamepadNavigator {
   }
 
   findFocusableUnderPoint(el) {
-    if (!el) return null;
-    const selector = [
-      "button:not([disabled]):not([data-nav-skip])",
-      '[tabindex]:not([tabindex="-1"])',
-      ".game-card",
-      "input:not([disabled])",
-      "select:not([disabled])",
-      ".category-chip",
-      ".tab-btn",
-      ".telemetry-chip.kofi-chip"
-    ].join(", ");
-    return el.closest(selector);
+    return el ? el.closest(NAV_TARGETS) : null;
   }
 
   getActiveModal() {
@@ -419,22 +458,9 @@ class SpatialGamepadNavigator {
     return open.length ? open[open.length - 1] : null;
   }
 
+  // What can be reached right now: in the open dialog, or on the page.
   getFocusableCandidates() {
-    const activeModal = this.getActiveModal();
-    const root = activeModal || document;
-
-    const selector = [
-      "button:not([disabled])",
-      '[tabindex]:not([tabindex="-1"])',
-      ".game-card",
-      "input:not([disabled])",
-      "select:not([disabled])",
-      ".category-chip",
-      ".tab-btn",
-      ".telemetry-chip.kofi-chip"
-    ].join(", ");
-
-    const elements = Array.from(root.querySelectorAll(selector));
+    const elements = Array.from((this.getActiveModal() || document).querySelectorAll(NAV_TARGETS));
 
     // Cards far off screen are not rendered (content-visibility). checkVisibility answers without
     // laying them out; offsetParent would lay out every one of them on each call, which made the
@@ -450,39 +476,118 @@ class SpatialGamepadNavigator {
     });
   }
 
+  // Whether an element can still hold the focus. A card scrolled out of sight, a button that is switched off for a
+  // moment and one in a dialog that is still fading in can.
+  reachable(el) {
+    const modal = this.getActiveModal();
+    if (!el || !el.isConnected || (modal && !modal.contains(el))) return false;
+    return typeof el.checkVisibility === "function" ? el.checkVisibility() : el.offsetParent !== null;
+  }
+
+  // How to find an element again after a redraw: its id, or the named item it is or lies in (data-nav-key), which of
+  // the item's controls it is, and where the item stood in its list. All of it within one section (tab).
+  describe(el) {
+    const item = el.closest("[data-nav-key]");
+    const panel = el.closest(".tab-panel");
+    if (!item) return { id: el.id, panel };
+    const key = item.dataset.navKey;
+    return { id: el.id, panel, key, control: Array.from(item.querySelectorAll(NAV_TARGETS)).indexOf(el),
+             index: this.itemsOf(key).indexOf(item) };
+  }
+
+  itemsOf(key) {
+    const list = key.slice(0, key.indexOf(":") + 1);
+    return Array.from(document.querySelectorAll(`[data-nav-key^="${CSS.escape(list)}"]`));
+  }
+
+  findAgain(place) {
+    if (!place || (place.panel && !place.panel.classList.contains("active"))) return null;
+    const byId = place.id && document.getElementById(place.id);
+    if (byId && this.reachable(byId)) return byId;
+    if (!place.key) return null;
+    const named = Array.from(document.querySelectorAll("[data-nav-key]")).filter((item) => this.reachable(item));
+    const name = place.key.slice(place.key.indexOf(":"));
+    const list = this.itemsOf(place.key).filter((item) => this.reachable(item));
+    const item = named.find((i) => i.dataset.navKey === place.key)
+      || named.find((i) => i.dataset.navKey.endsWith(name))  // the same game elsewhere: it started and leads the shelf now
+      || (place.index >= 0 && list[Math.min(place.index, list.length - 1)]);
+    if (!item) return null;
+    const controls = Array.from(item.querySelectorAll(NAV_TARGETS)).filter((el) => this.reachable(el));
+    if (place.control >= 0 && controls.length) return controls[Math.min(place.control, controls.length - 1)];
+    return item.matches(NAV_TARGETS) ? item : controls[0] || null;
+  }
+
+  // Where to begin when nothing holds the focus: a dialog's first control that neither closes it nor is for typing,
+  // the first item of the open section, or the section's tab. Never the search box.
+  startingPoint() {
+    const modal = this.getActiveModal();
+    const panel = modal || document.querySelector(".tab-panel.active");
+    const inside = panel ? Array.from(panel.querySelectorAll(NAV_TARGETS)).filter((el) => this.reachable(el)) : [];
+    const useful = inside.filter((el) => !isTextField(el) && !el.matches(".modal-close"));
+    if (modal) return useful[0] || inside[0] || null;
+    return inside.find((el) => el.closest('[data-nav-key]:not([data-nav-key^="tool"])')) || useful[0]
+      || document.querySelector(".tab-btn.active");
+  }
+
   updateFocusables() {
     this.refreshFocus();
   }
 
+  // After anything was drawn again: the focus stays where it was, also when that element was replaced.
   refreshFocus() {
-    const candidates = this.getFocusableCandidates();
-    if (candidates.length === 0) return;
+    if (!this.focusedElement) return;
+    if (this.reachable(this.focusedElement)) {
+      this.focusedPlace = this.describe(this.focusedElement);
+      return;
+    }
+    const again = this.findAgain(this.focusedPlace);
+    if (again) this.setFocus(again, { scroll: false });
+    else this.setFocus(this.startingPoint());
+  }
 
-    if (this.focusedElement && !candidates.includes(this.focusedElement)) {
-      this.setFocus(candidates[0]);
+  // Moves the ring only.
+  mark(el) {
+    if (this.focusedElement) this.focusedElement.classList.remove("gamepad-focused");
+    this.focusedElement = el;
+    this.tabbedTo = null;
+    this.focusedPlace = el ? this.describe(el) : null;
+    if (el) el.classList.add("gamepad-focused");
+  }
+
+  setFocus(el, { scroll = true } = {}) {
+    if (!el) return;
+    this.mark(el);
+    // Scroll into view with comfortable margins
+    if (scroll) el.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
+    if (!isTextField(el)) this.takeFocus(el);
+    else if (document.activeElement !== el && document.activeElement) document.activeElement.blur();
+  }
+
+  // The browser's own focus. While a dialog fades in, its buttons still count as hidden and refuse it: asked again
+  // with the next frames, until it is there or the focus has moved on.
+  takeFocus(el, tries = 40) {
+    if (document.activeElement === el) return;
+    el.focus({ preventScroll: true });
+    if (document.activeElement !== el && tries > 0) {
+      requestAnimationFrame(() => { if (this.focusedElement === el && el.isConnected) this.takeFocus(el, tries - 1); });
     }
   }
 
-  setFocus(el) {
-    if (!el) return;
+  // For a dialog: where the focus is now, and giving it back.
+  rememberFocus() {
+    const ring = this.reachable(this.focusedElement) ? this.focusedElement : null;
+    const el = ring || (document.activeElement && document.activeElement.matches(NAV_TARGETS) ? document.activeElement : null);
+    return { el, ring: !!ring, place: el ? this.describe(el) : null };
+  }
 
-    if (this.focusedElement) {
-      this.focusedElement.classList.remove("gamepad-focused");
+  restoreFocus(kept) {
+    const el = this.reachable(kept.el) ? kept.el : this.findAgain(kept.place);
+    if (kept.ring) {
+      this.setFocus(el || this.startingPoint(), { scroll: false });
+      return;
     }
-
-    this.focusedElement = el;
-    this.focusedElement.classList.add("gamepad-focused");
-
-    // Scroll into view with comfortable margins
-    this.focusedElement.scrollIntoView({
-      behavior: "smooth",
-      block: "nearest",
-      inline: "nearest"
-    });
-
-    if (document.activeElement !== this.focusedElement && this.focusedElement.tagName !== "INPUT") {
-      this.focusedElement.focus({ preventScroll: true });
-    }
+    this.mark(null);  // somebody who points: the browser's focus goes back, without a ring
+    if (el && !isTextField(el)) el.focus({ preventScroll: true });
   }
 
   navigateSpatial(direction) {
@@ -510,8 +615,8 @@ class SpatialGamepadNavigator {
       }
     }
 
-    if (!this.focusedElement || !candidates.includes(this.focusedElement)) {
-      this.setFocus(candidates[0]);
+    if (!this.reachable(this.focusedElement)) {
+      this.setFocus(this.findAgain(this.focusedPlace) || this.startingPoint());
       return;
     }
 
@@ -559,8 +664,10 @@ class SpatialGamepadNavigator {
       }
 
       if (validDirection) {
-        // Primary axis distance + heavy perpendicular alignment penalty
-        const score = primaryDist + secondaryDist * 2.6;
+        // Primary axis distance + heavy perpendicular alignment penalty. The bar at the foot of the window stays there while
+        // the page scrolls: it comes last, or nobody gets past it to what is further down.
+        const atFoot = candidate.closest(".hint-bar") && !this.focusedElement.closest(".hint-bar");
+        const score = primaryDist + secondaryDist * 2.6 + (atFoot ? 1e6 : 0);
         if (score < minScore) {
           minScore = score;
           bestCandidate = candidate;
@@ -571,11 +678,8 @@ class SpatialGamepadNavigator {
     if (bestCandidate) {
       this.setFocus(bestCandidate);
     } else {
-      // Fallback edge boundaries: jump between rows and header
-      if (direction === "up") {
-        const chips = document.querySelector(".category-chip.active, .category-chip");
-        if (chips && chips !== this.focusedElement) this.setFocus(chips);
-      } else if (direction === "down" && this.focusedElement.classList.contains("tab-btn")) {
+      // Fallback edge boundary: from the tabs into the header's search
+      if (direction === "down" && this.focusedElement.classList.contains("tab-btn")) {
         const search = document.getElementById("search-input");
         if (search) this.setFocus(search);
       }
@@ -693,6 +797,7 @@ class SpatialGamepadNavigator {
 
   handleGamepad(gp, gpIndex) {
     const now = Date.now();
+    if (window.noteInput && (gp.buttons.some((b) => b.pressed) || gp.axes.some((a) => Math.abs(a) > 0.15))) window.noteInput();
     const gpKey = `${gpIndex}_${gp.id || ""}`;
     if (!this.lastButtonStates[gpKey]) {
       this.lastButtonStates[gpKey] = {};
@@ -728,7 +833,8 @@ class SpatialGamepadNavigator {
     const dpadLeft = gp.buttons[14]?.pressed;
     const dpadRight = gp.buttons[15]?.pressed;
 
-    const stickTilted = Math.abs(axisLX) > 0.15 || Math.abs(axisLY) > 0.15;
+    // The single stick of a right-hand controller scrolls (above) and does nothing else.
+    const stickTilted = !isRightVR && (Math.abs(axisLX) > 0.15 || Math.abs(axisLY) > 0.15);
     const dpadPressed = dpadUp || dpadDown || dpadLeft || dpadRight;
     if (dpadPressed && !stickTilted && now - this.lastAxisTime > this.repeatDelay) {
       // The D-pad used to be read only while a stick was tilted as well.
@@ -741,7 +847,7 @@ class SpatialGamepadNavigator {
       }
       const holdDuration = now - this.stickHoldTimes[gpKey];
       // A controller with a single stick has no second stick to scroll with: holding it scrolls.
-      const holdScrolls = !isDualStick && !isRightVR && holdDuration > 280;
+      const holdScrolls = !isDualStick && holdDuration > 280;
 
       // Discrete spatial navigation jumps
       if (!holdScrolls && now - this.lastAxisTime > this.repeatDelay) {
@@ -836,8 +942,15 @@ class SpatialGamepadNavigator {
   }
 
   triggerSelect() {
-    const el = this.focusedElement;
-    if (!el) return;
+    if (this.focusedElement) this.press(this.focusedElement);
+  }
+
+  press(el) {
+    if (isTextField(el)) {
+      el.focus();
+      if (window.SteamOSK && window.SteamOSK.enabled) window.SteamOSK.trigger("show");
+      return;
+    }
     if (el.tagName === "SELECT") {
       // A script cannot open a native dropdown, so Select steps through its options.
       const options = Array.from(el.options).filter(o => !o.disabled && !o.hidden);
@@ -855,16 +968,12 @@ class SpatialGamepadNavigator {
     if (modal) {
       const closeBtn = modal.querySelector("[data-back]") || modal.querySelector(".modal-close")
         || modal.querySelector(".modal-close-btn, .btn-secondary, [onclick*='close']");
-      if (closeBtn) {
-        closeBtn.click();
-      } else {
-        modal.classList.remove("open");
-      }
+      if (closeBtn) closeBtn.click();  // without one there is no way back from it (while FrameLoad restarts)
       this.refreshFocus();
       return true;
     }
 
-    if (document.activeElement && document.activeElement.tagName === "INPUT") {
+    if (isTextField(document.activeElement)) {
       document.activeElement.blur();
       this.refreshFocus();
       return true;
@@ -876,14 +985,6 @@ class SpatialGamepadNavigator {
   triggerAction() {
     if (!this.focusedElement) return;
 
-    if (this.focusedElement.tagName === "INPUT" || this.focusedElement.tagName === "TEXTAREA") {
-      this.focusedElement.focus();
-      if (window.SteamOSK && window.SteamOSK.enabled) {
-        window.SteamOSK.trigger("show");
-      }
-      return;
-    }
-
     if (this.focusedElement.classList.contains("game-card")) {
       const btn = this.focusedElement.querySelector(".card-btn");
       if (btn) {
@@ -892,10 +993,11 @@ class SpatialGamepadNavigator {
       }
     }
 
-    this.focusedElement.click();
+    this.press(this.focusedElement);
   }
 
   triggerSearch() {
+    if (this.getActiveModal()) return;  // the search box is behind the dialog
     const searchInput = document.getElementById("search-input");
     if (searchInput) {
       this.setFocus(searchInput);
@@ -907,6 +1009,7 @@ class SpatialGamepadNavigator {
   }
 
   switchTab(direction) {
+    if (this.getActiveModal()) return;  // the tabs are behind the dialog
     const tabs = Array.from(document.querySelectorAll(".tab-btn"));
     if (tabs.length === 0) return;
 

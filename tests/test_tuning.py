@@ -1,5 +1,6 @@
 """Per-game Lepton / FrameBridge settings: what is stored, and what reaches the launcher and conf files."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import json
 import os
@@ -234,6 +235,31 @@ class TestInstallAndApply(TuningTestCase):
         self.assertNotIn("FDM_DEBUG", self.read(pkg, "launch.sh"))
         self.assertFalse(os.path.exists(os.path.join(self.anchor_root, pkg, "lepton-app", FLATSCREEN_MARKER)))
 
+    def test_a_link_in_place_of_the_games_own_conf_is_not_followed(self):
+        pkg = "com.studio.linked"
+        self.install(pkg, libs=["libframe_settings.so"])
+        TuningManager.save_game_tuning(pkg, {"scale": 1.3})
+        inside = os.path.join(self.anchor_root, pkg, "lepton-data", "external", "Android", "data", pkg, "files", "framebridge.conf")
+        mine = os.path.join(self.anchor_root, "mine")
+        with open(mine, "w", encoding="utf-8") as f:
+            f.write("mine\n")
+        os.remove(inside)
+        os.symlink(mine, inside)
+        TuningManager.save_game_tuning(pkg, {"scale": 1.4})
+        self.assertEqual(self.conf(pkg)["scale"], "1.40")  # the one the game cannot reach
+        with open(mine, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "mine\n")
+
+    def test_settings_reach_a_game_whose_shared_files_are_on_a_card(self):
+        pkg = "com.studio.oncard"
+        self.install(pkg, libs=["libframe_settings.so"])
+        here, card = os.path.join(self.anchor_root, pkg, "lepton-data", "external"), os.path.join(self.anchor_root, "card")
+        os.rename(here, card)
+        os.symlink(card, here)
+        TuningManager.save_game_tuning(pkg, {"scale": 1.3})
+        with open(os.path.join(card, "Android", "data", pkg, "files", "framebridge.conf"), encoding="utf-8") as f:
+            self.assertIn("scale=1.30", f.read())
+
     def test_game_requiring_hands_gets_them_automatically(self):
         pkg = "com.studio.handsonly"
         res = self.install(pkg, libs=["libframe_settings.so"], features={"oculus.software.handtracking": True})
@@ -345,6 +371,90 @@ class TestInstallAndApply(TuningTestCase):
         self.assertNotIn("LEPTON_SPOOF_MODEL", self.read(pkg, "launch.sh"))
         tuning = TuningManager.get_game_tuning(pkg)
         self.assertEqual((tuning["scale"], tuning["refresh_rate"]), (1.0, 0))
+        self.assertEqual(self.conf(pkg), {})
+
+    def frameport_game(self, pkg="com.studio.byframeport", launcher="#!/bin/bash\n# FramePort\nexport FDM_DEBUG=x\nlepton start\n"):
+        """A game FramePort installed: its launcher and its own FrameBridge values."""
+        self.install(pkg, libs=["libframe_settings.so"])
+        game_dir = os.path.join(self.anchor_root, pkg)
+        dep = json.loads(self.read(pkg, "deployment.json"))
+        dep.update(installed_by="frameport", settings={})
+        for name, text in (("deployment.json", json.dumps(dep)), ("settings.conf", "controller_fix=1\nfade_quad=1\n"),
+                           ("launch.sh", launcher)):
+            with open(os.path.join(game_dir, name), "w", encoding="utf-8") as f:
+                f.write(text)
+        return pkg
+
+    def test_the_launcher_of_a_game_frameport_installed_stays(self):
+        pkg = self.frameport_game()
+        before = self.read(pkg, "launch.sh")
+        TuningManager.apply_tuning_to_game(pkg)  # what a changed default under System does for every game
+        self.assertEqual(self.conf(pkg), {"controller_fix": "1", "fade_quad": "1"})
+        shown = TuningManager.get_game_tuning(pkg)
+        self.assertIn("launcher is FramePort's", json.dumps(shown["compat"]["issues"]))
+        # Settings in the game work; the dialog sends all values, only a changed one of the launcher's is refused.
+        sent = {s["key"]: shown[s["key"]] for s in SETTINGS_SCHEMA if s["scope"] == "vr"}
+        TuningManager.save_game_tuning(pkg, dict(sent, haptic_scale=0.5))
+        self.assertEqual(self.conf(pkg), {"controller_fix": "1", "fade_quad": "1", "haptic_scale": "0.50"})
+        with self.assertRaisesRegex(ValueError, "Foveated rendering was not changed.*only be changed in FramePort"):
+            TuningManager.save_game_tuning(pkg, dict(sent, haptic_scale=0.7, foveation="off"))
+        self.assertEqual(self.conf(pkg)["haptic_scale"], "0.50")
+        self.assertEqual(self.read(pkg, "launch.sh"), before)
+
+    def test_a_launcher_an_older_frameload_had_replaced_goes_on_following_the_settings(self):
+        pkg = self.frameport_game(launcher="#!/usr/bin/env bash\n# FrameLoad Steam Frame launcher for Test Game (x)\n")
+        TuningManager.save_game_tuning(pkg, {"foveation": "off"})
+        self.assertIn("export VK_INSTANCE_LAYERS=''", self.read(pkg, "launch.sh"))
+        self.assertNotIn("frameport_launcher", json.dumps(TuningManager.get_game_tuning(pkg)["compat"]))
+
+    def test_values_frameload_did_not_note_go(self):
+        """From v1.2 and v1.3, or from a backup that brought framebridge.conf back: the dashboard shows 1.0x."""
+        from frameload.manager import migrate
+        pkg = "com.studio.oldvalues"
+        self.install(pkg, libs=["libframe_settings.so"])
+        inside = os.path.join(self.anchor_root, pkg, "lepton-data", "external", "Android", "data", pkg, "files", "framebridge.conf")
+
+        def old_values():
+            for path in (os.path.join(self.anchor_root, pkg, "settings.conf"), inside):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write("scale=1.50\nwait_balance=0\nrefresh_rate=120\n")
+
+        def left():
+            with open(inside, encoding="utf-8") as f:
+                return self.conf(pkg), f.read()
+        for change in (lambda: TuningManager.save_game_tuning(pkg, {"scale": 1.0}), lambda: TuningManager.restore_recommended(pkg),
+                       lambda: migrate.migrate_game({"package": pkg, "base": os.path.join(self.anchor_root, pkg), "version_code": 1})):
+            old_values()
+            change()
+            self.assertEqual(left(), ({"wait_balance": "0"}, "wait_balance=0\n"))  # a line of the player's own stays
+
+    def test_restored_saves_do_not_bring_old_settings_back(self):
+        import tarfile
+        from frameload.manager import backup
+        pkg = "com.studio.restored"
+        self.install(pkg, libs=["libframe_settings.so"])
+        data = os.path.join(self.anchor_root, pkg, "lepton-data")
+        inside = os.path.join(data, "external", "Android", "data", pkg, "files", "framebridge.conf")
+        TuningManager.save_game_tuning(pkg, {"scale": 1.5})
+        archive = os.path.join(self.tmp, f"{pkg}_save_20261020_120000.tar.gz")
+        with tarfile.open(archive, "w:gz") as tar:
+            for name in os.listdir(data):
+                tar.add(os.path.join(data, name), arcname=name)
+        TuningManager.save_game_tuning(pkg, {"scale": 1.0, "haptic_scale": 0.5})
+        with patch.object(backup, "BACKUP_DIR", self.tmp), patch.object(backup.SaveBackupManager, "_data_dir", return_value=data), \
+                patch.object(backup.fsutil, "podman", return_value=None):
+            self.assertTrue(backup.SaveBackupManager.restore_backup(pkg, os.path.basename(archive)))
+        with open(inside, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "haptic_scale=0.50\n")
+
+    def test_restoring_the_recommended_settings_forgets_automatic_quality(self):
+        pkg = "com.studio.learnt"
+        self.install(pkg, libs=["libframe_settings.so"])
+        TuningManager.update_dep(pkg, lambda dep: dep.update(auto_quality={"scale": 0.8, "rate_cap": 72}, game_refresh_rate=90))
+        TuningManager.apply_tuning_to_game(pkg)
+        self.assertEqual(TuningManager.get_game_tuning(pkg)["display_rate"], 72)
+        shown = TuningManager.restore_recommended(pkg)
+        self.assertEqual((shown["display_rate"], shown["scale"], shown["auto_quality"]), (90, 1.0, None))
         self.assertEqual(self.conf(pkg), {})
 
     def test_non_lepton_installs_are_left_alone(self):

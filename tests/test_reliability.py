@@ -1,6 +1,9 @@
 """Steam shortcut state, save backups, access control, uploads, updater integrity, logs and artwork."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
+import errno
+import fcntl
 import hashlib
 import http.client
 import io
@@ -13,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 
@@ -69,7 +73,7 @@ class TestSteamSession(TempCase):
                 patch.object(steam_session, "can_restart", return_value=True):
             status = steam_session.status()
             self.assertEqual((status["restart_needed"], status["pending"], status["can_restart"]), (True, ["New Game"], True))
-        steam_session.forget(self.script)
+        steam_session.note_removed(self.script)
         self.assertEqual(steam_session.pending(started=now - 60), [])
 
     def test_a_rewritten_shortcut_steam_already_had_is_not_waiting(self):
@@ -209,7 +213,7 @@ class TestSteamDashboard(TempCase):
 
         hidden, lines = self.worker("FrameBridge: pacing: 72 fps\n", lambda e: True, max_hides=3,
                                     ui_text="[ToggleDashboard] toggle_dashboard_action\n")
-        self.assertLessEqual(hidden, 1)  # at most the one before the press was seen
+        self.assertEqual(hidden, 0)  # pressed while Steam was still answering whether its menu is open
         self.assertTrue(any("leaving it to the player" in line for line in lines))
 
         hidden, lines = self.worker("FrameBridge: pacing: 72 fps\n", lambda e: (_ for _ in ()).throw(OSError("refused")))
@@ -367,10 +371,11 @@ class TestBackups(TempCase):
         self.assertFalse(any("obb" in n for n in names))
 
         shutil.rmtree(os.path.join(self.base, "lepton-data", "internal"))
-        self.assertTrue(SaveBackupManager.restore_backup("com.a", res["filename"]))
+        restored = SaveBackupManager.restore_backup("com.a", res["filename"])
         with open(os.path.join(self.base, "lepton-data", "internal", "com.a", "files", "save.dat")) as f:
             self.assertEqual(f.read(), "private save")
-        self.assertEqual([b["filename"] for b in SaveBackupManager.list_backups("com.a")], [res["filename"]])
+        self.assertEqual([b["filename"] for b in SaveBackupManager.list_backups("com.a")],
+                         [restored["safety_backup"], res["filename"]])
         self.assertEqual(SaveBackupManager.list_backups("com"), [])  # another package's prefix
 
     def test_restore_refuses_foreign_and_tampered_archives(self):
@@ -475,7 +480,7 @@ class TestAccess(TempCase):
     def setUp(self):
         super().setUp()
         self.patch(access, "PAIRED_FILE", os.path.join(self.tmp, "paired.json"))
-        access._code.update(value="", expires=0.0, attempts=0)
+        access._code.update(value="", expires=0.0, wrong={}, withdrawn="")
 
     def test_code_works_once_and_is_withdrawn_after_wrong_guesses(self):
         self.assertIsNone(access.redeem("123456"))  # no code issued
@@ -491,12 +496,80 @@ class TestAccess(TempCase):
         wrong = "000000" if code != "000000" else "111111"
         for _ in range(access.MAX_ATTEMPTS):
             self.assertIsNone(access.redeem(wrong))
-        self.assertIsNone(access.redeem(code))  # withdrawn
+        self.assertIsNone(access.redeem(code))  # this device is out until the next code
 
         device = access.devices()[0]
         self.assertEqual(device["label"], "Phone")
         self.assertEqual(access.revoke(device["id"]), 1)
         self.assertFalse(access.is_valid(token))
+
+    def test_one_device_cannot_use_up_the_code_of_another(self):
+        code = access.new_code()["code"]
+        wrong = "000000" if code != "000000" else "111111"
+        for _ in range(access.MAX_ATTEMPTS + 60):
+            self.assertIsNone(access.redeem(wrong, address="192.168.1.66"))
+        self.assertIsNone(access.redeem(code, address="192.168.1.66"))
+        self.assertEqual(access.code_state(), {"active": True, "withdrawn": "", "refused": ["192.168.1.66"]})
+        self.assertTrue(access.redeem(code, "Phone", "192.168.1.20"))
+        self.assertFalse(access.code_state()["active"])  # used
+
+        code = access.new_code()["code"]
+        self.assertEqual(access.code_state(), {"active": True, "withdrawn": "", "refused": []})
+        wrong = "000000" if code != "000000" else "111111"
+        for n in range(access.MAX_ATTEMPTS_ALL):  # from everywhere: guessing
+            self.assertTrue(access.code_state()["active"])
+            access.redeem(wrong, address=f"192.168.1.{n % 20}")
+        self.assertEqual((access.code_state()["active"], access.code_state()["withdrawn"]), (False, "192.168.1.9"))
+        self.assertIsNone(access.redeem(code, address="192.168.1.200"))
+
+    def test_a_device_that_is_not_used_has_to_be_paired_again(self):
+        day, now = 86400, 1_800_000_000.0
+        clock = patch("frameload.system.access.time.time", side_effect=lambda: now)
+        clock.start()
+        self.addCleanup(clock.stop)
+        token = access.redeem(access.new_code()["code"], "Phone", "192.168.1.20")
+        self.assertEqual({k: access.devices()[0][k] for k in ("last_seen", "address")}, {"last_seen": now, "address": "192.168.1.20"})
+        with patch.object(access, "_save") as save:
+            now += 600
+            self.assertTrue(access.is_valid(token, "192.168.1.21"))
+            save.assert_not_called()  # at most once an hour
+        for _ in range(5):  # used now and then: it stays paired for good
+            now += 80 * day
+            self.assertTrue(access.is_valid(token, "192.168.1.30"))
+        self.assertEqual({k: access.devices()[0][k] for k in ("last_seen", "address")}, {"last_seen": now, "address": "192.168.1.30"})
+
+        now -= 1000 * day  # the headset's clock was wrong for a while
+        self.assertTrue(access.is_valid(token))
+        now += 1000 * day + 89 * day
+        with patch.object(access, "write_json", side_effect=OSError(28, "No space left on device")):
+            self.assertTrue(access.is_valid(token))  # a full drive locks nobody out
+        now += 2 * day
+        self.assertFalse(access.is_valid(token))
+        self.assertEqual(access.devices(), [])
+        access.redeem(access.new_code()["code"], "Laptop")
+        self.assertEqual([d["label"] for d in access._load()], ["Laptop"])
+
+    def test_devices_paired_with_an_older_version_stay_paired(self):
+        day, now = 86400, 1_800_000_000.0
+        with patch("frameload.system.access.time.time", side_effect=lambda: now):
+            old = [{"id": name, "token_sha256": access._digest(name), "label": name, "created": now - 500 * day} for name in ("used", "unused")]
+            with open(access.PAIRED_FILE, "w", encoding="utf-8") as f:
+                json.dump(old + ["not a device", 5], f)
+            self.assertEqual([(d["label"], d["last_seen"]) for d in access.devices()], [("used", 0), ("unused", 0)])
+            self.assertTrue(access.is_valid("used", "192.168.1.20"))
+            now += 89 * day
+            self.assertTrue(access.is_valid("used"))
+            now += 2 * day  # its time began with the update
+            self.assertTrue(access.is_valid("used"))
+            self.assertFalse(access.is_valid("unused"))
+            self.assertEqual([d["label"] for d in access.devices()], ["used"])
+
+    def test_host_names(self):
+        for typed, host in (("frame.home.arpa", "frame.home.arpa"), (" http://Frame.Home.arpa:5050/x ", "frame.home.arpa"),
+                            ("frame:5050", "frame"), ("frame.local.", "frame.local"), ("bücher.lan", "xn--bcher-kva.lan"),
+                            ("my_frame", "my_frame"), ("", ""), ("a b", ""), ("-", "-"), ("*.lan", ""), ("a..b", ""), ("http://", ""),
+                            ("http://[::1", ""), ("x" * 64, ""), ("a/b", "a"), ("$(id)", ""), ("[::1]", "")):
+            self.assertEqual(access.host_name(typed), host, typed)
 
     def test_loopback_detection(self):
         for local in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
@@ -619,6 +692,8 @@ class TestRemoteDevices(TempCase):
         # A paired device still cannot let further devices in, or remove them.
         self.assertEqual(self.request("POST", "/api/access/code", {}, cookie=cookie)[0], 403)
         self.assertEqual(self.request("POST", "/api/access/revoke", {}, cookie=cookie)[0], 403)
+        self.assertEqual(self.request("POST", "/api/access/hosts", {"name": "evil.example"}, cookie=cookie)[0], 403)
+        self.assertEqual(self.request("GET", "/api/access/code", cookie=cookie)[0], 403)
 
         self.remote.return_value = True  # at the headset
         # Without an id nothing is removed: a request that lost its body must not forget every device.
@@ -647,6 +722,24 @@ class TestRemoteDevices(TempCase):
                 self.assertTrue(json.loads(body)["path"].startswith(file_manager.UPLOAD_DIR))
             else:
                 self.assertEqual(status, 400, bad)
+
+        # Names in any script, and names that come out the same: every file stays, and a repeated one replaces itself.
+        def upload(name, data):
+            status, _, body = self.request("POST", f"/api/upload?session=abcdef12&name={urllib.parse.quote(name)}", raw=data, cookie=cookie)
+            self.assertEqual(status, 200, body)
+            return json.loads(body)["path"]
+
+        paths = {name: upload(name, name.encode()) for name in ("Игра.apk", "ゲーム.apk", "a?b.apk", "a*b.apk", "a_b.apk", "л" * 300 + ".apk",
+                                                                "л" * 301 + ".apk", "main.12.com.x.game.obb")}
+        self.assertEqual(upload("a*b.apk", b"a*b.apk"), paths["a*b.apk"])
+        self.assertEqual(len(set(paths.values())), len(paths))
+        for name, path in paths.items():
+            self.assertTrue(path.endswith(os.path.splitext(name)[1]) and len(os.path.basename(path + ".part").encode()) <= 255, path)
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), name.encode())
+        for name in ("Игра.apk", "ゲーム.apk", "main.12.com.x.game.obb"):
+            self.assertEqual(os.path.basename(paths[name]), name)
+        self.assertEqual([os.path.basename(paths[n]) for n in ("a?b.apk", "a*b.apk", "a_b.apk")], ["a_b.apk", "a_b (2).apk", "a_b (3).apk"])
 
         listing = json.loads(self.request("GET", "/api/files", cookie=cookie)[2])
         self.assertIn("Received from other devices", [e["name"] for e in listing["entries"]])
@@ -679,35 +772,142 @@ class TestUpdater(TempCase):
             updates.safe_extract(self.tarball({"../outside.py": b"x"}), dest)
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "outside.py")))
 
-    def test_update_with_wrong_checksum_changes_nothing(self):
-        archive = self.tarball({"frameload/marker.txt": b"new"})
-        with open(archive, "rb") as f:
-            data = f.read()
+    def updating(self, entries, sums=None):
+        """A standalone install of 1.0.0 whose latest release, a stand-in, has these files."""
         root = os.path.join(self.tmp, "install")
-        os.makedirs(root)
-        self.patch(updates, "ROOT_DIR", root)
-        self.patch(updates, "CACHE_DIR", os.path.join(self.tmp, "cache"))
-        status = {"latest_tag": "v9.9.9", "download_url": "https://example.org/frameload-v9.9.9-standalone.tar.gz",
+        if not os.path.isdir(root):
+            for name, text in (("frameload/__init__.py", "old"), ("frameload/cli.py", "old"), ("frameload/gone.py", "old"),
+                               ("install.sh", "old"), ("run.sh", "old"), ("docs/old.md", "old"), ("my-notes.txt", "mine")):
+                self.write("install", name, data=text)
+        with open(self.tarball(entries), "rb") as f:
+            data = f.read()
+        name = "frameload-v9.9.9-standalone.tar.gz"
+        status = {"checked": True, "latest_tag": "v9.9.9", "download_url": f"https://example.org/{name}",
                   "checksums_url": "https://example.org/SHA256SUMS"}
-        self.patch(updates.UpdateManager, "check_app_update", return_value=status)
-        self.patch("urllib.request.urlopen", side_effect=lambda req, timeout=0: io.BytesIO(data))
-        popen = self.patch("subprocess.Popen")
-
-        with patch.object(updates, "_fetch", return_value=b"0" * 64 + b"  frameload-v9.9.9-standalone.tar.gz\n"):
+        sums = sums or f"{hashlib.sha256(data).hexdigest()}  {name}\n".encode()
+        with patch.object(updates, "ROOT_DIR", root), patch.object(updates, "_fetch", return_value=sums), \
+                patch.object(updates.UpdateManager, "check_app_update", return_value=status), \
+                patch("urllib.request.urlopen", side_effect=lambda req, timeout=0: io.BytesIO(data)), \
+                patch("subprocess.Popen") as self.restart, patch("subprocess.run"):
             res = updates.UpdateManager.perform_app_update()
-        self.assertFalse(res["success"])
-        self.assertIn("checksum", res["error"])
-        self.assertEqual(os.listdir(root), [])
-        popen.assert_not_called()
+        return res, root
 
-        good = hashlib.sha256(data).hexdigest().encode() + b"  frameload-v9.9.9-standalone.tar.gz\n"
-        with patch.object(updates, "_fetch", return_value=good):
-            res = updates.UpdateManager.perform_app_update()
+    def files(self, root):
+        found = {}
+        for folder, _, names in os.walk(root):
+            for name in names:
+                with open(os.path.join(folder, name), encoding="utf-8") as f:
+                    found[os.path.relpath(os.path.join(folder, name), root)] = f.read()
+        return found
+
+    NEW = {name: b"new" for name in ("frameload/__init__.py", "frameload/cli.py", "install.sh", "run.sh", "docs/new.md",
+                                     "CHANGELOG.md")}
+
+    def test_a_release_replaces_the_whole_program_and_nothing_else(self):
+        res, root = self.updating(self.NEW)
         self.assertTrue(res["success"], res)
-        self.assertTrue(os.path.isfile(os.path.join(root, "frameload", "marker.txt")))
+        # gone.py of the old version would still be imported; my-notes.txt is the player's
+        self.assertEqual(self.files(root), {**{name: "new" for name in self.NEW}, "my-notes.txt": "mine"})
+        self.assertEqual(sorted(os.listdir(root)), ["CHANGELOG.md", "docs", "frameload", "install.sh", "my-notes.txt", "run.sh"])
+        self.restart.assert_called_once()
 
-        self.patch(updates.UpdateManager, "check_app_update", return_value={"latest_tag": "v9.9.9", "download_url": "x"})
+    def test_a_release_that_cannot_be_used_changes_nothing(self):
+        _, root = self.updating({}, sums=b"nothing\n")
+        before = self.files(root)
+        wrong = b"0" * 64 + b"  frameload-v9.9.9-standalone.tar.gz\n"
+        for entries, sums, why in ((self.NEW, wrong, "checksum"), (self.NEW, b"x  y\n", "does not list"),
+                                   ({k: v for k, v in self.NEW.items() if k != "frameload/cli.py"}, None, "cli.py is missing"),
+                                   ({**self.NEW, "run.sh": b""}, None, "run.sh is missing"),
+                                   ({**self.NEW, "../outside.py": b"x"}, None, "unsafe path")):
+            res, _ = self.updating(entries, sums)
+            self.assertFalse(res["success"], why)
+            self.assertIn(why, res["error"])
+            self.assertIn("Nothing was changed", res["error"])
+            self.assertEqual(self.files(root), before, why)
+            self.assertFalse([n for n in os.listdir(root) if n.startswith(".")], why)
+            self.restart.assert_not_called()
+
+        self.patch(updates.UpdateManager, "check_app_update", return_value={"checked": True, "latest_tag": "v9.9.9", "download_url": "x"})
+        self.patch(updates, "ROOT_DIR", root)
         self.assertFalse(updates.UpdateManager.perform_app_update()["success"])  # no checksums: refuse
+
+    def test_a_drive_that_fills_up_changes_nothing(self):
+        _, root = self.updating({}, sums=b"nothing\n")
+        before = self.files(root)
+        with patch.object(updates, "safe_extract", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+            res, _ = self.updating(self.NEW)
+        self.assertFalse(res["success"])
+        self.assertIn("No space left", res["error"])
+        self.assertEqual((self.files(root), os.path.isdir(os.path.join(root, "docs"))), (before, True))
+        self.assertFalse([n for n in os.listdir(root) if n.startswith(".")])
+
+    def test_every_step_of_the_exchange_can_fail_and_goes_back(self):
+        _, root = self.updating({}, sums=b"nothing\n")
+        before, rename, step = self.files(root), os.rename, 0
+        while True:
+            step += 1
+            done = []
+
+            def failing(src, dst):
+                done.append(src)
+                if len(done) == step:
+                    raise PermissionError(errno.EACCES, "Permission denied")
+                rename(src, dst)
+            with patch("os.rename", failing):
+                res, _ = self.updating(self.NEW)
+            if len(done) < step:
+                break
+            self.assertFalse(res["success"], step)
+            self.assertEqual(self.files(root), before, step)
+            self.assertFalse([n for n in os.listdir(root) if n.startswith(".")], step)
+        self.assertGreater(step, 8)
+        self.assertTrue(res["success"], res)
+
+    def test_what_cannot_be_put_back_is_named_and_kept(self):
+        _, root = self.updating({}, sums=b"nothing\n")
+        rename, done = os.rename, []
+
+        def failing(src, dst):
+            done.append(src)
+            if len(done) >= 4:
+                raise PermissionError(errno.EACCES, "Permission denied")
+            rename(src, dst)
+        with patch("os.rename", failing):
+            res, _ = self.updating(self.NEW)
+        self.assertFalse(res["success"])
+        self.assertNotIn("Nothing was changed", res["error"])
+        work = [n for n in os.listdir(root) if n.startswith(".")]
+        self.assertEqual(len(work), 1)
+        self.assertIn(os.path.join(root, work[0], "old"), res["error"])
+        # The next try starts from there.
+        res, _ = self.updating(self.NEW)
+        self.assertTrue(res["success"], res)
+        self.assertEqual(self.files(root), {**{name: "new" for name in self.NEW}, "my-notes.txt": "mine"})
+
+    def test_an_update_that_was_cut_off_is_put_back_first(self):
+        _, root = self.updating({}, sums=b"nothing\n")
+        os.makedirs(os.path.join(root, ".frameload-update.abc123", "old"))
+        os.rename(os.path.join(root, "run.sh"), os.path.join(root, ".frameload-update.abc123", "old", "run.sh"))
+        res, _ = self.updating(self.NEW, sums=b"0" * 64 + b"  frameload-v9.9.9-standalone.tar.gz\n")
+        self.assertFalse(res["success"])
+        self.assertEqual(self.files(root)["run.sh"], "old")
+        self.assertFalse([n for n in os.listdir(root) if n.startswith(".")])
+
+    def test_one_update_at_a_time(self):
+        with updates._updating:
+            res = updates.UpdateManager.perform_app_update()
+        self.assertIn("being updated already", res["error"])
+        # And beside install.sh in a terminal, which would clear away the files this one is about to put in place.
+        _, root = self.updating({}, sums=b"nothing\n")
+        before = self.files(root)
+        terminal = os.open(root, os.O_RDONLY)
+        fcntl.flock(terminal, fcntl.LOCK_EX)
+        res, _ = self.updating(self.NEW)
+        self.assertIn("being updated already", res["error"])
+        self.assertEqual(self.files(root), before)
+        os.close(terminal)
+        for _ in range(2):  # the lock goes with the update
+            self.assertTrue(self.updating(self.NEW)[0]["success"])
 
     def test_update_check_is_cached(self):
         updates._check_cache.update(time=0.0, data=None)

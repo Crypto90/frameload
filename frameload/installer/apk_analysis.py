@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 import zipfile
+import zlib
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List
 
@@ -22,6 +23,10 @@ FRAMEBRIDGE_LIBS = ("libframe_settings.so", "libopenxr_loader_original.so")
 LEPTON_MAX_SDK = 30
 QUEST_SDK = 32
 ARM64 = "arm64-v8a"
+MANIFEST = "AndroidManifest.xml"
+MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+MAX_RESOURCES_BYTES = 256 * 1024 * 1024
+MAX_LIBRARY_BYTES = 256 * 1024 * 1024
 
 # Apps that verify their own signing certificate. Porting re-signs the APK, so they stop at their
 # loading screen. Getting past that would mean defeating the app's tamper check, which neither
@@ -31,6 +36,9 @@ SELF_SIGNATURE_CHECK_LIBS = {
 }
 
 READY, LIKELY, NEEDS_PORT, BLOCKED = "ready", "likely", "needs_port", "blocked"
+NOT_CHECKED = "Could not be checked"  # instead of the label of LIKELY
+# What cannot be installed at all, by the code of the issue: no app, or only a part of one.
+NOT_INSTALLABLE = ("not_an_app", "splits")
 PORTED_ON_HEADSET = "FrameLoad ports it on the headset: press Port & Play, or let automatic porting do it after installing."
 COMPAT_LABELS = {
     READY: "Ready for Steam Frame",
@@ -88,7 +96,7 @@ def _detect_engine(lib_set: set, names: List[str]) -> str:
     return "Native" if lib_set else "Java/Kotlin"
 
 
-def _build_compat(a: ApkAnalysis, manifest: ManifestInfo, platform_sdk: bool) -> Dict[str, Any]:
+def _build_compat(a: ApkAnalysis, manifest: ManifestInfo, platform_sdk: bool, has_manifest: bool) -> Dict[str, Any]:
     issues: List[Dict[str, str]] = []
 
     def issue(severity: str, code: str, message: str) -> None:
@@ -112,9 +120,13 @@ def _build_compat(a: ApkAnalysis, manifest: ManifestInfo, platform_sdk: bool) ->
     if a.min_sdk > QUEST_SDK:
         issue("warn", "min_sdk_new", f"Built for Android API {a.min_sdk} (13 or newer): even installed, it may call parts "
               "of Android that Lepton's Android 11 lacks and stop at start.")
-    if manifest.split_required:
+    if manifest.split_required or manifest.split:
         level = BLOCKED
-        issue("error", "splits", "This is one part of a split APK. Lepton installs a single APK, so the app needs a merged (universal) build.")
+        issue("error", "splits", "This is one part of an app that comes in several (split APKs), and it does not run alone. "
+              "Choose the file or folder that has all of its parts (.apks, .xapk), or get the app as one APK.")
+    if not has_manifest:
+        level = BLOCKED
+        issue("error", "not_an_app", "This is not an Android app: it has no AndroidManifest.xml.")
 
     for lib, app_name in SELF_SIGNATURE_CHECK_LIBS.items():
         if lib in a.libs and a.xr_runtime != "openxr":
@@ -152,10 +164,30 @@ def _build_compat(a: ApkAnalysis, manifest: ManifestInfo, platform_sdk: bool) ->
         issue("info", "hand_tracking", "Supports hand tracking. On the Frame the hand skeleton is driven by the controllers' finger sensors.")
     if platform_sdk:
         issue("warn", "platform_sdk", "Uses Meta's Platform SDK. Entitlement checks, friends and cloud saves have no service to talk to on the Frame.")
-    if not a.manifest_parsed:
+    label = COMPAT_LABELS[level]
+    if has_manifest and not a.manifest_parsed:
         issue("warn", "manifest", "AndroidManifest.xml could not be read; package name and launch checks are guesses.")
+        if level in (READY, LIKELY):
+            level, label = LIKELY, NOT_CHECKED
 
-    return {"level": level, "label": COMPAT_LABELS[level], "issues": issues}
+    return {"level": level, "label": label, "issues": issues}
+
+
+def refuse_what_is_no_app(analysis: ApkAnalysis) -> None:
+    """Raises ValueError for a file that cannot be installed, whatever is done to it (NOT_INSTALLABLE)."""
+    for issue in analysis.compat["issues"]:
+        if issue["code"] in NOT_INSTALLABLE:
+            raise ValueError(f"{issue['message']} Nothing was installed.")
+
+
+def read_member(apk: zipfile.ZipFile, name: str, limit: int) -> bytes:
+    """A file of an APK. BadZipFile when it is damaged, or says it is larger than such a file ever is."""
+    if apk.getinfo(name).file_size > limit:
+        raise zipfile.BadZipFile(f"{name} is too large")
+    try:
+        return apk.read(name)
+    except (zlib.error, EOFError, RuntimeError) as e:
+        raise zipfile.BadZipFile(f"{name} is damaged") from e
 
 
 # The headset OVRPort's dispatcher (lib/<abi>/libopenxr_loader.so of a ported APK) names to the game.
@@ -178,7 +210,7 @@ def headset_identity(apk_path: str) -> str:
                         if f"lib/{abi}/{DISPATCHER_LIB}" in names), "")
             if not lib or not any(f"lib/{ARM64}/{fb}" in names for fb in FRAMEBRIDGE_LIBS):
                 return ""
-            data = zf.read(lib)
+            data = read_member(zf, lib, MAX_LIBRARY_BYTES)
     except (OSError, zipfile.BadZipFile, KeyError):
         return ""
     for name, key in HEADSET_NAMES:
@@ -203,16 +235,16 @@ def inspect_apk(apk_path: str) -> ApkAnalysis:
             if len(parts) == 3 and parts[0] == "lib" and parts[2].endswith(".so"):
                 libs_by_abi.setdefault(parts[1], set()).add(parts[2])
 
-        if "AndroidManifest.xml" in names:
+        if MANIFEST in names:
             try:
-                manifest = read_manifest(zf.read("AndroidManifest.xml"))
+                manifest = read_manifest(read_member(zf, MANIFEST, MAX_MANIFEST_BYTES))
                 parsed = bool(manifest.package)
             except (AxmlError, KeyError, zipfile.BadZipFile):
                 pass
         label = manifest.label
         if not label and manifest.label_ref and "resources.arsc" in names:
             try:
-                label = resolve_string_resource(zf.read("resources.arsc"), manifest.label_ref)
+                label = resolve_string_resource(read_member(zf, "resources.arsc", MAX_RESOURCES_BYTES), manifest.label_ref)
             except (KeyError, zipfile.BadZipFile, MemoryError):
                 pass
 
@@ -257,7 +289,7 @@ def inspect_apk(apk_path: str) -> ApkAnalysis:
         min_sdk=manifest.min_sdk,
         manifest_parsed=parsed,
     )
-    analysis.compat = _build_compat(analysis, manifest, platform_sdk)
+    analysis.compat = _build_compat(analysis, manifest, platform_sdk, MANIFEST in names)
     return analysis
 
 

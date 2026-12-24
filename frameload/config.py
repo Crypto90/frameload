@@ -41,10 +41,7 @@ CONFIG_FILE = os.path.join(FRAMELOAD_DIR, "config.json")
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "server": {
-        "host": "0.0.0.0",
-        "port": 5050,
-        "auto_open_browser": False,
-        "allowed_hosts": [],
+        "allowed_hosts": [],  # `frameload allow-host`; the port is not a setting, see server_port()
     },
     "mirrors": {
         # The VR game mirror is off until the player turns it on (System > Mirror Manager): see mirror_enabled().
@@ -57,16 +54,13 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "last_updated": 0,
     },
     "download": {
-        "max_concurrent": 1,
         "chunk_size_kb": 1024,
         "auto_install_on_download": True,
         "delete_cache_after_install": True,
-        "bandwidth_limit_mbps": 0,
     },
     "game_defaults": {},
-    "steam": {
-        "add_grid_artwork": True,
-    },
+    # Whether covers for installed games are looked for on GitHub (installer/artwork.py).
+    "artwork": {"look_online": True},
     # The dashboard's look (System > Appearance): a..f, and Daylight's light or dark version.
     # Also "close_on_vr_start" (System > Starting Games, off unless set): a VR game's launcher closes
     # FrameLoad's window when the game shows its first picture (system/steam_ui.py).
@@ -102,6 +96,14 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "reports": {},            # manager/github_reports.py
     "auto_quality": {},       # manager/quality.py
 }
+
+
+def server_port() -> int:
+    """The port of FrameLoad's server: FRAMELOAD_PORT, else 5050, as in run.sh. install.sh's service is always on 5050."""
+    value = os.environ.get("FRAMELOAD_PORT") or "5050"
+    if not (value.isascii() and value.isdigit() and 0 < int(value) < 65536):
+        raise ValueError(f"FRAMELOAD_PORT is not a port number: {value}")
+    return int(value)
 
 
 class SettingsNotSaved(OSError):
@@ -175,6 +177,8 @@ class Config:
                 saved = self._recover()
             if saved is not None:
                 self._deep_update(self._config, saved, DEFAULT_CONFIG)
+                for key in ("max_concurrent", "bandwidth_limit_mbps"):  # up to v1.6.1, without any effect
+                    self._config["download"].pop(key, None)
             self._saved = copy.deepcopy(self._config)
             self._apply_held()
 

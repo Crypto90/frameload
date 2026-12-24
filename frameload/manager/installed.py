@@ -1,7 +1,6 @@
 """Installed games scanner and manager."""
 from __future__ import annotations
 
-import contextlib
 import glob
 import json
 import os
@@ -11,8 +10,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from ..config import ANCHOR_DIR
 from ..installer.artwork import artwork_info
-from ..system import fsutil
-from ..system.fsutil import is_valid_package, tree_stats
+from ..system.fsutil import is_valid_package, tree_files, tree_stats
 
 # What deployment.json holds as text. The file comes from the drive it lies on, which can be anybody's card.
 TEXT_FIELDS = ("title", "kind", "engine", "version_name", "version_code", "xr_runtime", "hand_tracking", "headset",
@@ -49,6 +47,8 @@ def read_record(dep_path: str, place: Dict[str, Any]) -> Optional[Dict[str, Any]
                 dep[key] = str(value)
     if not isinstance(dep.get("time", 0), (int, float)):
         del dep["time"]
+    if "time" not in dep and isinstance(dep.get("installed_at"), (int, float)):
+        dep["time"] = dep["installed_at"]  # Windows and Linux apps installed by v1.6.1 and older
     if "appid" in dep:
         try:
             dep["appid"] = int(dep["appid"] or 0)
@@ -138,29 +138,11 @@ PARTS = ("launch.sh", ".last_played", "lepton-app/game.apk", "lepton-data", "lep
 WRITTEN = ("launch.sh", "deployment.json", "settings.conf", ".refresh_rate", "framebridge.conf", "artwork.json")
 
 
-def _files(folder: str) -> Optional[Dict[str, Tuple[int, int]]]:
-    """Size and time of every file in a game's folder, looked at inside the container namespace: an app's private
-    saves belong to it, and this user may not even list them. None when some of them could not be looked at."""
-    if fsutil.podman():
-        with contextlib.suppress(ValueError):  # a file name that is not UTF-8
-            code, out = fsutil.unshare(["find", folder, "!", "-type", "d", "-printf", "%s %T@ %P\\0"])
-            if code == 0:
-                entries = (entry.split(" ", 2) for entry in out.split("\0") if entry)
-                return {name: (int(size), int(float(when))) for size, when, name in entries}
-    found, hidden = {}, []
-    for root, _, files in os.walk(folder, onerror=hidden.append):
-        for name in files:
-            path = os.path.join(root, name)
-            with contextlib.suppress(FileNotFoundError):
-                found[os.path.relpath(path, folder)] = (os.lstat(path).st_size, int(os.lstat(path).st_mtime))
-    return None if hidden else found
-
-
 def _has_more(here: str, there: str, but: Tuple[str, ...] = (), unplayed: bool = False) -> bool:
     """Whether here has a file that there lacks, or a newer one. Deleting only ever takes files away: then somebody
     went on using here (a mod was added, a setting saved), and it must not be taken for what a move left.
     unplayed: nobody played either since, so a save that differs at all, an older one put back too, says the same."""
-    one, two = _files(here), _files(there)
+    one, two = tree_files(here), tree_files(there)
     if one is None or two is None:
         return True  # nothing is given up that cannot be looked at
     for path, (size, when) in one.items():
@@ -272,12 +254,10 @@ class InstalledManager:
     def list_installed() -> List[Dict[str, Any]]:
         """Scans internal SSD and mounted MicroSD cards for installed games. A game with folders on two drives is
         listed once, as the one every action uses (pick_game)."""
+        from .launcher import GameLauncher
         from .sessions import summary as last_session  # sessions reads deployment.json through this module
         games = []
-        try:
-            running_containers = InstalledManager._get_running_lepton_containers()
-        except Exception:
-            running_containers = []
+        running_containers = InstalledManager._get_running_lepton_containers()
         try:
             anchors = InstalledManager.get_all_anchor_dirs()
         except Exception:
@@ -315,7 +295,10 @@ class InstalledManager:
                     art_dir = os.path.join(game_anchor, "artwork")
 
                     # Running status
-                    is_running = f"lepton-steamlaunch-{appid}" in running_containers if appid else False
+                    if running_containers is None:  # else a running game would lose its Stop button
+                        is_running = bool(GameLauncher.launcher_runs({"package": pkg, "base": base}))
+                    else:
+                        is_running = f"lepton-steamlaunch-{appid}" in running_containers if appid else False
                     gameid = (appid << 32) | 0x02000000 if appid > 0 else 0
 
                     games.append({
@@ -332,7 +315,7 @@ class InstalledManager:
                         "is_vr": bool(dep.get("is_vr", True)),
                         "engine": dep.get("engine", "Unknown"),
                         "version_name": dep.get("version_name", "1.0"),
-                        "version_code": dep.get("version_code", "1"),
+                        "version_code": dep.get("version_code", ""),
                         "apk_present": apk_present,
                         "apk_size": apk_size,
                         "installed_time": dep.get("time", 0),
@@ -346,6 +329,7 @@ class InstalledManager:
                         "compat": dep.get("compat", {}) if isinstance(dep.get("compat"), dict) else {},
                         "port_failed": bool(dep.get("port_failed", False)),
                         "port_error": dep.get("port_error", ""),
+                        "old_adapter": bool(dep.get("old_adapter")),  # porting.note_old_adapters
                         # Which app source it came from ({"source": "file"} for a file); None for installs
                         # made before FrameLoad recorded it.
                         "origin": dep.get("origin") if isinstance(dep.get("origin"), dict) else None,
@@ -385,11 +369,13 @@ class InstalledManager:
         return bool(game) and os.path.realpath(game["anchor"]) != os.path.realpath(dep["anchor"])
 
     @staticmethod
-    def _get_running_lepton_containers() -> List[str]:
+    def _get_running_lepton_containers() -> Optional[List[str]]:
+        """None when podman does not answer (it is stuck, or its storage is locked): then GameLauncher.launcher_runs()
+        tells. The dashboard waits for this, so not for long."""
         try:
-            res = subprocess.run(["podman", "ps", "--format", "{{.Names}}"], capture_output=True, text=True)
+            res = subprocess.run(["podman", "ps", "--format", "{{.Names}}"], capture_output=True, text=True, timeout=5)
             if res.returncode == 0:
                 return res.stdout.split()
-        except OSError:
+        except (OSError, subprocess.SubprocessError):
             pass
-        return []
+        return None

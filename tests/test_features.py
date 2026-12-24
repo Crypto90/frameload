@@ -6,14 +6,20 @@
 - One-Click Deep Linking (frameload:// protocol handler)
 """
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import json
 import os
 import shutil
+import sys
 import tempfile
+import urllib.parse
 import unittest
 import zipfile
 from unittest.mock import patch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from axml_builder import manifest, write_apk  # noqa: E402
 
 from frameload.installer.linux_native import LinuxNativeInstaller
 from frameload.installer.windows_proton import WindowsProtonInstaller
@@ -174,18 +180,29 @@ class TestNewMergedFeatures(unittest.TestCase):
             self.assertTrue(res["success"])
             self.assertEqual(res["action"], "launch")
 
-        # 4. frameload://sync (refused while the VR game mirror is off: test_mirror_opt_in.py)
-        with patch("frameload.catalog.vrp_mirror.VrpMirror.sync_catalog", return_value=True), \
-                patch("frameload.config.mirror_enabled", return_value=True):
-            res = ProtocolHandler.handle_url("frameload://sync")
-            self.assertTrue(res["success"])
-            self.assertEqual(res["action"], "sync")
+    def test_an_install_link_names_the_host_that_is_contacted(self):
+        from frameload.system.protocol import PendingLinks
+        PendingLinks._items.clear()
+
+        def ask(address):
+            result = ProtocolHandler.handle_url("frameload://install?url=" + urllib.parse.quote(address, safe=""))
+            return next((p for p in PendingLinks.all() if p["id"] == result.get("pending_id")), None)
+
+        for address, host in (("https://F-Droid.org/repo/a.apk", "f-droid.org"), ("https://example.com:443/a.apk", "example.com"),
+                              ("https://example.com:8443/a.apk", "example.com:8443"), ("https://[2001:db8::1]:8443/a.apk", "[2001:db8::1]:8443"),
+                              ("https://f-dro\u0456d.org/a.apk", "xn--f-drod-tvf.org")):  # a Cyrillic letter
+            pending = ask(address)
+            self.assertEqual(pending["host"], host)
+            self.assertTrue(pending["url"].startswith(f"https://{host}/"), pending["url"])
+        for address in ("https://f-droid.org@evil.example/a.apk", "https://f-droid.org:x@evil.example/a.apk", "https://@evil.example/a.apk",
+                        "https://example.com:port/a.apk", "https://example.com:99999/a.apk", "https://a..b/a.apk", "https:///a.apk",
+                        "https://[::1/a.apk", "https://example.com/a%2Eapk"):
+            self.assertIsNone(ask(address), address)
 
     def test_flat_app_gets_lepton_window_marker(self):
         target_anchor = os.path.join(self.tmp_dir, "flat_anchor")
         apk_path = os.path.join(self.tmp_dir, "flat_app.apk")
-        with zipfile.ZipFile(apk_path, "w") as zf:
-            zf.writestr("classes.dex", b"dex")
+        write_apk(apk_path, manifest("com.test.flatapp"))
 
         with patch("frameload.installer.lepton_quest.register_game_in_steam", return_value={"success": True}):
             res = LeptonInstaller.install_quest_game(

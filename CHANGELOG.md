@@ -7,6 +7,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.6.2] - 2026-12-23
+
+### Security
+- **Only the headset turns the VR game mirror on.** The switch and a mirror config of your own work only at the headset itself now; every paired device can still turn the mirror off. A new config needs an https address on the internet. One you applied before keeps working.
+- **Pairing is harder to disturb.** A device that enters five wrong codes has to wait for the next one, while others can still use this one, and the headset shows where wrong codes came from. The list of paired devices shows when and from where each was last used. A device that was not used for 90 days has to be paired again. Both pairing screens say that the connection is not encrypted: use it only on a network you trust.
+- A device you remove loses its Live View and an upload that is still running within seconds. Other web pages can no longer show the dashboard inside them, load its pictures or call any part of it. Install links show the host that is really contacted.
+- **A game stays inside its own data.** FrameLoad no longer follows a link that a game put there, which could lead to your other files when you added a mod or changed a setting.
+- 7-Zip and rclone are run only when they are exactly the files of their official releases.
+- **Reports leave out more personal data:** user and account names, all kinds of addresses, account ids, serial numbers, Wi-Fi names, sign-in tokens, cookies and passwords. This is for Copy Log, Send to GitHub and `frameload doctor` (`--full` prints everything).
+
+### Added
+- **Save backups you can restore.** Storage lists all of them with their size, to restore or delete. Restoring gives exactly the state of the backup, after the present saves were backed up; if anything goes wrong, nothing changes. Backups from v1.3.1 and older hold no private saves, so the present ones stay. Automatic backups of the last 7 days all stay, so trying out several backups does not cost the state from before; together they take at most 10 GB, and the Storage tab says when there was no room for one.
+- **Apps that come in several parts** (.xapk, .apks, split APKs) are put together on the headset with the porting tools. Without the tools FrameLoad says so, instead of installing half an app and calling it ready.
+- **Moving a game shows how far it is** and can be canceled. It goes on when you close FrameLoad, keeps the headset awake and has no time limit any more.
+- Windows and Linux apps have a Launch Log, which says which Proton was used and how the program ended, and a play time. Install an app again to get this.
+- **System > Game Covers** says that FrameLoad looks for covers on GitHub, and can switch that off.
+- System > Self-Test tells you when the headset slept although FrameLoad kept it awake.
+
+### Changed
+- **Downloads survive a restart of FrameLoad.** Apps go on where they were, paused and failed ones stay in the list. An install that was cut off waits for you to press Resume. Games from the VR game mirror come back paused, and not at all while the mirror is off.
+- **FrameLoad's own update is all or nothing.** It is made ready beside the installed version and replaces it only when it is complete. This is true for `frameload-installer.sh` as well, which could break FrameLoad on a full drive. Updates are also much smaller (4 MB instead of 18), and they wait for running Windows and Linux apps too.
+- **A FrameLoad installed with git is offered releases only**, no longer every change on the way to one. The install command in a terminal still brings the newest state. An update needs 50 MB of free space, so it is no longer left half done on a full drive.
+- **What you set for a game in Steam stays:** its name, pictures, icon, categories, launch options and hiding it survive updates, ports, moves and Restart Steam Now. A moved game keeps its tile with its play time, and uninstalled games do not come back as dead tiles.
+- **After an update, the OBB files of the version before are deleted**, once the new version is completely in place. Games you have are cleaned once, where it is certain which files are old.
+- **Freeze Guard ends a game at once when the headset runs out of memory**; it used to copy the game's logs first, and did not look while it waited for podman. A game that loads a big level for a long time gets up to two minutes instead of being taken for a frozen one.
+- **Automatic quality learns from its mistakes.** It does not go back to a resolution at which a game hung, crashed or was too slow, one slow evening no longer holds a game at 72 Hz, it settles when it has to go below 1.0x, and a resolution you set for all games under System is left alone.
+- **Games that FramePort installed keep FramePort's launcher** when you change settings in FrameLoad. Their settings say which of them work.
+- **Unreal games that crash with FrameLoad's older loading-screen fix are ported again by themselves** with FramePort's newer one. Other games ported with it have a Port Again button on their page.
+- The dashboard opens faster, also with a large library, and asks the headset far less often when nobody uses it or a VR game runs.
+- A game that cannot run on the Steam Frame shows **Why?** instead of Play. Move Selected asks before it moves. The game page shows only what is known about a game.
+- **Compatibility list:** starting a game for less than two minutes no longer replaces what your headset reported before. The newest version decides a game's status once a fifth of its headsets have played it. 2D apps can count as working. Sessions that say nothing about the game are not reported, and a report that did not get through is sent after the next one. The website speaks of games you own; unofficial ports and changed copies of commercial games are no longer listed.
+- `frameload://sync` links do nothing any more: press Sync Catalog in Browse. `frameload` commands end with exit code 1 when they did not work. The installer changes nothing when it is started with `sudo`.
+
+### Fixed
+- **A ported game no longer falls back to its old version.** After an update, porting took the APK of the version before. If a game kept coming back with its old version, update it once more. A game you update while it is being ported keeps its new version, too.
+- **Windows and Linux programs install completely.** A ZIP is unpacked, an .exe brings the folder it needs, and the game starts instead of a runtime installer beside it. The form shows which program will start and lets you choose. Another program of the same name no longer replaces the installed one: FrameLoad asks whether it is a new version, also when the first one is on a card that is not connected.
+- **A game cannot be started while it is being moved**, and the original is deleted only once the copy is completely on the drive and holds every file, private saves included.
+- **Stop is honest.** It no longer says that a game was stopped, or was not running, when FrameLoad could not find out, and a running game keeps its Stop button when podman does not answer. When podman hangs, the library still appears after a few seconds, and updates, save backups and uninstalls no longer wait for ever.
+- A port that hangs ends at its time limit, so that other games can be ported again.
+- **Freeze Guard no longer stops a game shortly after you put the headset back on**, or one that sets up its graphics anew while it runs.
+- **Storage: Uninstall Selected and Move Selected always act on the drive whose games are shown**, also while another drive is still being read or does not answer.
+- Update All never installs an older version, or another app with the same title.
+- Several changes to the Steam library at the same time no longer overwrite each other or your own shortcuts. A damaged list of one Steam account no longer stops the others, and FrameLoad keeps a copy of the list for each of the last 7 days it changed it.
+- **With a controller or keyboard**, dialogs take the focus and give it back, the chosen game or drive stays chosen when the page is redrawn, and every drive, link, text field and System setting can be reached, in all six looks. The stick of a right-hand controller only scrolls.
+- **When something fails, FrameLoad says so.** It no longer reports a success or an empty library. A bar tells you when FrameLoad does not answer, and after an update the page waits until the new version runs.
+- **On a phone** every look fits the screen, no button is covered, and Live View has its controls below the picture. Badges and notes are easier to read, and every control is at least 40 pixels high.
+- Live View no longer stands still when the browser does not allow sound, starts anew when the headset's picture got stuck, and two people can watch with different saved qualities.
+- Port & Play starts the game also when the connection to FrameLoad was lost for a moment, and a port that ended with a restart of FrameLoad is no longer shown as running for ever.
+- Install File forgets the last file: another one gets its own name and 2D setting. Files that are not Android apps are refused, and an APK that cannot be checked is no longer called ready.
+- Storage lists what an interrupted install or uninstall left behind. An uninstall that was cut off is finished at the next start. What a move that was cut off had copied is deleted at the next start instead of filling the drive unseen, unless the game itself is not there. Clean Cache no longer deletes a bundle that is just being installed.
+- A graphics hang of another program is no longer blamed on your game. An Unreal game that reached its memory limit now says so in What Happened.
+- Games installed by v1.2 and v1.3 show their real version again. A game that could not be brought up to date for a new FrameLoad is tried again at the next start.
+- Mods can be added to and deleted from folders the game made itself.
+- An update you just installed is no longer offered again, and an install link is asked about again when the answer did not reach FrameLoad.
+- Browse shows all titles on a large window. It could stop after the first 40 when the headset was busy.
+- Uploads keep their names in every language and their file type.
+- Opening FrameLoad right after the headset has started no longer starts a second server beside its service. FrameLoad works from a folder with spaces in its name. System > FrameLoad Log works without systemd.
+- Other devices with many open connections can no longer make the dashboard unreachable on the headset.
+- A wrong clock no longer holds back the porting tools, covers or What Happened, or makes a session of years.
+
+---
+
 ## [v1.6.1] - 2026-12-22
 
 ### Security

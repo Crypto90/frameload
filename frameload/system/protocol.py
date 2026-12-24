@@ -16,7 +16,7 @@ import threading
 import time
 import urllib.parse
 import uuid
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
 MAX_PENDING = 10
 PENDING_TTL = 15 * 60
@@ -54,6 +54,25 @@ class PendingLinks:
         return item
 
 
+def _web_address(url: str) -> Optional[Tuple[str, str]]:
+    """The address of an install link as it will be downloaded, and the host the player is asked about: exactly the one
+    that is contacted, in the spelling that cannot pass for another. None when it is no https address of an .apk."""
+    try:
+        target = urllib.parse.urlparse(url)
+        port = target.port
+        host = (target.hostname or "").encode("idna").decode("ascii")
+    except ValueError:  # UnicodeError is one too
+        return None
+    if target.scheme != "https" or "@" in target.netloc or not (host or "").strip("."):
+        return None
+    if ":" in host:
+        host = f"[{host}]"
+    if port and port != 443:
+        host += f":{port}"
+    # The query parser decoded the address; encode its path again so spaces survive.
+    return urllib.parse.urlunparse(target._replace(netloc=host, path=urllib.parse.quote(target.path, safe="/%:@+~"))), host
+
+
 class ProtocolHandler:
     @staticmethod
     def handle_url(url: str) -> Dict[str, Any]:
@@ -72,17 +91,16 @@ class ProtocolHandler:
             return ""
 
         if action in ("install", "download"):
-            dl_url = first("url")
-            target = urllib.parse.urlparse(dl_url)
-            if target.scheme != "https" or not target.netloc:
-                return {"success": False, "error": "Install links must point to an https:// address."}
-            if not target.path.lower().endswith(".apk"):
+            address = _web_address(first("url"))
+            if not address:
+                return {"success": False, "error": "Install links must point to an https:// address, without a user name."}
+            dl_url, host = address
+            path = urllib.parse.urlparse(dl_url).path
+            if not path.lower().endswith(".apk"):
                 return {"success": False, "error": "Install links must point to an .apk file."}
-            # The query parser decoded the address; encode its path again so spaces survive.
-            dl_url = urllib.parse.urlunparse(target._replace(path=urllib.parse.quote(target.path, safe="/%:@+~")))
-            filename = os.path.basename(urllib.parse.unquote(target.path))
+            filename = os.path.basename(urllib.parse.unquote(path))
             item = PendingLinks.add({
-                "kind": "download", "url": dl_url, "host": target.netloc,
+                "kind": "download", "url": dl_url, "host": host,
                 "title": (first("title") or os.path.splitext(filename)[0])[:120],
             })
             return {"success": True, "action": "install", "needs_confirmation": True, "pending_id": item["id"]}
@@ -117,13 +135,6 @@ class ProtocolHandler:
                 res["error"] = result.get("error") or "The game could not be started."
             return res
 
-        if action == "sync":
-            from ..catalog.vrp_mirror import VrpMirror
-            from ..config import MIRROR_OFF, mirror_enabled
-            if not mirror_enabled():  # a link never turns it on
-                return {"success": False, "action": "sync", "error": MIRROR_OFF}
-            return {"success": VrpMirror().sync_catalog(), "action": "sync"}
-
         return {"success": False, "error": f"Unknown action: {action}"}
 
     @staticmethod
@@ -136,11 +147,12 @@ class ProtocolHandler:
             from . import power
             # Like the Install File tab: the headset stays awake while a large game is copied.
             with power.busy(f"Installing {item['title'] or os.path.basename(item['path'])}"):
-                result = PackageLoader.install_source(source_path=item["path"], title=item["title"],
-                                                      device_id=item.get("device") or None)
+                options = {"title": item["title"], "device_id": item.get("device") or None}
+                result = PackageLoader.install_parts_in_background(item["path"], lambda: None, **options) \
+                    or PackageLoader.install_source(source_path=item["path"], **options)
             # Like an install from the dashboard: a Quest game is ported unless automatic porting is off.
             try:
-                result["porting"] = porting.auto_port(result)
+                result["porting"] = result.get("porting") or porting.auto_port(result)
             except Exception as e:  # the install itself succeeded
                 result["porting"] = {"needed": True, "started": False, "reason": "error", "error": str(e)}
             return {"success": True, "action": "sideload", "result": result}

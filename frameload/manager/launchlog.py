@@ -56,20 +56,24 @@ RULES = [
      "The lines around the crash are in the log below. Game-specific fixes come from FramePort's patches."),
     (r"Signal SIG(?:TERM|INT) received", "info", "Closed by its launcher",
      "Steam's Exit game, or the system, told the game to end."),
+    # What the launcher of a Windows or Linux app writes (installer/programs.py).
+    (r"(?m)^\[FrameLoad\] .* ended with exit status (?!0$|129$|130$|143$)\d+$", "warn", "The program stopped with an error",
+     "The lines above its last one in the log below usually say why. Windows and Linux apps are experimental: not every "
+     "one of them runs on the headset."),
     (r"FrameBridge: pacing: (?P<fps>[0-9.]+) fps", "ok", "The game was running",
      "FrameBridge reported frames being shown."),
     (r"Early-exit", "warn", "The container stopped early",
      "Lepton ended before the app was running. The lines above that message usually say why."),
     (r"logcat: Unexpected EOF!|Logcat read failure", "warn", "Lepton stopped copying the game's log",
      "The game itself may have kept running; its later lines are missing here. FrameLoad then asks the game's "
-     "container directly whether it shows a picture. Its later lines are missing here. If you only heard the game while it ran, Show on its page brings it in front."),
+     "container directly whether it shows a picture. If you only heard the game while it ran, Show on its page brings it in front."),
 ]
 
 # The last line steam_ui writes to dashboard.log: "result: <what happened to Steam's menu>".
 DASHBOARD_RESULTS = {
     "no-frames": ("info", "FrameLoad saw no VR picture from the game",
                   "So Steam's menu and FrameLoad's window were left in front of it. If you only heard the game, press "
-                  "Show {title} in FrameLoad (in its header or on the game's page). If the headset then stays black, "
+                  "Show on {title}'s page in FrameLoad. If the headset then stays black, "
                   "the game itself does not draw."),
     "player": ("info", "You opened Steam's menu yourself",
                "FrameLoad stops closing Steam's menu once you press the Steam button, so it stayed open."),
@@ -94,11 +98,11 @@ def read_log(package_name: str) -> Dict[str, Any]:
             "severity": "info", "title": "This game has not been started yet",
             "advice": "Start it once from your Steam library or with Launch; its log appears here."}]}
 
-    try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            lines = f.read().splitlines()
-    except OSError as e:
-        raise OSError(f"Could not read the launch log: {e}") from e
+    from . import sessions
+    text = sessions.cut_log(path)  # of a log of hundreds of MB only what matters
+    if text is None:
+        raise OSError(f"Could not read the launch log ({path}).")
+    lines = text.splitlines()
     findings = diagnose(lines) + session_findings(base, dep)
     if len(findings) > 1:  # "nothing known" is only true when nothing else was found
         findings = [f for f in findings if f["title"] != NOTHING_FOUND]
@@ -106,8 +110,8 @@ def read_log(package_name: str) -> Dict[str, Any]:
         "package": package_name,
         "exists": True,
         "modified": os.path.getmtime(path),
-        "lines": [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in lines[-MAX_LINES:]],
-        "truncated": len(lines) > MAX_LINES,
+        "lines": lines[-MAX_LINES:],
+        "truncated": len(lines) > MAX_LINES or os.path.getsize(path) > sessions.LOG_COPY_MAX,
         "findings": findings,
     }
 
@@ -163,8 +167,9 @@ def session_findings(base: str, dep: Dict[str, Any]) -> List[Dict[str, str]]:
         findings.append({
             "severity": "info", "title": "Started directly (Steam had not loaded it)",
             "advice": "It was installed or moved while Steam was running, so Steam has no entry for it yet: Steam shows "
-                      "no Resume or Exit for it. End it with Stop in FrameLoad. After Steam restarts, Play starts it "
-                      "through Steam."})
+                      "no Resume or Exit for it. "
+                      + ("End it with Stop in FrameLoad. " if dep.get("kind", "quest") in ("quest", "flat") else "")
+                      + "After Steam restarts, Play starts it through Steam."})
 
     path = os.path.join(base, "dashboard.log")
     try:

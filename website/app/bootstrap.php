@@ -8,6 +8,36 @@ const GITHUB_URL = 'https://github.com/Crypto90/frameload';
 const KOFI_URL = 'https://ko-fi.com/K3K314GUP';
 const INSTALL_COMMAND = 'curl -fsSLO https://github.com/Crypto90/frameload/releases/latest/download/frameload-installer.sh && bash frameload-installer.sh';
 
+/** Ends the request when the site cannot answer now; what went wrong is for the server's log only. */
+function unavailable(string $why): never
+{
+    if (PHP_SAPI === 'cli') {
+        fwrite(STDERR, "$why\n");
+        exit(1);
+    }
+    error_log("FrameLoad website: $why");
+    $text = 'The compatibility list cannot answer right now. Try again in a few minutes.';
+    $api = str_starts_with($_SERVER['SCRIPT_NAME'] ?? '', '/api/v1/');
+    if (!headers_sent()) {
+        http_response_code(503);
+        header('Retry-After: 300');
+        header('Content-Type: ' . ($api ? 'application/json' : 'text/plain') . '; charset=utf-8');
+    }
+    echo $api ? json_encode(['ok' => false, 'error' => $text]) : $text;
+    exit;
+}
+
+if (PHP_SAPI !== 'cli') {
+    ini_set('display_errors', '0');
+    set_exception_handler(fn(Throwable $e) => unavailable(
+        get_class($e) . ": {$e->getMessage()} in {$e->getFile()}:{$e->getLine()}"));
+}
+foreach (['pdo_sqlite', 'mbstring'] as $extension) {
+    if (!extension_loaded($extension)) {
+        unavailable("PHP's $extension extension is missing");
+    }
+}
+
 // Statuses, best first. "untested": listed, but neither the team nor enough headsets (STATUS_MIN_HEADSETS) tried it.
 const STATUSES = [
     'working' => ['label' => 'Working', 'blurb' => 'Starts, shows its picture and plays normally.'],
@@ -25,12 +55,20 @@ function config(): array
             'db_path' => DATA_DIR . '/frameload.sqlite',
             // Install ids and addresses are stored only as HMACs with this secret. Set your own in config.php.
             'secret' => 'change-me',
+            'site_url' => 'https://frameload.crypto90.de', // links to the site itself; never taken from a request
+            'trusted_proxies' => [],
             'reports_per_hour_per_ip' => 120,
             'reports_per_hour_per_install' => 60,
             'icon_uploads_per_hour_per_ip' => 40,
         ], is_file($file) ? (require $file) : []);
     }
     return $config;
+}
+
+/** The address of a page or file of this site, for links that leave it. */
+function site_url(string $path = '/'): string
+{
+    return rtrim(config()['site_url'], '/') . $path;
 }
 
 function db(): PDO
@@ -48,7 +86,8 @@ function db(): PDO
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
     ]);
-    $pdo->exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 4000;');
+    $pdo->exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 4000;');
+    write_ahead($pdo);
     migrate($pdo);
     // The maintainers' list is applied on the first start and again whenever seed.php changes.
     require_once APP_DIR . '/seed.php';
@@ -61,6 +100,24 @@ function db(): PDO
     }
     upkeep($pdo);
     return $pdo;
+}
+
+/** Lets requests read while one writes. For this change SQLite does not wait for other requests, so this does. */
+function write_ahead(PDO $pdo): void
+{
+    for ($tries = 40; $pdo->query('PRAGMA journal_mode')->fetchColumn() !== 'wal'; $tries--) {
+        try {
+            $pdo->query('PRAGMA journal_mode = WAL')->fetchColumn();
+        } catch (PDOException $e) {
+            if (!$tries || $e->errorInfo[1] !== 5) { // 5: locked. Anything else will not pass by waiting.
+                throw $e;
+            }
+        }
+        if (!$tries) {
+            return; // a drive that cannot do it: everything works, only slower
+        }
+        usleep(100000);
+    }
 }
 
 function migrate(PDO $pdo): void
@@ -167,14 +224,85 @@ function h(?string $text): string
     return htmlspecialchars((string)$text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
 
-function hmac(string $value): string
+function hmac(string $value, ?string $key = null): string
 {
-    return hash_hmac('sha256', $value, config()['secret']);
+    return hash_hmac('sha256', $value, $key ?? config()['secret']);
 }
 
+// Secrets that stand in this public repository: config.php was not filled in.
+const PUBLIC_SECRETS = ['', 'change-me', 'replace-with-a-long-random-string'];
+
+/**
+ * The key for the hashes of addresses: config.php's secret, or one made here once when that is a public one, with which
+ * anybody could try all addresses. (The ids of headsets are too long to try, so their hashes stay as they are stored.)
+ */
+function address_key(): string
+{
+    $secret = (string)config()['secret'];
+    if (!in_array($secret, PUBLIC_SECRETS, true)) {
+        return $secret;
+    }
+    $file = DATA_DIR . '/secret.php';
+    if (!is_file($file)) {
+        $new = $file . '.' . bin2hex(random_bytes(4));
+        touch($new);
+        chmod($new, 0600);
+        file_put_contents($new, "<?php return '" . bin2hex(random_bytes(32)) . "';\n");
+        // The first of several requests makes it. (Some hosts switch link() off.)
+        if ((function_exists('link') && @link($new, $file)) || is_file($file)) {
+            unlink($new);
+        } else {
+            rename($new, $file);
+        }
+    }
+    return (string)require $file;
+}
+
+/** The sender's address. Behind the site's own reverse proxies ('trusted_proxies') it is the one they pass on. */
 function client_ip(): string
 {
-    return $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
+    $ip = preg_replace('/^::ffff:(?=\d+\.)/i', '', $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0'); // IPv4 written as IPv6
+    // Each proxy adds at the end who called it, so only what a trusted one wrote is believed.
+    foreach (array_reverse(explode(',', $_SERVER['HTTP_X_FORWARDED_FOR'] ?? '')) as $caller) {
+        if (!in_array($ip, (array)config()['trusted_proxies'], true) || !filter_var(trim($caller), FILTER_VALIDATE_IP)) {
+            break;
+        }
+        $ip = trim($caller);
+    }
+    return $ip;
+}
+
+/**
+ * What the hourly limits know a sender by: 16 digits for its network, 48 for itself. An IPv6 connection may use any
+ * address of its /64, so all of that is one sender, and a /48 is its network.
+ */
+function sender_hash(): string
+{
+    $ip = (string)@inet_pton(client_ip());
+    if (str_starts_with($ip, str_repeat("\0", 10) . "\xff\xff")) {
+        $ip = substr($ip, 12); // IPv4 written as IPv6
+    }
+    $part = fn(string $name, int $bytes) => hmac($name . bin2hex(strlen($ip) === 16 ? substr($ip, 0, $bytes) : $ip), address_key());
+    return substr($part('network:', 6), 0, 16) . substr($part('ip:', 8), 0, 48);
+}
+
+const NETWORK_SENDERS = 5; // a whole network may send as much as this many single senders
+
+/** Whether this sender or its network sent as much as it may in an hour; $table is reports or icon_uploads. */
+function over_limit(PDO $pdo, string $table, string $sender, int $limit): bool
+{
+    $network = substr($sender, 0, 16);
+    $stmt = $pdo->prepare("SELECT COUNT(*) AS network, COALESCE(SUM(ip_hash = ?), 0) AS own FROM $table
+                           WHERE ip_hash >= ? AND ip_hash < ? AND created_at >= ?");
+    $stmt->execute([$sender, $network, $network . 'g', time() - 3600]);
+    $sent = $stmt->fetchAll()[0]; // all of it: an open read would make a later write fail while another report is stored
+    return $sent['own'] >= $limit || $sent['network'] >= $limit * NETWORK_SENDERS;
+}
+
+/** Text from a request; '' for a list or anything else. */
+function text(mixed $value): string
+{
+    return is_string($value) ? $value : '';
 }
 
 function valid_package(string $package): bool
@@ -219,9 +347,28 @@ function json_out(array $data, int $status = 200): never
     http_response_code($status);
     header('Content-Type: application/json; charset=utf-8');
     header('Cache-Control: no-store');
-    header('Access-Control-Allow-Origin: *');
-    echo json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    echo to_json($data);
     exit;
+}
+
+function to_json(mixed $data): string
+{
+    return json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+}
+
+/** For the addresses headsets send to: only a JSON POST is taken, and none that a web page makes its visitor send. */
+function only_from_headsets(string $what): void
+{
+    if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+        json_out(['ok' => false, 'error' => "POST $what"], 405);
+    }
+    // Browsers name the page in one of these; no version of FrameLoad sends them.
+    if (isset($_SERVER['HTTP_ORIGIN']) || isset($_SERVER['HTTP_SEC_FETCH_SITE'])) {
+        json_out(['ok' => false, 'error' => 'this address takes nothing from web pages'], 403);
+    }
+    if (!preg_match('~^application/json\s*(;|$)~i', $_SERVER['CONTENT_TYPE'] ?? '')) {
+        json_out(['ok' => false, 'error' => 'the Content-Type must be application/json'], 415);
+    }
 }
 
 function relative_time(?int $time): string
@@ -248,7 +395,7 @@ function relative_time(?int $time): string
 const IP_HASH_KEEP = 86400;
 const REPORT_KEEP_DAYS = 180;
 
-/** Once an hour, by whichever request comes first: lists and names the games that are due, and deletes old data. */
+/** Once an hour, by whichever request comes first: lists and names the games that are due, deletes what is old. */
 function upkeep(PDO $pdo): void
 {
     $last = (string)$pdo->query("SELECT value FROM meta WHERE key = 'last_purge'")->fetchColumn();
@@ -272,10 +419,15 @@ function upkeep(PDO $pdo): void
     }
     $pdo->prepare("UPDATE reports SET ip_hash = '' WHERE ip_hash != '' AND created_at < ?")->execute([time() - IP_HASH_KEEP]);
     $pdo->prepare('DELETE FROM reports WHERE created_at < ?')->execute([time() - REPORT_KEEP_DAYS * 86400]);
-    // A game that never made it onto the list goes with its last report.
-    $pdo->exec("DELETE FROM games WHERE state = 'new' AND package NOT IN (SELECT package FROM reports)");
+    // A game goes with its last report, unless the team or the owner decided about it. The icon the owner took away
+    // stays away: such a game only leaves the list.
+    $pdo->exec("UPDATE games SET state = 'new' WHERE state = 'listed' AND curated_status IS NULL
+                AND package NOT IN (SELECT package FROM reports)");
+    $pdo->exec("DELETE FROM games WHERE state = 'new' AND icon_blocked = 0 AND package NOT IN (SELECT package FROM reports)");
+    delete_icons_without_game($pdo);
     $pdo->exec('CREATE TABLE IF NOT EXISTS icon_uploads (ip_hash TEXT NOT NULL, created_at INTEGER NOT NULL)');
     $pdo->prepare('DELETE FROM icon_uploads WHERE created_at < ?')->execute([time() - IP_HASH_KEEP]);
+    list_changed($pdo);
 }
 
 /** The site operator's details for the legal notice and privacy page (config.php 'operator'). */
@@ -294,3 +446,4 @@ function operator_ready(): bool
 
 require_once APP_DIR . '/status.php';
 require_once APP_DIR . '/icons.php';
+require_once APP_DIR . '/list.php';

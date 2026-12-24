@@ -1,6 +1,6 @@
 """Self-test: checks, on the headset, every assumption FrameLoad makes about the Steam Frame.
 
-`frameload doctor` prints the result; the dashboard shows it under System. Each check reports what
+`frameload doctor` prints the result (ready to post: see format_report); the dashboard shows it under System. Each check reports what
 it found, so a failing one says what to look at instead of leaving a game that silently won't start.
 """
 from __future__ import annotations
@@ -14,7 +14,8 @@ import shutil
 import socket
 from typing import Any, Dict, List
 
-from ..config import ANCHOR_DIR, HOME, STEAM_DIR
+from ..config import ANCHOR_DIR, HOME, STEAM_DIR, server_port
+from .privacy import redact
 from .steamos import CONTAINERS_CONF, get_os_release, is_steam_frame, is_steam_running, lepton_status, storage_info
 
 OK, WARN, FAIL, INFO = "ok", "warn", "fail", "info"
@@ -68,6 +69,25 @@ def _steamvr_settings() -> Dict[str, str]:
     return _check("SteamVR refresh rate", OK, "SteamVR's per-game settings answer: each game gets its refresh rate.")
 
 
+def _keep_awake() -> Dict[str, str]:
+    """Whether SteamOS keeps the promise Keep Awake is built on: seen on this headset, not assumed (power.history)."""
+    from . import power
+
+    if not power.KeepAwake.available():
+        return _check("Keep Awake", WARN, "This system has no systemd-inhibit, so FrameLoad cannot keep it awake.")
+    seen = power.history()
+    if seen["slept"]:
+        return _check("Keep Awake", WARN,
+                      f"The headset slept for {seen['slept'] / 60:.0f} min in all although FrameLoad kept it awake. If you did not "
+                      "send it to sleep yourself, choose a longer time until sleep in Steam's settings before long "
+                      "downloads, and please report this.")
+    if seen["held"] >= 1800:
+        return _check("Keep Awake", OK, f"Kept the headset awake for {seen['held'] / 60:.0f} min so far; it never slept meanwhile.")
+    return _check("Keep Awake", INFO, "Not used for long yet, so FrameLoad cannot tell whether it works on this headset. To "
+                                      "try it: choose a short time until sleep in Steam's settings, press Until I Switch It "
+                                      "Off under System > Keep Awake, leave the headset for longer than that, then run this again.")
+
+
 def run_checks() -> Dict[str, Any]:
     checks: List[Dict[str, str]] = []
     osr = get_os_release()
@@ -115,7 +135,9 @@ def run_checks() -> Dict[str, Any]:
     no_apk = [g["package"] for g in lepton_games if not g.get("apk_present")]
     unported = [g["title"] for g in lepton_games if (g.get("compat") or {}).get("level") == "needs_port"]
     blocked = [g["title"] for g in lepton_games if (g.get("compat") or {}).get("level") == "blocked"]
-    state = FAIL if no_apk else (WARN if unported or blocked else OK)
+    from ..manager import migrate
+    waiting = [g for g in lepton_games if migrate.needs_migration(g["package"])]
+    state = FAIL if no_apk else (WARN if unported or blocked or waiting else OK)
     detail = f"{len(games)} installed in {ANCHOR_DIR}."
     if no_apk:
         detail += " Missing game.apk: " + ", ".join(no_apk) + "."
@@ -123,6 +145,10 @@ def run_checks() -> Dict[str, Any]:
         detail += " Need porting: " + ", ".join(unported) + "."
     if blocked:
         detail += " Cannot run: " + ", ".join(blocked) + "."
+    if waiting:
+        why = next((f" ({migrate.failed[g['package']]})" for g in waiting if g["package"] in migrate.failed), "")
+        detail += (" Not brought up to date for this FrameLoad yet: " + ", ".join(g["title"] for g in waiting) + f"{why}. "
+                   "Close them, check the free space, then restart FrameLoad.")
     checks.append(_check("Installed games", state, detail))
 
     try:
@@ -160,11 +186,18 @@ def run_checks() -> Dict[str, Any]:
     if port.get("version"):
         try:
             from ..installer import framebridge_patch
+            from ..installer.porting import _version_tuple, note_old_adapters
             build = framebridge_patch.find_build(port["version"])
-            checks.append(_check("FrameBridge fixes", OK if build else INFO,
-                                 f"FramePort {port['version']} ports with FrameLoad's fixes ({build['tag']})." if build else
-                                 f"No build of FrameLoad's fixes for FramePort {port['version']} yet (one is made within a "
-                                 "day of a FramePort release); games port with FramePort's own adapter meanwhile."))
+            old = note_old_adapters(port["version"])
+            own_fix = _version_tuple(port["version"]) >= framebridge_patch.OWN_FIX_SINCE
+            checks.append(_check("FrameBridge fixes", OK if build or own_fix else INFO,
+                                 (f"FramePort {port['version']} ports with FrameLoad's fixes ({build['tag']})." if build else
+                                  f"FramePort {port['version']} has the fix for games that stop at their loading screen itself."
+                                  if own_fix else
+                                  f"FramePort {port['version']} is too old for the fix of games that stop at their loading "
+                                  "screen; FrameLoad updates it by itself.")
+                                 + (f" Ported with FrameLoad's older one: {', '.join(old)}. If one crashes while it loads, "
+                                    "press Port Again on its page." if old else "")))
         except Exception as e:
             checks.append(_check("FrameBridge fixes", WARN, str(e)))
     venv_ok = all(importlib.util.find_spec(m) for m in ("venv", "ensurepip"))
@@ -173,6 +206,8 @@ def run_checks() -> Dict[str, Any]:
 
     store = storage_info()
     checks.append(_check("Storage", OK if store["free_gb"] >= 5 else WARN, f"{store['free_gb']} GB free in {HOME}."))
+
+    checks.append(_keep_awake())
 
     cameras = _cameras()
     checks.append(_check("Cameras", INFO,
@@ -184,13 +219,16 @@ def run_checks() -> Dict[str, Any]:
 
     node = socket.gethostname()
     checks.append(_check("Dashboard address", INFO,
-                         f"Reachable by IP address, http://localhost:5050 or http://{node}.local:5050. "
+                         f"Reachable by IP address, http://localhost:{server_port()} or http://{node}.local:{server_port()}. "
                          "Other host names: frameload allow-host <name>."))
 
     worst = FAIL if any(c["state"] == FAIL for c in checks) else (WARN if any(c["state"] == WARN for c in checks) else OK)
     return {"state": worst, "on_frame": on_frame, "checks": checks}
 
 
-def format_report(report: Dict[str, Any]) -> str:
+def format_report(report: Dict[str, Any], full: bool = False) -> str:
+    """What `frameload doctor` prints: people post it when they ask for help, so without the home folder, host name
+    and the like (privacy.redact) unless `full`."""
     marks = {OK: "[ ok ]", WARN: "[warn]", FAIL: "[FAIL]", INFO: "[info]"}
-    return "\n".join(f"{marks[c['state']]} {c['name']}: {c['detail']}" for c in report["checks"])
+    text = "\n".join(f"{marks[c['state']]} {c['name']}: {c['detail']}" for c in report["checks"])
+    return text if full else redact(text)

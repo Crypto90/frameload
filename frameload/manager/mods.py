@@ -1,14 +1,20 @@
 """Mod and custom content injector for sideloaded VR games (Beat Saber songs, textures, mod packs)."""
 from __future__ import annotations
 
+import contextlib
+import glob
 import os
 import shutil
 import tempfile
 import zipfile
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from ..config import ANCHOR_DIR
+from ..system import fsutil
 from .installed import InstalledManager, require_drive
+
+
+LINK_OUT = "That folder is a link that leads out of the game's data folder"
 
 
 def _format_size(size_bytes: int) -> str:
@@ -33,7 +39,51 @@ def _inside(base: str, relative: str) -> str:
     target = os.path.abspath(os.path.join(base, relative))
     if target != base and not target.startswith(base + os.sep):
         raise ValueError("Target folder is outside the game's data folder")
+    if fsutil.leads_out(target, _game_folder(base)):  # base itself can be a link the game made
+        raise ValueError(LINK_OUT)
     return target
+
+
+def _game_folder(files_dir: str) -> str:
+    return files_dir[:files_dir.rindex("/lepton-data/")]
+
+
+def _content_of(folder: str) -> str:
+    """The folder a song's files are in: many zips have one more folder around them."""
+    for junk in ("__MACOSX", ".DS_Store"):
+        with contextlib.suppress(OSError):
+            fsutil.remove_tree(os.path.join(folder, junk))
+    names = os.listdir(folder)
+    inner = os.path.join(folder, names[0]) if len(names) == 1 else ""
+    return inner if os.path.isdir(inner) else folder
+
+
+def _put(source: str, dest: str) -> None:
+    """Copies the content of a folder into one of a game's, and lets the game read and write it. The game's container
+    owns the folders the game made itself: there it has to be done in the container's namespace."""
+    try:
+        shutil.copytree(source, dest, dirs_exist_ok=True)
+    except (PermissionError, shutil.Error) as e:
+        for args in (["mkdir", "-p", "--", dest], ["cp", "-r", "--", f"{source}/.", dest]):
+            code, out = fsutil.unshare(args)
+            if code:
+                raise OSError(f"The files could not be put into the game's folder: {out[-300:] if fsutil.podman() else e}") from e
+
+
+def _open_up(dest: str, made: List[str]) -> None:
+    """Lets the container's user read and write a folder, and the ones around it that were made for it."""
+    try:
+        for folder in made:
+            os.chmod(folder, 0o777)
+        for root, dirs, files in os.walk(dest):
+            for name in dirs + files:
+                path = os.path.join(root, name)
+                if not os.path.islink(path):
+                    os.chmod(path, 0o777 if name in dirs else 0o666)
+        os.chmod(dest, 0o777)
+    except OSError:
+        fsutil.unshare(["chmod", "a+rwx", "--", *made, dest])
+        fsutil.unshare(["chmod", "-R", "a+rwX", "--", dest])
 
 
 class ModManager:
@@ -44,8 +94,8 @@ class ModManager:
         if not dep:
             raise FileNotFoundError(f"Game {package_name} is not installed.")
         require_drive(dep)
-        anchor = dep.get("anchor", os.path.join(ANCHOR_DIR, package_name))
-        return os.path.join(anchor, "lepton-data/external/Android/data", package_name, "files")
+        base = dep.get("base") or dep.get("anchor") or os.path.join(ANCHOR_DIR, package_name)
+        return os.path.join(base, "lepton-data/external/Android/data", package_name, "files")
 
     @staticmethod
     def inject_mod(
@@ -58,14 +108,12 @@ class ModManager:
         if not os.path.exists(source_path):
             raise FileNotFoundError(f"Source file not found: {source_path}")
 
-        dep = InstalledManager.get_game(package_name)
-        if not dep:
-            raise FileNotFoundError(f"Game {package_name} is not installed.")
+        with fsutil.game_change(package_name, "given new files", wait=3.0):  # a move would leave them behind
+            return ModManager._inject(package_name, source_path, mod_name, target_subpath)
 
-        anchor = dep.get("anchor", os.path.join(ANCHOR_DIR, package_name))
+    @staticmethod
+    def _inject(package_name: str, source_path: str, mod_name: str, target_subpath: str) -> Dict[str, Any]:
         base_files_dir = ModManager.get_game_data_dir(package_name)
-        os.makedirs(base_files_dir, exist_ok=True)
-
         is_zip = zipfile.is_zipfile(source_path) if os.path.isfile(source_path) else False
         is_beat_saber = "beatsaber" in package_name.lower()
 
@@ -95,36 +143,33 @@ class ModManager:
         else:
             dest_dir = os.path.join(base_files_dir, "mods", mod_name)
 
-        os.makedirs(dest_dir, exist_ok=True)
-        files_copied = 0
+        _inside(base_files_dir, dest_dir)
+        made, folder = [], os.path.dirname(dest_dir)
+        while folder.startswith(base_files_dir) and not os.path.lexists(folder):
+            made.append(folder)
+            folder = os.path.dirname(folder)
 
-        if is_zip:
-            with zipfile.ZipFile(source_path, "r") as zf:
-                # Check if archive has an outer wrapping folder
-                zf.extractall(dest_dir)
-                files_copied = len(zf.namelist())
-        elif os.path.isdir(source_path):
-            for root, _, files in os.walk(source_path):
-                for f in files:
-                    s = os.path.join(root, f)
-                    rel = os.path.relpath(s, source_path)
-                    d = os.path.join(dest_dir, rel)
-                    os.makedirs(os.path.dirname(d), exist_ok=True)
-                    shutil.copy2(s, d)
-                    files_copied += 1
-        else:
-            shutil.copy2(source_path, os.path.join(dest_dir, os.path.basename(source_path)))
-            files_copied = 1
-
-        # Fix permissions so Lepton container user can read & write
-        try:
-            for root, dirs, files in os.walk(dest_dir):
-                for d in dirs:
-                    os.chmod(os.path.join(root, d), 0o777)
-                for f in files:
-                    os.chmod(os.path.join(root, f), 0o666)
-        except OSError:
-            pass
+        # Put together beside the game's data first, so that a broken zip leaves nothing in it.
+        game_folder = _game_folder(base_files_dir)
+        for cut_off in glob.glob(os.path.join(glob.escape(game_folder), ".mod-*")):
+            shutil.rmtree(cut_off, ignore_errors=True)
+        with tempfile.TemporaryDirectory(prefix=".mod-", dir=game_folder, ignore_cleanup_errors=True) as staging:
+            source = os.path.join(staging, "files")
+            os.mkdir(source)
+            if is_zip:
+                with zipfile.ZipFile(source_path, "r") as zf:
+                    zf.extractall(source)
+                if (is_beat_saber or is_custom_song) and not target_subpath:
+                    source = _content_of(source)
+            elif os.path.isdir(source_path):
+                source = source_path
+            else:
+                shutil.copy2(source_path, source)
+            if fsutil.copy_leads_out(source, dest_dir, game_folder):
+                raise ValueError(LINK_OUT)
+            files_copied = sum(len(files) for _, _, files in os.walk(source))
+            _put(source, dest_dir)
+        _open_up(dest_dir, made)
 
         return {
             "success": True,
@@ -187,16 +232,18 @@ class ModManager:
         else:
             m_type, m_name = "mod", mod_id
 
-        m_name = _safe_name(m_name)
+        m_name = os.path.basename(m_name.rstrip("/"))  # a backslash is part of the name: without it this can be another mod
+        if m_name in ("", ".", ".."):
+            raise ValueError("Invalid mod name")
         if m_type in ("song", "custom_song"):
             target = os.path.join(base_dir, "CustomSongs", m_name)
         else:
             target = os.path.join(base_dir, "mods", m_name)
 
-        if os.path.exists(target):
-            if os.path.isdir(target):
-                shutil.rmtree(target, ignore_errors=True)
-            else:
+        if not os.path.lexists(target):
+            return False
+        _inside(base_dir, os.path.dirname(target))
+        if not os.path.isdir(target) or os.path.islink(target):
+            with contextlib.suppress(OSError):
                 os.remove(target)
-            return True
-        return False
+        return fsutil.remove_tree(target)  # the game owns what it made or changed itself

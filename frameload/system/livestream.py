@@ -31,6 +31,7 @@ FPS = 30  # software path; the hardware path takes an even share of the panel ra
 VIEWER_QUEUE = 240  # fragments (about 24 s) a slow viewer may lag before it is dropped
 VIEWER_TIMEOUT = 15.0  # seconds one write to a viewer may take (a closed laptop lid leaves the connection open)
 IDLE_STOP = 8.0  # seconds without viewers before the encoder stops
+STALLED = 20.0  # seconds without a new fragment after which the next viewer gets a new encoder
 INFO_PREFIX = "live: "
 VENC = os.path.join(DATA_DIR, "bin", "fp_venc")
 
@@ -230,6 +231,7 @@ class LiveStream:
     error = ""
     started = 0.0
     sent = 0
+    fed = 0.0  # time.monotonic() of the last fragment, or of the start
     idle_since = 0.0
 
     @classmethod
@@ -242,15 +244,19 @@ class LiveStream:
                 "qualities": list(QUALITY), "default_quality": DEFAULT_QUALITY}
 
     @classmethod
-    def start(cls, quality: str) -> None:
+    def start(cls, quality: str, switch: bool = False) -> None:
+        """switch: somebody chose this quality just now, so everyone gets it. Else a running stream stays as it is:
+        two viewers with different saved qualities would restart it for each other for ever."""
         from .screenshot import device
 
         quality = quality if quality in QUALITY else DEFAULT_QUALITY
         with cls.starting:
             with cls.lock:
-                if cls.quality == quality and cls.proc is not None and cls.proc.poll() is None:
+                # One that hangs (SteamVR's view went away) is not joined: its viewers would come back to it for ever.
+                if (cls.quality == quality or not switch) and cls.proc is not None and cls.proc.poll() is None \
+                        and time.monotonic() - cls.fed < STALLED:
                     return
-                old = cls._detach()  # a viewer asked for another quality: everyone gets it
+                old = cls._detach()
             cls._end_encoder(old)
             path = device()
             if not path:
@@ -259,7 +265,7 @@ class LiveStream:
                                     stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, start_new_session=True)
             with cls.lock:
                 cls.quality, cls.init, cls.track, cls.gop, cls.info, cls.error = quality, b"", None, [], {}, ""
-                cls.started, cls.sent, cls.idle_since = time.time(), 0, 0.0
+                cls.started, cls.sent, cls.idle_since, cls.fed = time.time(), 0, 0.0, time.monotonic()
                 cls.proc = proc
             threading.Thread(target=cls._read, args=(proc,), daemon=True, name="live-read").start()
             threading.Thread(target=cls._errors, args=(proc,), daemon=True, name="live-err").start()
@@ -284,6 +290,7 @@ class LiveStream:
                     elif cls.gop:
                         cls.gop.append(payload)
                     cls.sent += len(payload)
+                    cls.fed = time.monotonic()
                     for q in list(cls.viewers):
                         try:
                             q.put_nowait(payload)
@@ -293,6 +300,11 @@ class LiveStream:
         with cls.lock:
             if proc is cls.proc:
                 cls._end_viewers()
+        # The encoder ended by itself. What its script started in the background (`sleep infinity`) has not.
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=3)
+        with contextlib.suppress(OSError):  # nothing was left
+            os.killpg(proc.pid, signal.SIGKILL)
 
     @staticmethod
     def _end_viewer(q: "queue.Queue[Optional[bytes]]") -> None:
@@ -374,10 +386,11 @@ class LiveStream:
         cls._end_encoder(proc)
 
     @classmethod
-    def subscribe(cls, quality: str, wait: float = 12.0) -> Tuple[bytes, List[bytes], "queue.Queue[Optional[bytes]]"]:
-        """Starts the stream if needed and waits for its init segment. Returns (init, fragments since the last
+    def subscribe(cls, quality: str, switch: bool = False,
+                  wait: float = 12.0) -> Tuple[bytes, List[bytes], "queue.Queue[Optional[bytes]]"]:
+        """Starts the stream if needed (see start) and waits for its init segment. Returns (init, fragments since the last
         keyframe, queue of the following ones; None in it = the end)."""
-        cls.start(quality)
+        cls.start(quality, switch)
         deadline = time.time() + wait
         while time.time() < deadline:
             with cls.lock:

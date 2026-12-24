@@ -6,6 +6,7 @@ the same library: an anchor folder per game with launch.sh + deployment.json, an
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shlex
@@ -13,10 +14,10 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..system.fsutil import write_json
-from ..system.shortcuts import register_game_in_steam, shortcut_appid
+from ..system.shortcuts import game_appid, register_game_in_steam
 from ..system.steamos import lepton_status
 from . import placing
-from .apk_analysis import ApkAnalysis, headset_identity, inspect_apk
+from .apk_analysis import ApkAnalysis, headset_identity, inspect_apk, refuse_what_is_no_app
 from .artwork import ArtworkManager
 
 FLATSCREEN_MARKER = "lepton-show-flatscreen"
@@ -102,7 +103,8 @@ stop() {{
     [[ -n "$started" ]] && printf '%s %s %s\n' "$started" "$ended" "$rc" > "$app_dir/.session_end" 2>/dev/null || true
     kill $permfix 2>/dev/null || true
     [[ -n "$child" ]] && kill -TERM -- "-$child" 2>/dev/null || true
-    podman kill "lepton-steamlaunch-$SteamAppId" >/dev/null 2>&1 || true
+    # A podman that hangs must not hold the game's lock: it would count as running until it answers.
+    timeout 15s podman kill "lepton-steamlaunch-$SteamAppId" >/dev/null 2>&1 || true
 }}
 trap stop EXIT
 trap 'exit 130' INT
@@ -136,6 +138,23 @@ wait "$child"
 def is_own_obb(name: str, package_name: str) -> bool:
     """An Android expansion file of exactly this package: main.<version>.<package>.obb or patch.<...>."""
     return re.fullmatch(r"(main|patch)\.\d+\." + re.escape(package_name) + r"\.obb", name, re.I) is not None
+
+
+def replaced_obb(present: List[str], new: List[str], package_name: str) -> List[str]:
+    """Which OBB files belong to an older version than the new ones: main.<version>.<package>.obb with a lower version
+    than any new main, and the same for patch. Files with any other name are never among them."""
+    versions: Dict[str, List[int]] = {}
+    for name in new:
+        if is_own_obb(name, package_name):
+            kind, version = name.lower().split(".")[:2]
+            versions.setdefault(kind, []).append(int(version))
+    old = []
+    for name in set(present) - set(new):
+        if is_own_obb(name, package_name):
+            kind, version = name.lower().split(".")[:2]
+            if kind in versions and int(version) < min(versions[kind]):
+                old.append(name)
+    return sorted(old)
 
 
 def find_obb_dir(path: Optional[str], package_name: str) -> Optional[str]:
@@ -255,6 +274,14 @@ class LeptonInstaller:
         return (len(os.listdir(obb_dir)), placing.below(obb_dir, target)) if obb_dir else (0, [])
 
     @staticmethod
+    def _remove_old_obb(obb_dir: str, new: List[str], package_name: str) -> None:
+        """An OBB file's name holds its version, so the one of the version before stays beside the new one, with
+        gigabytes nothing reads."""
+        for name in replaced_obb(os.listdir(obb_dir), new, package_name):
+            with contextlib.suppress(OSError):
+                os.remove(os.path.join(obb_dir, name))
+
+    @staticmethod
     def install_quest_game(
         package_name: str,
         title: str,
@@ -280,6 +307,7 @@ class LeptonInstaller:
         caller has settled on. Raises placing.GameRunning while the app runs. A failed install changes nothing.
         """
         analysis = inspect_apk(apk_path)
+        refuse_what_is_no_app(analysis)
         if expected_package and analysis.manifest_parsed and analysis.package_name != expected_package:
             raise ValueError(f"The downloaded app ({analysis.package_name}) is not the one the catalog listed "
                              f"({expected_package}); nothing was installed.")
@@ -288,7 +316,7 @@ class LeptonInstaller:
         if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.\-]*", package_name or "") or ".." in package_name:
             raise ValueError(f"Invalid package name: {package_name!r}")
         is_vr = False if force_flat else analysis.is_vr
-        title = (title or analysis.label or package_name).strip()
+        title = placing.clean_title(title or analysis.label, package_name)
 
         with placing.target(package_name, title, target_anchor, device_id) as place:
             return LeptonInstaller._install_into(place, package_name, title, apk_path, obb_path, analysis, is_vr,
@@ -326,11 +354,14 @@ class LeptonInstaller:
             os.makedirs(os.path.join(data_dir, "external/Android/data", package_name, sub), exist_ok=True)
 
         from .artwork import extract_apk_icon, steam_icon
-        extract_apk_icon(dest_apk, art_dir)
-        ArtworkManager.ensure_artwork(package_name, title, art_dir, icon_url=icon_url)
+        try:
+            extract_apk_icon(dest_apk, art_dir)
+            ArtworkManager.ensure_artwork(package_name, title, art_dir, icon_url=icon_url)
+        except Exception as e:  # the new version is in place: its pictures must not stop it here
+            print(f"[FrameLoad] No artwork for {title}: {e}")
 
         launch_script = os.path.join(anchor, "launch.sh")
-        appid = shortcut_appid(f'"{launch_script}"', title)
+        appid = game_appid(launch_script, title, place.record.get("appid"))
 
         from ..manager.tuning import TuningManager, normalize_settings, record_lock
         apk_size, headset = os.path.getsize(dest_apk), headset_identity(dest_apk)
@@ -360,7 +391,7 @@ class LeptonInstaller:
                 "framebridge_keys": previous.get("framebridge_keys", []),
                 "headset": headset,
                 "installed_by": "frameload",
-                "layout_version": 15,
+                "layout_version": 16,
                 "time": time.time(),
             }
             # Learnt on this game, not on this APK: the rate it asks for, and which FramePort already re-ported it.
@@ -372,6 +403,8 @@ class LeptonInstaller:
             if isinstance(origin, dict) and origin.get("source"):
                 dep["origin"] = origin
             write_json(os.path.join(anchor, "deployment.json"), dep)
+        # Only now that the new version is complete. Without OBB data of its own it uses what is there.
+        LeptonInstaller._remove_old_obb(obb_target, [os.path.relpath(dst, obb_target) for _, dst in files], package_name)
 
         # Launcher, 2D-window marker and FrameBridge settings
         TuningManager.apply_tuning_to_game(package_name, dep=dep)
@@ -383,6 +416,7 @@ class LeptonInstaller:
             icon_path=steam_icon(art_dir),  # a placeholder icon.png keeps its path when the dashboard redraws it
             artwork_dir=art_dir,
             is_vr=is_vr,
+            appid=appid,
         )
 
         return {
@@ -393,6 +427,7 @@ class LeptonInstaller:
             "is_vr": is_vr,
             "kind": dep["kind"],
             "anchor": anchor,
+            "base": base,
             "device_id": place.device_id,
             "obb_files": obb_count,
             "compat": analysis.compat,

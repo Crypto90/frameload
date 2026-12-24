@@ -1,21 +1,23 @@
 #!/usr/bin/env python3
 """Sync Release Notes for all GitHub Releases from CHANGELOG.md.
 Updates the descriptions of all existing GitHub releases with their authentic,
-version-specific changelog notes.
+version-specific changelog notes. Only FrameLoad's own releases (vX.Y.Z) are touched: the framebridge-* ones and
+versions without a section in CHANGELOG.md keep their text. --dry-run shows what would change.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.error
 import urllib.request
-from typing import Any, Dict, List, Optional
+from typing import Any, Optional
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT_DIR)
-from scripts.build_release import extract_changelog_section
+from scripts.build_release import extract_changelog_section, release_text
 
 
 def get_github_token() -> str:
@@ -64,39 +66,6 @@ def github_request(
         return json.loads(raw.decode("utf-8"))
 
 
-def generate_release_body(tag: str, repo: str = "Crypto90/frameload") -> str:
-    clean_ver = tag.lstrip("v")
-    display_ver = f"v{clean_ver}"
-    changelog_section = extract_changelog_section(clean_ver)
-
-    if not changelog_section:
-        changelog_section = (
-            f"- **Universal Sideloading Hub:** Sideload Quest APKs/XAPKs, PCVR EXEs, and Linux native ARM64 apps.\n"
-            f"- **Storage & Updates:** Automated storage management, update alerts, and runtime maintenance."
-        )
-
-    return f"""# 🚀 FrameLoad {display_ver}
-
-An all-in-one, on-device VR sideloading engine, mirror catalog browser, and game manager engineered specifically for the **Valve Steam Frame (Galileo / Roy)** running SteamOS and the Lepton Android runtime container.
-
-## ⚡ 1-Click On-Device Installation
-
-Open Konsole on your Steam Frame in Desktop Mode and run:
-```bash
-curl -fsSL https://raw.githubusercontent.com/{repo}/main/install.sh | bash
-```
-
-## ✨ Highlights & Changes in {display_ver}
-
-{changelog_section}
-
-## 📦 Distribution Packages
-- **`frameload-{display_ver}-standalone.tar.gz`**: Standalone distribution archive including all web UI assets and dependencies.
-- **`frameload-installer.sh`**: Self-extracting on-device installer script.
-- **`SHA256SUMS`**: Cryptographic integrity checksums.
-"""
-
-
 def sync_all_releases(repo: str = "Crypto90/frameload", dry_run: bool = False) -> None:
     token = get_github_token()
     if not token and not dry_run:
@@ -119,8 +88,13 @@ def sync_all_releases(repo: str = "Crypto90/frameload", dry_run: bool = False) -
     for rel in releases:
         tag = rel.get("tag_name", "")
         rel_id = rel.get("id")
+        changes = extract_changelog_section(tag) if re.fullmatch(r"v\d+\.\d+\.\d+", tag) else None
+        if not changes:
+            print(f"⏭️  [{tag}] Left alone: not a FrameLoad version with a section in CHANGELOG.md.")
+            skipped_count += 1
+            continue
         current_body = (rel.get("body") or "").strip()
-        new_body = generate_release_body(tag, repo=repo).strip()
+        new_body = release_text(tag, changes).strip()
 
         if current_body == new_body:
             print(f"⏭️  [{tag}] Already up to date.")

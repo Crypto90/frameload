@@ -48,7 +48,7 @@
         <circle cx="11" cy="11" r="8"></circle>
         <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
       </svg>
-      <input type="text" id="search-input" class="search-input" placeholder="Search your library..." autocomplete="off">
+      <input type="text" id="search-input" class="search-input" placeholder="Search your library..." aria-label="Search" autocomplete="off">
       <button id="btn-search-osk" class="search-osk-btn" onclick="window.SteamOSK && window.SteamOSK.toggle()" title="Toggle Steam Frame Keyboard (Steam + X)" aria-label="Toggle Keyboard"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"></rect><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"></path></svg></button>
     </div>
 
@@ -57,20 +57,19 @@
       <div id="header-battery" class="telemetry-chip battery">
         <span class="pulse-dot"></span> --%
       </div>
-      <div id="header-storage" class="telemetry-chip clickable" onclick="openStorageTab()" title="Open Steam Storage Manager">
+      <div id="header-storage" class="telemetry-chip clickable" role="button" tabindex="0" onclick="openStorageTab()" title="Open Steam Storage Manager">
         -- GB free
       </div>
       <div id="header-lepton" class="telemetry-chip lepton missing" style="display:none;"></div>
       <button id="header-perf" class="telemetry-chip perf-chip" style="display:none;" onclick="openPerformanceCard()" title="CPU and memory use"></button>
       <a id="header-live" class="telemetry-chip live-chip remote-only" href="/live" target="_blank" rel="noopener" title="Watch and hear what the headset shows"><i aria-hidden="true"></i>Live View</a>
       <button id="header-now-playing" class="telemetry-chip playing-chip" style="display:none;" onclick="openPlayOverlay()" title="Open the running game's screen"></button>
-      <button id="header-show-game" class="telemetry-chip show-chip" style="display:none;" onclick="showRunningGame()" title="Close Steam's menu so the running game is in front"></button>
       <button id="header-stop-game" class="telemetry-chip stop-chip" style="display:none;" onclick="stopRunningGames()" title="Stop the running game"></button>
       <button id="header-porting" class="telemetry-chip porting-chip" style="display:none;" onclick="openPortingModal()" title="Show porting progress"></button>
-      <div id="header-update-alert" class="telemetry-chip update-alert clickable" style="display:none;" onclick="openUpdateModal()" title="FrameLoad Update Available!">
+      <div id="header-update-alert" class="telemetry-chip update-alert clickable" role="button" tabindex="0" style="display:none;" onclick="openUpdateModal()" title="FrameLoad Update Available!">
         Update <strong id="header-update-tag" style="margin-left:4px; color:var(--text-strong);">v1.0.0</strong>
       </div>
-      <a href="https://ko-fi.com/K3K314GUP" target="_blank" rel="noopener noreferrer" class="telemetry-chip kofi-chip" title="Support FrameLoad on Ko-fi">
+      <a href="https://ko-fi.com/K3K314GUP" target="_blank" rel="noopener noreferrer" class="telemetry-chip kofi-chip" title="Support FrameLoad on Ko-fi" aria-label="Support FrameLoad on Ko-fi">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
           <path d="M23.881 8.948c-.773-4.085-4.859-4.593-4.859-4.593H.723c-.604 0-.679.798-.679.798s-.082 7.324-.022 11.822c.164 2.424 2.586 2.672 2.586 2.672s8.267-.023 11.966-.049c2.438-.426 2.683-2.566 2.658-3.734 4.352.24 7.422-2.831 6.649-6.916zm-11.062 3.511c-1.246 1.453-4.011 3.976-4.011 3.976s-.121.119-.31.023c-.076-.057-.108-.09-.108-.09-.443-.441-3.368-3.049-4.034-3.954-.709-.966-1.041-2.7-.091-3.71.951-1.01 3.005-.526 4.342.859 1.336-1.385 3.39-1.869 4.341-.859.95 1.01.618 2.744-.09 3.71l-.039.045zm7.391-.617c-.456.96-1.296 1.573-2.457 1.706V8.169c1.026.046 2.019.539 2.457 1.706.333.889.333 1.157 0 1.967z"/>
         </svg>
@@ -85,7 +84,7 @@
       <span class="nav-brand-mark"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg></span>
       <span class="nav-brand-name">Frame<b>Load</b></span>
     </div>
-    <button class="tab-btn active" data-tab="library" role="tab">
+    <button class="tab-btn active" data-tab="library" role="tab" aria-selected="true">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
         <rect x="2" y="6" width="20" height="12" rx="2"></rect>
         <line x1="6" y1="12" x2="10" y2="12"></line>
@@ -95,7 +94,7 @@
       </svg>
       <span class="tab-label">Library</span>
     </button>
-    <button class="tab-btn" data-tab="catalog" role="tab">
+    <button class="tab-btn" data-tab="catalog" role="tab" aria-selected="false">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
         <circle cx="12" cy="12" r="10"></circle>
         <line x1="2" y1="12" x2="22" y2="12"></line>
@@ -103,7 +102,7 @@
       </svg>
       <span class="tab-label">Browse</span>
     </button>
-    <button class="tab-btn" data-tab="sideload" role="tab">
+    <button class="tab-btn" data-tab="sideload" role="tab" aria-selected="false">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
         <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
         <polyline points="17 8 12 3 7 8"></polyline>
@@ -111,7 +110,7 @@
       </svg>
       <span class="tab-label">Install File</span>
     </button>
-    <button class="tab-btn" data-tab="downloads" role="tab">
+    <button class="tab-btn" data-tab="downloads" role="tab" aria-selected="false">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
         <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
         <polyline points="7 10 12 15 17 10"></polyline>
@@ -119,7 +118,7 @@
       </svg>
       <span class="tab-label">Downloads</span> <span id="tab-downloads-count" class="tab-badge" style="display:none;"></span>
     </button>
-    <button class="tab-btn" data-tab="storage" role="tab">
+    <button class="tab-btn" data-tab="storage" role="tab" aria-selected="false">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
         <rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect>
         <rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect>
@@ -128,7 +127,7 @@
       </svg>
       <span class="tab-label">Storage</span>
     </button>
-    <button class="tab-btn" data-tab="system" role="tab">
+    <button class="tab-btn" data-tab="system" role="tab" aria-selected="false">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
         <rect x="4" y="4" width="16" height="16" rx="2" ry="2"></rect>
         <rect x="9" y="9" width="6" height="6"></rect>
@@ -212,7 +211,7 @@
           <span id="catalog-source-hint" style="color:var(--text-muted); font-size:0.85rem;"></span>
         </div>
         <div class="control-group">
-          <label style="font-size:0.85rem; color:var(--text-muted);">Catalog:</label>
+          <label for="catalog-kind-select" style="font-size:0.85rem; color:var(--text-muted);">Catalog:</label>
           <select id="catalog-kind-select" class="select-styled" style="margin-right:12px;">
             <option value="vr">VR Games</option>
             <option value="flat">2D Apps</option>
@@ -249,7 +248,8 @@
       <!-- Infinite Progressive Loading Sentinel & Spinner -->
       <div id="catalog-infinite-loader" style="display:none; justify-content:center; align-items:center; gap:12px; margin-top:32px; padding:16px; color:var(--text-muted); font-size:0.9rem;">
         <span class="spinner" style="display:inline-block; width:20px; height:20px; border:2px solid rgb(var(--accent-rgb) / 0.2); border-top-color:var(--accent-cyan); border-radius:50%; animation:spin 0.8s linear infinite;"></span>
-        <span>Loading more titles...</span>
+        <span id="catalog-loader-text" role="status">Loading more titles...</span>
+        <button type="button" id="catalog-loader-retry" class="btn-secondary compact" style="display:none;" onclick="loadMoreCatalog()">Try Again</button>
       </div>
       <div id="catalog-sentinel" style="height:20px; margin-top:20px;"></div>
     </section>
@@ -260,7 +260,7 @@
       <div id="library-updates-banner" class="updates-banner" style="display:none;">
         <div class="updates-banner-info">
           <span class="pulse-dot" style="background:var(--accent-amber); box-shadow:0 0 10px var(--accent-amber);"></span>
-          <span><strong id="library-updates-count">0</strong> Game Updates Available on VRP Mirror</span>
+          <span><strong id="library-updates-count"></strong> Available</span>
         </div>
         <button class="btn-primary compact" onclick="updateAllGames()">
           Update All Games
@@ -312,13 +312,13 @@
       <div class="form-card">
         <form id="sideload-form">
           <div style="margin-bottom:18px;">
-            <label style="display:block; margin-bottom:8px; font-weight:600;">Target Storage Drive:</label>
+            <label for="sideload-target-drive" style="display:block; margin-bottom:8px; font-weight:600;">Target Storage Drive:</label>
             <select id="sideload-target-drive" class="select-styled" style="width:100%; border-radius:var(--radius-sm); padding:10px 14px; background:rgb(var(--shade-rgb) / 0.4); color:var(--text-strong); border:1px solid var(--border-subtle);">
               <option value="internal">Internal Storage (Home)</option>
             </select>
           </div>
           <div style="margin-bottom:18px;">
-            <label style="display:block; margin-bottom:8px; font-weight:600;">Path on Steam Frame (File or Folder):</label>
+            <label for="sideload-apk-path" style="display:block; margin-bottom:8px; font-weight:600;">Path on Steam Frame (File or Folder):</label>
             <div style="display:flex; gap:10px;">
               <input type="text" id="sideload-apk-path" class="search-input" placeholder="Pick a file with Browse, or type a path" required style="flex:1; border-radius:var(--radius-sm); padding-left:14px;">
               <button type="button" class="btn-secondary compact" onclick="openFileBrowser()">Browse</button>
@@ -331,7 +331,7 @@
             </div>
             <div id="upload-progress" class="progress-track" style="display:none; margin-top:8px;"><div id="upload-progress-fill" class="progress-fill"></div></div>
             <p style="font-size:0.75rem; color:var(--text-muted); margin-top:6px;">
-              Android <code>.apk</code> (or a folder / <code>.zip</code> / <code>.xapk</code> holding one APK and its OBB), Windows <code>.exe</code> via Proton, and Linux <code>.AppImage</code> / ELF binaries. Press Inspect to see whether a Quest game will run before installing it.
+              Android <code>.apk</code> (or a folder / <code>.zip</code> / <code>.xapk</code> holding one APK and its OBB), Windows programs via Proton (their folder, <code>.zip</code> or <code>.exe</code>), and Linux <code>.AppImage</code>, folders and <code>.zip</code>. Most Windows games need all the files of their folder. Press Inspect to see whether a Quest game will run, or which program will start, before installing it.
             </p>
           </div>
           <div id="sideload-inspect-preview" style="display:none; margin-bottom:18px; padding:12px 16px; background:rgb(var(--ok-rgb) / 0.06); border:1px solid rgb(var(--ok-rgb) / 0.25); border-radius:var(--radius-sm);">
@@ -344,14 +344,12 @@
             <p id="inspect-installed" style="display:none; font-size:0.85rem; color:var(--text-strong); margin-top:8px;"></p>
             <div id="inspect-compat" style="display:none; margin-top:10px;"></div>
           </div>
+          <div id="sideload-choices" style="display:none; margin-bottom:18px;"></div>
           <div style="margin-bottom:18px;">
-            <label style="display:block; margin-bottom:8px; font-weight:600;">Custom Title (Optional):</label>
+            <label for="sideload-title" style="display:block; margin-bottom:8px; font-weight:600;">Custom Title (Optional):</label>
             <input type="text" id="sideload-title" class="search-input" placeholder="e.g. Gorilla Tag" style="border-radius:var(--radius-sm); padding-left:14px;">
           </div>
-          <div style="margin-bottom:20px; display:flex; align-items:center; gap:12px;">
-            <input type="checkbox" id="sideload-flat" style="width:18px; height:18px;">
-            <label for="sideload-flat" style="font-size:0.9rem;">Show as a 2D window (ticked automatically for non-VR Android apps)</label>
-          </div>
+          <label class="check-row" style="margin-bottom:12px;"><input type="checkbox" id="sideload-flat"> <span>Show as a 2D window (ticked automatically for non-VR Android apps)</span></label>
           <button type="submit" id="sideload-submit-btn" class="btn-primary" style="width:100%; justify-content:center; padding:12px;">Install and Add to Steam Library</button>
         </form>
       </div>
@@ -424,12 +422,12 @@
             <a href="https://github.com/spoopyghosty0/frameport" target="_blank" rel="noopener" style="color:var(--accent-cyan);">FramePort</a>
             (OVRPort conversion, FrameBridge adapter, signing). FrameLoad fetches FramePort, a Java runtime and its tools by itself, once, and keeps them current.
           </p>
-          <label style="display:flex; align-items:center; gap:10px; cursor:pointer; font-size:0.88rem; margin-bottom:10px;">
-            <input type="checkbox" id="porting-auto-check" checked onchange="setPortingAuto(this.checked)" style="width:18px; height:18px; accent-color:var(--accent-cyan);">
+          <label class="check-row">
+            <input type="checkbox" id="porting-auto-check" checked onchange="setPortingAuto(this.checked)">
             <span>Port Quest games automatically after installing them</span>
           </label>
-          <label style="display:flex; align-items:center; gap:10px; cursor:pointer; font-size:0.88rem; margin-bottom:10px;">
-            <input type="checkbox" id="porting-setup-check" checked onchange="setPortingAutoSetup(this.checked)" style="width:18px; height:18px; accent-color:var(--accent-cyan);">
+          <label class="check-row">
+            <input type="checkbox" id="porting-setup-check" checked onchange="setPortingAutoSetup(this.checked)">
             <span>Download and update the porting tools automatically</span>
           </label>
           <p id="porting-detail" class="tuning-micro-note" style="margin-bottom:12px;"></p>
@@ -451,7 +449,7 @@
           <label class="check-row"><input type="checkbox" id="guard-enabled" onchange="saveGuardSettings()"> <span>Stop a game before it runs the headset out of memory</span></label>
           <label class="check-row"><input type="checkbox" id="guard-limit" onchange="saveGuardSettings()"> <span>Limit each game's memory so SteamVR keeps <span id="guard-reserve">2.5 GB</span></span></label>
           <label class="check-row"><input type="checkbox" id="guard-frozen" onchange="saveGuardSettings()"> <span>Stop a game whose picture freezes for
-            <select id="guard-frozen-seconds" class="select-styled compact" onchange="saveGuardSettings()" onclick="event.stopPropagation()">
+            <select id="guard-frozen-seconds" class="select-styled compact" aria-label="How long the picture may stand still" onchange="saveGuardSettings()" onclick="event.stopPropagation()">
               <option value="15">15 seconds</option><option value="30">30 seconds</option><option value="60">1 minute</option><option value="120">2 minutes</option>
             </select></span></label>
           <p class="tuning-micro-note" style="margin-bottom:10px;">On by default. FrameLoad waits while the headset is asleep, the Steam menu is open or the game is still drawing, for example on a loading screen. With 15 seconds, a game that loads for a long time can be stopped. Games ported with FramePort report every frame; other VR games are judged by their graphics work and only stopped when FrameLoad can tell that the headset is in use. When this is off, FrameLoad still tells you about a frozen picture.</p>
@@ -491,12 +489,12 @@
         <div class="sys-card">
           <h3 style="font-size:1.05rem; color:var(--accent-cyan); margin-bottom:12px;">Phone &amp; PC Access</h3>
           <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:12px; line-height:1.5;">
-            Open FrameLoad from another device on your Wi-Fi to upload games from it. Each device is approved once with a code shown here. Pair only devices you trust: a paired device gets full control of FrameLoad and can also install and start programs on this headset.
+            Open FrameLoad from another device on your Wi-Fi to upload games from it. Each device is approved once with a code shown here. Pair only devices you trust: a paired device gets full control of FrameLoad and can also install and start programs on this headset. The connection is not encrypted, so use it only on a network you trust, such as your Wi-Fi at home. A device you have not used for 90 days has to be paired again.
           </p>
           <p id="access-address" class="tuning-micro-note" style="margin-bottom:10px;"></p>
           <div id="access-code-box" style="display:none; margin-bottom:12px;">
             <div id="access-code" class="pairing-code"></div>
-            <p class="tuning-micro-note">Enter this code on the other device within five minutes. It works once.</p>
+            <p class="tuning-micro-note"><span id="access-code-note"></span> <strong id="access-code-left"></strong></p>
           </div>
           <div id="access-devices" style="margin-bottom:12px;"></div>
           <button id="btn-access-code" class="btn-primary compact" onclick="showPairingCode()">Show Pairing Code</button>
@@ -506,10 +504,20 @@
         <div class="sys-card">
           <h3 style="font-size:1.05rem; color:var(--accent-cyan); margin-bottom:12px;">Starting Games</h3>
           <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:12px; line-height:1.5;">
-            A VR game comes to the front once it shows its first picture. If you only hear it, press <strong>Show</strong> and the game's name in FrameLoad's header or on the game's page.
+            A VR game comes to the front once it shows its first picture. If you only hear it, press <strong>Resume</strong> on the running game's screen (its name in FrameLoad's header opens it) or <strong>Show</strong> on the game's page.
           </p>
           <label class="check-row"><input type="checkbox" id="close-on-vr-start" onchange="setCloseOnVrStart(this.checked)"> <span>Close FrameLoad's window when a VR game shows its first picture</span></label>
           <p class="tuning-micro-note" style="margin-top:6px;">Then nothing of FrameLoad stays in front of the game. Open FrameLoad again from your Steam library: downloads, installs and ports keep running, and Stop still works.</p>
+        </div>
+
+        <!-- Covers for games without a picture (installer/artwork.py) -->
+        <div class="sys-card">
+          <h3 style="font-size:1.05rem; color:var(--accent-cyan); margin-bottom:12px;">Game Covers</h3>
+          <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:12px; line-height:1.5;">
+            For a game without a cover, FrameLoad looks for one on GitHub. The address it asks for holds the game's package name (such as <code>com.studio.game</code>), so GitHub can see which game it is about.
+          </p>
+          <label class="check-row" style="min-height:40px; align-items:center;"><input type="checkbox" id="covers-look-online" onchange="setCoversOnline(this.checked)"> <span>Look for covers on GitHub</span></label>
+          <p class="tuning-micro-note" style="margin-top:6px;">When this is off, FrameLoad draws a cover from the game's own icon.</p>
         </div>
 
         <!-- The compatibility list at frameload.crypto90.de (manager/compat_reports.py) -->
@@ -522,18 +530,18 @@
             Which games work on the Steam Frame, from the FrameLoad team's tests and players' reports, at <a href="https://frameload.crypto90.de/#compatibility" target="_blank" rel="noopener" style="color:var(--accent-cyan);">frameload.crypto90.de</a>.
           </p>
           <a href="https://frameload.crypto90.de/#compatibility" target="_blank" rel="noopener" class="btn-secondary compact" style="display:inline-flex; align-items:center; margin-bottom:14px; text-decoration:none;">Open the Compatibility List</a>
-          <div style="display:grid; gap:12px; margin-bottom:12px;">
-            <label style="display:flex; align-items:flex-start; gap:10px; cursor:pointer; font-size:0.9rem;">
-              <input type="checkbox" id="compat-show-check" onchange="saveCompatList()" style="margin-top:4px;">
+          <div style="margin-bottom:12px;">
+            <label class="check-row">
+              <input type="checkbox" id="compat-show-check" onchange="saveCompatList()">
               <span>Show each game's status in the library<br><span class="tuning-micro-note">FrameLoad fetches the whole public list, never which games you have.</span></span>
             </label>
-            <label style="display:flex; align-items:flex-start; gap:10px; cursor:pointer; font-size:0.9rem;">
-              <input type="checkbox" id="compat-recommended-check" onchange="saveCompatList()" style="margin-top:4px;">
+            <label class="check-row">
+              <input type="checkbox" id="compat-recommended-check" onchange="saveCompatList()">
               <span>Use recommended settings<br><span class="tuning-micro-note">Settings the list knows a game needs (for example a graphics driver workaround against a GPU hang) apply from its install on. Your own settings for a game always win.</span></span>
             </label>
-            <label style="display:flex; align-items:flex-start; gap:10px; cursor:pointer; font-size:0.9rem;">
-              <input type="checkbox" id="compat-share-check" onchange="saveCompatList()" style="margin-top:4px;">
-              <span>Share compatibility reports<br><span class="tuning-micro-note">After each session: the game (name, version, engine), when it ended and how long it ran, whether it showed its picture, its frame rate, how it ended, a fix FrameLoad made, its settings, whether it contains FrameBridge, and the versions of FrameLoad, SteamOS and Lepton, with a random id made on this headset. The game's icon goes along while the list has none. No name, account or log. A report counts on the site 24 hours after it was sent, and players' results show there only once 3 headsets have reported the game, never single sessions. <a href="https://frameload.crypto90.de/datenschutz.php" target="_blank" rel="noopener" style="color:var(--accent-cyan);">Privacy policy</a></span></span>
+            <label class="check-row">
+              <input type="checkbox" id="compat-share-check" onchange="saveCompatList()">
+              <span>Share compatibility reports<br><span class="tuning-micro-note">After each session: the game (name, version, engine), when it ended and how long it ran, whether it showed its picture, its frame rate, how it ended, a fix FrameLoad made, its settings, whether it contains FrameBridge, and the versions of FrameLoad, SteamOS and Lepton, with a random id made on this headset. The game's icon goes along while the list has none. A report that does not get through waits here for up to 14 days and goes after the next one. No name, account or log. A report counts on the site 24 hours after it was sent, and players' results show there only once 3 headsets have reported the game, never single sessions. <a href="https://frameload.crypto90.de/datenschutz.php" target="_blank" rel="noopener" style="color:var(--accent-cyan);">Privacy policy</a></span></span>
             </label>
           </div>
           <p id="compat-list-status" class="tuning-micro-note" aria-live="polite"></p>
@@ -546,7 +554,7 @@
             <span id="github-reports-badge" class="badge">Off</span>
           </div>
           <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:12px; line-height:1.5;">
-            Adds <strong>Send to GitHub</strong> to What Happened and the Launch Log: one press turns the game's report into an issue (or a comment on the open issue of the same problem). Issues in a public repository can be read by anyone; the report leaves out your home folder, host name, network addresses and Steam ids.
+            Adds <strong>Send to GitHub</strong> to What Happened and the Launch Log: one press turns the game's report into an issue (or a comment on the open issue of the same problem). Issues in a public repository can be read by anyone; the report leaves out what FrameLoad recognises: your home folder, user and host name, addresses, Steam ids, serial numbers and tokens. A game can write other things into its log, so look through Copy Log first when in doubt.
           </p>
           <label class="field-label" for="github-repo">Repository</label>
           <input type="text" id="github-repo" class="search-input github-field" style="border-radius:var(--radius-sm); padding-left:14px;" placeholder="Crypto90/frameload" autocomplete="off" spellcheck="false">
@@ -583,8 +591,8 @@
           </div>
         </div>
 
-        <!-- Steam Frame On-Screen Keyboard Card -->
-        <div class="sys-card">
+        <!-- Steam Frame On-Screen Keyboard Card (hidden on a paired phone or PC: SteamOSK.init) -->
+        <div class="sys-card" id="keyboard-card">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
             <h3 style="font-size:1.05rem; color:var(--accent-cyan); display:flex; align-items:center; gap:8px;">
               Steam Frame Virtual Keyboard
@@ -595,7 +603,7 @@
             Triggers the Steam Frame / SteamOS on-screen keyboard (Steam + X) automatically whenever any search bar, filename, or text field gains focus.
           </p>
           <div style="margin-bottom:16px;">
-            <label style="display:flex; align-items:center; gap:10px; cursor:pointer; font-size:0.9rem;">
+            <label class="check-row">
               <input type="checkbox" id="osk-auto-trigger-check" checked onchange="toggleOSKAutoTrigger(this.checked)">
               <span>Automatically summon keyboard on input field focus</span>
             </label>
@@ -642,10 +650,11 @@
           <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:10px; line-height:1.5;">
             Lists VR games from a mirror on the internet in Browse. It is off until you turn it on, and FrameLoad contacts no mirror while it is off. The mirror is run by third parties, not by FrameLoad: you are responsible for having the right to download what it offers. Turned on without a config of your own, FrameLoad uses its default mirror and also asks vrpirates.wiki for covers your apps do not bring themselves.
           </p>
-          <label style="display:flex; align-items:center; gap:10px; min-height:40px; margin-bottom:6px; cursor:pointer; font-size:0.9rem;">
+          <label class="check-row">
             <input type="checkbox" id="mirror-enabled-check" onchange="setMirrorEnabled(this.checked)">
             <span>Use the VR game mirror</span>
           </label>
+          <p class="tuning-micro-note remote-only" style="margin-bottom:6px;">The mirror can only be turned on at the headset itself. On this device you can only turn it off.</p>
           <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:6px; overflow-wrap:anywhere;" id="mirror-status-text"></p>
           <p style="font-size:0.8rem; color:var(--text-dim); margin-bottom:14px;">
             Get mirror config from: <a href="https://t.me/the_vrSrc" target="_blank" rel="noopener" style="color:var(--accent-cyan); text-decoration:none;">t.me/the_vrSrc</a>
@@ -663,10 +672,10 @@
 
         <div class="sys-card sys-card-support">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-            <h3 style="font-size:1.05rem; color:#ff5e5b; display:flex; align-items:center; gap:8px;">
+            <h3 style="font-size:1.05rem; color:var(--kofi); display:flex; align-items:center; gap:8px;">
               Support Development
             </h3>
-            <span class="badge" style="background:rgba(255, 94, 91, 0.15); color:#ff5e5b;">Ko-fi</span>
+            <span class="badge" style="background:rgb(var(--kofi-rgb) / 0.15); color:var(--kofi);">Ko-fi</span>
           </div>
           <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:14px; line-height:1.5;">
             FrameLoad is 100% free and open source. If you enjoy on-device VR sideloading on your Steam Frame, consider supporting ongoing development on Ko-fi!
@@ -681,8 +690,8 @@
 
         <div class="sys-card sys-card-danger">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-            <h3 style="font-size:1.05rem; color:var(--accent-danger);">Clean Uninstallation</h3>
-            <span class="badge" style="background:rgb(var(--danger-rgb) / 0.15); color:var(--accent-danger);">Danger Zone</span>
+            <h3 style="font-size:1.05rem; color:var(--danger-text);">Clean Uninstallation</h3>
+            <span class="badge" style="background:rgb(var(--danger-rgb) / 0.15); color:var(--danger-text);">Danger Zone</span>
           </div>
           <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:14px;">
             Completely remove FrameLoad from your Steam Frame: stops the daemon, deletes desktop &amp; Steam shortcuts, clears grid artwork, and cleans up caches.
@@ -722,14 +731,14 @@
             Refresh
           </button>
           <div class="dropdown-wrapper">
-            <button id="storage-menu-btn" class="btn-secondary icon-only" title="Storage Actions" onclick="toggleStorageMenu()">
+            <button id="storage-menu-btn" class="btn-secondary icon-only" title="Storage Actions" aria-label="Storage actions" aria-haspopup="menu" onclick="toggleStorageMenu()">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
                 <circle cx="5" cy="12" r="2"></circle>
                 <circle cx="12" cy="12" r="2"></circle>
                 <circle cx="19" cy="12" r="2"></circle>
               </svg>
             </button>
-            <div id="storage-dropdown-menu" class="dropdown-menu">
+            <div id="storage-dropdown-menu" class="dropdown-menu" role="menu">
               <button type="button" class="dropdown-item" role="menuitem" onclick="openCleanCacheModal()">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
                 <span>Clean Download Cache (<span id="menu-cache-size">0 B</span>)</span>
@@ -746,6 +755,9 @@
           </div>
         </div>
       </div>
+
+      <!-- Games that are being moved -->
+      <div id="storage-moves"></div>
 
       <!-- Drives Selector Bar (Matching Steam's horizontal drive pills) -->
       <div id="storage-drives-list" class="storage-drives-list">
@@ -785,7 +797,7 @@
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line>
             </svg>
-            <input type="text" id="storage-search-input" placeholder="Filter games...">
+            <input type="text" id="storage-search-input" placeholder="Filter games..." aria-label="Filter the games on this drive">
           </div>
           <div class="storage-sort-group">
             <label class="storage-sort-label" for="storage-sort-select">Sort</label>
@@ -806,17 +818,28 @@
         <!-- Rendered dynamically -->
       </div>
 
+      <!-- Save backups -->
+      <div class="storage-games-header" id="storage-backups">
+        <div class="storage-games-title-group">
+          <h3 class="storage-section-title">Save backups</h3>
+          <span id="storage-backups-total" class="storage-count-pill">0 B</span>
+        </div>
+      </div>
+      <p class="storage-backup-note">FrameLoad makes one by itself before it updates or ports a game and before it restores one. It keeps the newest three of each kind
+        per game and all of the last 7 days, and deletes the oldest when all of them take more than 10 GB. Yours, and the ones from before uninstalling a game, stay until you delete them.</p>
+      <div id="storage-backups-list" class="storage-backups-list"></div>
+
       <!-- Steam-Style Floating Batch Action Bar -->
       <div id="storage-batch-bar" class="storage-batch-bar">
         <div class="batch-bar-left">
           <span class="batch-selected-indicator">
-            Selected: <strong id="batch-selected-count">0</strong> games (<strong id="batch-selected-size">0 B</strong>)
+            Selected: <strong id="batch-selected-count">0 games</strong> (<strong id="batch-selected-size">0 B</strong>)<span id="batch-hidden-count"></span>
           </span>
         </div>
         <div class="batch-bar-right">
           <button class="btn-secondary" onclick="deselectAllStorageGames()">Deselect All</button>
           <div id="batch-move-group" style="display:none; align-items:center; gap:8px;">
-            <select id="batch-move-target" class="select-styled compact">
+            <select id="batch-move-target" class="select-styled compact" aria-label="Where to move the selected games">
             </select>
             <button id="batch-move-btn" class="btn-secondary compact" onclick="executeBatchMove()">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -833,7 +856,7 @@
               <polyline points="3 6 5 6 21 6"></polyline>
               <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
             </svg>
-            Uninstall Selected (<span id="batch-uninstall-btn-count">0</span>)
+            <span>Uninstall Selected (<span id="batch-uninstall-btn-count">0</span>)</span>
           </button>
         </div>
       </div>
@@ -914,8 +937,8 @@
 
   <!-- Game Details & Action Modal -->
   <div id="game-modal" class="modal-backdrop">
-    <div class="modal-content">
-      <button id="modal-close-btn" class="modal-close" onclick="closeModal()">&times;</button>
+    <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="modal-game-title">
+      <button id="modal-close-btn" class="modal-close" onclick="closeModal()" aria-label="Close">&times;</button>
       <!-- Game Cover & Header Banner -->
       <div id="modal-cover-banner" style="position:relative; width:100%; height:160px; border-radius:var(--radius-md); overflow:hidden; margin-bottom:16px; background:rgb(var(--shade-rgb) / 0.4); border:1px solid var(--border-subtle);">
         <img id="modal-game-cover" src="/static/assets/fallback_cover.svg" alt="Cover" style="width:100%; height:100%; object-fit:cover; object-position:center 40%;" onerror="this.onerror=null; this.src='/static/assets/fallback_cover.svg';">
@@ -947,7 +970,7 @@
         <div><strong>Version:</strong> <span id="modal-game-version" style="color:var(--text-primary);">--</span></div>
         <div><strong>Updated:</strong> <span id="modal-game-updated" style="color:var(--text-primary);">--</span></div>
         <div><strong>Downloads:</strong> <span id="modal-game-downloads" style="color:var(--text-primary);">--</span></div>
-        <div style="grid-column:span 2; display:flex; align-items:center; justify-content:space-between;">
+        <div style="grid-column:span 2; display:flex; align-items:center; justify-content:space-between; gap:10px;">
           <span><strong>Storage Drive:</strong> <span id="modal-game-drive" style="color:var(--text-primary);">Internal Storage</span></span>
           <button id="modal-game-move-btn" class="btn-secondary compact" style="display:none;" onclick="moveCurrentModalGame()">Move Drive</button>
         </div>
@@ -964,11 +987,12 @@
         <div id="modal-game-notes" style="font-size:0.82rem; color:var(--text-secondary); line-height:1.5; white-space:pre-wrap; max-height:130px; overflow-y:auto;"></div>
       </div>
 
-      <!-- Mods & Custom Content Section (Beat Saber Songs, Mod Packs) -->
+      <!-- Mods: Beat Saber songs, mod packs (loadModalMods in app.js) -->
+      <button type="button" id="modal-mods-open" class="btn-secondary compact" style="display:none; margin-bottom:20px;" onclick="openModalMods()">Add Mod Files</button>
       <div id="modal-mods-section" style="margin-bottom:20px; background:rgb(var(--fg-rgb) / 0.02); border:1px solid var(--border-subtle); border-radius:var(--radius-md); padding:16px;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
           <h3 style="font-size:0.95rem; font-weight:700; color:var(--accent-cyan); display:flex; align-items:center; gap:8px;">
-            <span>🎵</span> Mods &amp; Custom Songs
+            <span aria-hidden="true">🎵</span> <span id="modal-mods-title">Mods</span>
           </h3>
           <span id="modal-mods-count" class="badge" style="font-size:0.75rem; background:rgb(var(--fg-rgb) / 0.1); color:var(--text-strong); border-radius:10px; padding:2px 8px;">0 items</span>
         </div>
@@ -976,12 +1000,10 @@
           <p style="color:var(--text-muted); font-style:italic;">No custom songs or mods installed.</p>
         </div>
         <div style="display:flex; gap:8px;">
-          <input type="text" id="modal-inject-path" class="search-input" placeholder="Path to song.zip or mod pack..." style="flex:1; font-size:0.82rem; padding:6px 10px;">
+          <input type="text" id="modal-inject-path" class="search-input" placeholder="Path to song.zip or mod pack..." aria-label="Mod files on this headset" style="flex:1; font-size:0.82rem; padding:6px 10px;">
           <button class="btn-secondary compact" onclick="injectModFromModal()">Inject</button>
         </div>
-        <p style="font-size:0.75rem; color:var(--text-muted); margin-top:6px;">
-          Beat Saber maps (<code>.zip</code>) are automatically placed into <code>CustomSongs/</code> with permissions fixed.
-        </p>
+        <p id="modal-mods-hint" style="font-size:0.75rem; color:var(--text-muted); margin-top:6px;"></p>
       </div>
 
 
@@ -990,10 +1012,10 @@
 
   <!-- Batch Uninstall Confirmation Modal (Steam-Style) -->
   <div id="batch-uninstall-modal" class="modal-backdrop">
-    <div class="modal-content" style="max-width:540px;">
-      <button class="modal-close" onclick="closeBatchModal()">&times;</button>
-      <h2 style="font-size:1.35rem; font-weight:800; color:var(--text-strong); margin-bottom:8px; display:flex; align-items:center; gap:10px;">
-        <span style="color:var(--accent-danger);">⚠️</span> Confirm Uninstall
+    <div class="modal-content" style="max-width:540px;" role="dialog" aria-modal="true" aria-labelledby="batch-uninstall-title">
+      <button class="modal-close" onclick="closeBatchModal()" aria-label="Close">&times;</button>
+      <h2 id="batch-uninstall-title" style="font-size:1.35rem; font-weight:800; color:var(--text-strong); margin-bottom:8px; display:flex; align-items:center; gap:10px;">
+        <span style="color:var(--danger-text);">⚠️</span> Confirm Uninstall
       </h2>
       <p style="font-size:0.9rem; color:var(--text-muted); margin-bottom:14px; line-height:1.5;">
         The following <strong id="modal-batch-count" style="color:var(--text-strong);">0</strong> games will be uninstalled from your Steam Frame and removed from your Steam library, freeing up <strong id="modal-batch-reclaim" style="color:var(--accent-cyan); font-weight:800;">0 B</strong> of storage space:
@@ -1003,13 +1025,13 @@
       <div id="modal-batch-games-preview" class="batch-games-preview"></div>
 
       <div style="background:rgb(var(--warn-rgb) / 0.08); border:1px solid rgb(var(--warn-rgb) / 0.25); border-radius:var(--radius-md); padding:12px 16px; margin:16px 0;">
-        <label style="display:flex; align-items:center; gap:10px; cursor:pointer; font-size:0.85rem; color:var(--text-strong);">
-          <input type="checkbox" id="modal-confirm-keep-saves" checked style="width:16px; height:16px; accent-color:var(--accent-cyan);">
-          Create safe backup archive in <code>~/.local/share/frameload/backups</code>
+        <label class="check-row">
+          <input type="checkbox" id="modal-confirm-keep-saves" checked>
+          <span>Create safe backup archive in <code>~/.local/share/frameload/backups</code></span>
         </label>
       </div>
 
-      <div style="display:flex; justify-content:flex-end; gap:12px; margin-top:20px;">
+      <div style="display:flex; flex-wrap:wrap; justify-content:flex-end; gap:12px; margin-top:20px;">
         <button class="btn-secondary" onclick="closeBatchModal()">Cancel</button>
         <button id="modal-batch-confirm-btn" class="btn-danger" onclick="executeBatchUninstall()">
           Uninstall &amp; Free Space
@@ -1020,9 +1042,9 @@
 
   <!-- Cache Clean Modal -->
   <div id="clean-cache-modal" class="modal-backdrop">
-    <div class="modal-content" style="max-width:480px;">
-      <button class="modal-close" onclick="closeCleanCacheModal()">&times;</button>
-      <h2 style="font-size:1.35rem; font-weight:800; color:var(--text-strong); margin-bottom:8px;">
+    <div class="modal-content" style="max-width:480px;" role="dialog" aria-modal="true" aria-labelledby="clean-cache-title">
+      <button class="modal-close" onclick="closeCleanCacheModal()" aria-label="Close">&times;</button>
+      <h2 id="clean-cache-title" style="font-size:1.35rem; font-weight:800; color:var(--text-strong); margin-bottom:8px;">
         Clean Download Cache
       </h2>
       <p style="font-size:0.9rem; color:var(--text-muted); margin-bottom:16px;">
@@ -1032,7 +1054,7 @@
         <p style="margin-bottom:6px;"><strong>Location:</strong> <code style="font-size:0.8rem;" id="clean-cache-path">~/.local/share/frameload/cache</code></p>
         <p><strong>Space to Reclaim:</strong> <span id="clean-cache-size" style="color:var(--accent-cyan); font-weight:700;">0 B</span></p>
       </div>
-      <div style="display:flex; justify-content:flex-end; gap:12px;">
+      <div style="display:flex; flex-wrap:wrap; justify-content:flex-end; gap:12px;">
         <button class="btn-secondary" onclick="closeCleanCacheModal()">Cancel</button>
         <button class="btn-primary" onclick="executeCleanCache()">Clean Now</button>
       </div>
@@ -1041,9 +1063,9 @@
 
   <!-- Mirror Manager Modal -->
   <div id="mirror-modal" class="modal-backdrop">
-    <div class="modal-content" style="max-width:600px;">
-      <button class="modal-close" onclick="closeMirrorModal()">&#x2715;</button>
-      <h2 style="font-size:1.35rem; font-weight:800; color:var(--text-strong); margin-bottom:6px; display:flex; align-items:center; gap:10px;">
+    <div class="modal-content" style="max-width:600px;" role="dialog" aria-modal="true" aria-labelledby="mirror-modal-title">
+      <button class="modal-close" onclick="closeMirrorModal()" aria-label="Close">&times;</button>
+      <h2 id="mirror-modal-title" style="font-size:1.35rem; font-weight:800; color:var(--text-strong); margin-bottom:6px; display:flex; align-items:center; gap:10px;">
         <span style="color:var(--accent-cyan);">📡</span> Mirror Manager
       </h2>
       <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:20px; line-height:1.5;">
@@ -1077,8 +1099,9 @@
       </div>
 
       <!-- Paste Config -->
-      <div style="margin-bottom:16px;">
-        <label style="display:block; font-size:0.85rem; font-weight:600; color:var(--text-main); margin-bottom:8px;">
+      <p class="tuning-micro-note remote-only" style="margin-bottom:16px;">A mirror config can only be applied at the headset itself.</p>
+      <div class="headset-only" style="margin-bottom:16px;">
+        <label for="mirror-config-input" style="display:block; font-size:0.85rem; font-weight:600; color:var(--text-main); margin-bottom:8px;">
           Paste your <code>vrp-public.json</code> config:
         </label>
         <textarea id="mirror-config-input" rows="5" style="width:100%; background:rgb(var(--shade-rgb) / 0.4); border:1px solid var(--border-subtle); border-radius:var(--radius-md); padding:12px; color:var(--text-strong); font-family:monospace; font-size:0.82rem; resize:vertical; outline:none; transition:border-color 0.18s;" placeholder='{
@@ -1104,7 +1127,7 @@
         <div style="display:flex; gap:10px; margin-left:auto;">
           <button class="btn-secondary" onclick="closeMirrorModal()">Cancel</button>
           <button class="btn-secondary compact" onclick="testMirrorFromModal()" id="btn-modal-test">Test Connection</button>
-          <button class="btn-primary" onclick="applyMirrorConfig()" id="btn-apply-mirror">Apply Config</button>
+          <button class="btn-primary headset-only" onclick="applyMirrorConfig()" id="btn-apply-mirror">Apply Config</button>
         </div>
       </div>
     </div>
@@ -1112,9 +1135,9 @@
 
   <!-- FrameLoad App Update Modal -->
   <div id="update-modal" class="modal-backdrop">
-    <div class="modal-content" style="max-width:540px;">
-      <button class="modal-close" onclick="closeUpdateModal()">&times;</button>
-      <h2 style="font-size:1.35rem; font-weight:800; color:var(--text-strong); margin-bottom:6px; display:flex; align-items:center; gap:10px;">
+    <div class="modal-content" style="max-width:540px;" role="dialog" aria-modal="true" aria-labelledby="update-modal-title">
+      <button class="modal-close" onclick="closeUpdateModal()" aria-label="Close">&times;</button>
+      <h2 id="update-modal-title" style="font-size:1.35rem; font-weight:800; color:var(--text-strong); margin-bottom:6px; display:flex; align-items:center; gap:10px;">
         FrameLoad Update Available
       </h2>
       <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:16px;">
@@ -1131,7 +1154,7 @@
         </div>
       </div>
 
-      <div style="display:flex; justify-content:flex-end; gap:12px;">
+      <div style="display:flex; flex-wrap:wrap; justify-content:flex-end; gap:12px;">
         <button class="btn-secondary" onclick="closeUpdateModal()">Later</button>
         <button id="modal-update-confirm-btn" class="btn-primary" onclick="triggerAppUpdate()">
           Update and Restart
@@ -1142,32 +1165,32 @@
 
   <!-- Complete App Uninstall Confirmation Modal -->
   <div id="uninstall-app-modal" class="modal-backdrop">
-    <div class="modal-content" style="max-width:520px;">
-      <button class="modal-close" onclick="closeUninstallAppModal()">&times;</button>
-      <h2 style="font-size:1.35rem; font-weight:800; color:var(--text-strong); margin-bottom:8px; display:flex; align-items:center; gap:10px;">
-        <span style="color:var(--accent-danger);">⚠️</span> Completely Uninstall FrameLoad?
+    <div class="modal-content" style="max-width:520px;" role="dialog" aria-modal="true" aria-labelledby="uninstall-app-title">
+      <button class="modal-close" onclick="closeUninstallAppModal()" aria-label="Close">&times;</button>
+      <h2 id="uninstall-app-title" style="font-size:1.35rem; font-weight:800; color:var(--text-strong); margin-bottom:8px; display:flex; align-items:center; gap:10px;">
+        <span style="color:var(--danger-text);">⚠️</span> Completely Uninstall FrameLoad?
       </h2>
       <p style="font-size:0.9rem; color:var(--text-muted); margin-bottom:16px; line-height:1.5;">
         This will stop the background daemon and remove all FrameLoad files, Steam shortcuts, grid artwork, and caches from your Steam Frame.
       </p>
 
       <div style="background:rgb(var(--fg-rgb) / 0.03); border:1px solid var(--border-subtle); border-radius:var(--radius-md); padding:14px; margin-bottom:14px;">
-        <label style="display:flex; align-items:center; gap:10px; cursor:pointer; font-size:0.88rem; color:var(--text-strong); margin-bottom:10px;">
-          <input type="checkbox" id="uninst-purge-games" style="width:16px; height:16px; accent-color:var(--accent-danger);">
-          Also delete all sideloaded VR games in <code>~/Applications/quest-frame</code>
+        <label class="check-row">
+          <input type="checkbox" id="uninst-purge-games" style="accent-color:var(--accent-danger);">
+          <span>Also delete all sideloaded VR games in <code>~/Applications/quest-frame</code></span>
         </label>
-        <label style="display:flex; align-items:center; gap:10px; cursor:pointer; font-size:0.88rem; color:var(--text-strong);">
-          <input type="checkbox" id="uninst-keep-backups" checked style="width:16px; height:16px; accent-color:var(--accent-cyan);">
-          Preserve game save backups in <code>~/.local/share/frameload/backups</code>
+        <label class="check-row">
+          <input type="checkbox" id="uninst-keep-backups" checked>
+          <span>Preserve game save backups in <code>~/.local/share/frameload/backups</code></span>
         </label>
       </div>
 
       <div style="margin-bottom:16px;">
-        <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:6px;">Type <strong style="color:var(--accent-danger);">UNINSTALL</strong> below to confirm:</label>
+        <label for="uninst-confirm-input" style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:6px;">Type <strong style="color:var(--danger-text);">UNINSTALL</strong> below to confirm:</label>
         <input type="text" id="uninst-confirm-input" class="search-input" placeholder="Type UNINSTALL" style="width:100%; border:1px solid rgb(var(--danger-rgb) / 0.4); border-radius:var(--radius-md); padding:8px 12px; background:rgb(var(--shade-rgb) / 0.4); color:var(--text-strong);">
       </div>
 
-      <div style="display:flex; justify-content:flex-end; gap:12px;">
+      <div style="display:flex; flex-wrap:wrap; justify-content:flex-end; gap:12px;">
         <button class="btn-secondary" onclick="closeUninstallAppModal()">Cancel</button>
         <button id="uninst-submit-btn" class="btn-danger" disabled onclick="executeUninstallApp()">
           Confirm &amp; Completely Remove
@@ -1178,8 +1201,8 @@
 
   <!-- Per-game settings dialog (controls are rendered from /api/tuning/presets) -->
   <div id="tuning-modal" class="modal-backdrop">
-    <div class="modal-content" style="max-width:680px;">
-      <button class="modal-close" onclick="closeTuningModal()">&times;</button>
+    <div class="modal-content" style="max-width:680px;" role="dialog" aria-modal="true" aria-labelledby="tuning-modal-title">
+      <button class="modal-close" onclick="closeTuningModal()" aria-label="Close">&times;</button>
 
       <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; margin-bottom:12px;">
         <div style="min-width:0;">
@@ -1202,9 +1225,9 @@
 
   <!-- File browser -->
   <div id="files-modal" class="modal-backdrop">
-    <div class="modal-content" style="max-width:640px;">
-      <button class="modal-close" onclick="closeFileBrowser()">&times;</button>
-      <h2 style="font-size:1.25rem; font-weight:800; color:var(--text-strong); margin-bottom:6px;">Choose a File or Folder</h2>
+    <div class="modal-content" style="max-width:640px;" role="dialog" aria-modal="true" aria-labelledby="files-modal-title">
+      <button class="modal-close" onclick="closeFileBrowser()" aria-label="Close">&times;</button>
+      <h2 id="files-modal-title" style="font-size:1.25rem; font-weight:800; color:var(--text-strong); margin-bottom:6px;">Choose a File or Folder</h2>
       <p id="files-path" style="font-size:0.8rem; color:var(--text-muted); font-family:var(--font-mono, monospace); overflow-wrap:anywhere; margin-bottom:12px;"></p>
       <div id="files-list" class="files-list"></div>
       <div style="display:flex; justify-content:space-between; gap:10px; margin-top:14px;">
@@ -1217,7 +1240,7 @@
   <!-- What happened: how a game's last session ended (manager/sessions.py). Opens by itself after a
        crash or a Freeze Guard stop, before the launch log so that one opens on top of it. -->
   <div id="session-modal" class="modal-backdrop">
-    <div class="modal-content" style="max-width:720px;" role="alertdialog" aria-labelledby="session-title" aria-describedby="session-meta">
+    <div class="modal-content" style="max-width:720px;" role="alertdialog" aria-labelledby="session-title" aria-describedby="session-meta" aria-modal="true">
       <h2 id="session-title" style="font-size:1.25rem; font-weight:800; color:var(--text-strong); margin-bottom:10px;">What Happened</h2>
       <p id="session-meta" class="session-meta"></p>
       <div id="session-findings"></div>
@@ -1236,8 +1259,8 @@
 
   <!-- Launch log -->
   <div id="log-modal" class="modal-backdrop">
-    <div class="modal-content" style="max-width:720px;">
-      <button class="modal-close" onclick="closeLogModal()">&times;</button>
+    <div class="modal-content" style="max-width:720px;" role="dialog" aria-modal="true" aria-labelledby="log-modal-title">
+      <button class="modal-close" onclick="closeLogModal()" aria-label="Close">&times;</button>
       <h2 id="log-modal-title" style="font-size:1.25rem; font-weight:800; color:var(--text-strong); margin-bottom:12px;">Launch Log</h2>
       <div id="log-findings" style="margin-bottom:12px;"></div>
       <pre id="log-lines" class="job-log log-modal-lines" tabindex="0"></pre>
@@ -1252,12 +1275,12 @@
 
   <!-- Confirmation for installs requested by a link -->
   <div id="link-modal" class="modal-backdrop">
-    <div class="modal-content" style="max-width:520px;">
-      <h2 style="font-size:1.25rem; font-weight:800; color:var(--text-strong); margin-bottom:8px;">Install This App?</h2>
+    <div class="modal-content" style="max-width:520px;" role="dialog" aria-modal="true" aria-labelledby="link-modal-title">
+      <h2 id="link-modal-title" style="font-size:1.25rem; font-weight:800; color:var(--text-strong); margin-bottom:8px;">Install This App?</h2>
       <p style="font-size:0.9rem; color:var(--text-muted); margin-bottom:12px; line-height:1.5;">A link asked FrameLoad to install an app. Only continue if you trust where it comes from.</p>
       <div class="compat-notice compat-needs_port" style="margin-bottom:16px;">
         <div class="compat-title" id="link-title"></div>
-        <ul><li id="link-source" style="overflow-wrap:anywhere;"></li></ul>
+        <ul><li id="link-source" style="overflow-wrap:anywhere;"></li><li>The name above was chosen by whoever made the link.</li></ul>
       </div>
       <div style="display:flex; justify-content:flex-end; gap:10px;">
         <button type="button" class="btn-secondary" onclick="answerLink(false)">Don't Install</button>
@@ -1268,7 +1291,7 @@
 
   <!-- Porting / setup progress -->
   <div id="porting-modal" class="modal-backdrop">
-    <div class="modal-content job-dialog" style="max-width:620px;">
+    <div class="modal-content job-dialog" style="max-width:620px;" role="dialog" aria-modal="true" aria-labelledby="porting-modal-title">
       <button class="modal-close" onclick="closePortingModal()" aria-label="Close">&times;</button>
       <div class="job-head">
         <div id="porting-modal-icon" class="job-icon running"></div>
@@ -1294,11 +1317,11 @@
   <!-- Which drive a game goes to: a new install when there is more than one drive (like Steam's
        install dialog), or Move Drive on a game's page. pickDrive() in app.js fills it. -->
   <div id="install-drive-modal" class="modal-backdrop">
-    <div class="modal-content" style="max-width:560px;" role="dialog" aria-labelledby="install-drive-title">
+    <div class="modal-content" style="max-width:560px;" role="dialog" aria-labelledby="install-drive-title" aria-modal="true">
       <h2 id="install-drive-title" style="font-size:1.25rem; font-weight:800; color:var(--text-strong); margin-bottom:6px;">Install</h2>
       <p id="install-drive-size" style="font-size:0.9rem; color:var(--text-muted); margin-bottom:16px;"></p>
       <div id="install-drive-list" class="drive-choices" role="radiogroup" aria-label="Install location"></div>
-      <label class="drive-default-row" id="install-drive-default-row">
+      <label class="check-row drive-default-row" id="install-drive-default-row">
         <input type="checkbox" id="install-drive-default">
         <span>Always install here (make it the default drive)</span>
       </label>
@@ -1312,7 +1335,7 @@
   <!-- Browse > Sources: where 2D apps come from. Rows come from /api/app-sources (renderAppSourcesList in
        app.js); adding and changing sources works only at the headset itself. -->
   <div id="app-sources-modal" class="modal-backdrop">
-    <div class="modal-content" style="max-width:680px;" role="dialog" aria-labelledby="app-sources-title">
+    <div class="modal-content" style="max-width:680px;" role="dialog" aria-labelledby="app-sources-title" aria-modal="true">
       <button class="modal-close" onclick="closeAppSourcesModal()" aria-label="Close">&times;</button>
       <h2 id="app-sources-title" style="font-size:1.3rem; font-weight:800; color:var(--text-strong); margin-bottom:6px;">App Sources</h2>
       <p style="font-size:0.88rem; color:var(--text-muted); margin-bottom:16px; line-height:1.5; padding-right:48px;">
@@ -1343,7 +1366,7 @@
   </div>
 
   <!-- Store screenshots, large -->
-  <div id="media-viewer" class="modal-backdrop media-viewer" onclick="if (event.target === this) closeMediaViewer()">
+  <div id="media-viewer" class="modal-backdrop media-viewer" role="dialog" aria-modal="true" aria-label="Screenshots" onclick="if (event.target === this) closeMediaViewer()">
     <button class="modal-close" onclick="closeMediaViewer()" aria-label="Close" data-back>&times;</button>
     <button class="media-nav prev" onclick="stepMediaViewer(-1)" aria-label="Previous screenshot">&#8249;</button>
     <img id="media-viewer-img" alt="">
@@ -1353,7 +1376,7 @@
 
   <!-- Yes / no questions. The browser's own dialog is tiny and awkward to hit with a VR pointer. -->
   <div id="confirm-modal" class="modal-backdrop">
-    <div class="modal-content" style="max-width:520px;" role="alertdialog" aria-labelledby="confirm-title">
+    <div class="modal-content" style="max-width:520px;" role="alertdialog" aria-labelledby="confirm-title" aria-modal="true">
       <h2 id="confirm-title" style="font-size:1.25rem; font-weight:800; color:var(--text-strong); margin-bottom:10px;"></h2>
       <p id="confirm-text" style="font-size:0.95rem; color:var(--text-muted); margin-bottom:22px; line-height:1.55;"></p>
       <div style="display:flex; justify-content:flex-end; gap:12px; flex-wrap:wrap;">
@@ -1362,6 +1385,21 @@
       </div>
     </div>
   </div>
+
+  <!-- After FrameLoad updated itself, until the new version answers (waitForRestart in app.js) -->
+  <div id="restart-modal" class="modal-backdrop">
+    <div class="modal-content" style="max-width:520px;" role="alertdialog" aria-modal="true" aria-labelledby="restart-title" aria-describedby="restart-status">
+      <h2 id="restart-title" style="font-size:1.25rem; font-weight:800; color:var(--text-strong); margin-bottom:10px;">Updating FrameLoad</h2>
+      <p id="restart-status" role="status" style="font-size:0.95rem; color:var(--text-muted); margin-bottom:18px; line-height:1.55; overflow-wrap:anywhere;">The new version is installed and FrameLoad starts again. This page opens it by itself in a few seconds.</p>
+      <div id="restart-progress" class="play-progress busy" aria-hidden="true"><span></span></div>
+      <div id="restart-actions" style="display:none; flex-wrap:wrap; justify-content:flex-end; gap:12px;">
+        <button type="button" class="btn-primary" onclick="location.reload()">Reload Now</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Shown while FrameLoad does not answer (noteAnswer in app.js) -->
+  <div id="connection-banner" role="alert" hidden style="position:fixed; top:0; left:0; right:0; z-index:400; padding:12px 20px; text-align:center; font-weight:700; background:var(--accent-amber); color:var(--bg);">FrameLoad does not answer. Trying again... What this page shows may be out of date.</div>
 
   <!-- Toast Notification Container -->
   <div id="toast-container" class="toast-container"></div>

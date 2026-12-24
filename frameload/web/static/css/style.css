@@ -37,6 +37,11 @@
   --warn: rgb(var(--warn-rgb));
   --danger-rgb: 255 51 102;
   --danger: rgb(var(--danger-rgb));
+  --danger-text: var(--danger);  /* the same as text: a look whose red is too dark for that gives a lighter one */
+  --kofi-rgb: 255 94 91;
+  --kofi: rgb(var(--kofi-rgb));  /* as text */
+  --kofi-fill: #d23b38;          /* as a button, with --kofi-ink on it */
+  --kofi-ink: #ffffff;
   --focus: var(--accent);
   --glow: 0 0 25px rgb(var(--accent-rgb) / 0.28);
 
@@ -231,9 +236,9 @@ body::before {
 }
 
 .telemetry-chip.kofi-chip {
-  background: rgba(255, 94, 91, 0.12);
-  border-color: rgba(255, 94, 91, 0.4);
-  color: #ff5e5b;
+  background: rgb(var(--kofi-rgb) / 0.12);
+  border-color: rgb(var(--kofi-rgb) / 0.4);
+  color: var(--kofi);
   text-decoration: none;
   font-weight: 600;
   cursor: pointer;
@@ -241,10 +246,10 @@ body::before {
 }
 
 .telemetry-chip.kofi-chip:hover {
-  background: #ff5e5b;
-  border-color: #ff5e5b;
-  color: var(--text-strong);
-  box-shadow: 0 0 12px rgba(255, 94, 91, 0.4);
+  background: var(--kofi-fill);
+  border-color: var(--kofi-fill);
+  color: var(--kofi-ink);
+  box-shadow: 0 0 12px rgb(var(--kofi-rgb) / 0.4);
   transform: translateY(-1px);
 }
 
@@ -252,9 +257,9 @@ body::before {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  background: #ff5e5b;
-  border: 1px solid #ff5e5b;
-  color: var(--text-strong);
+  background: var(--kofi-fill);
+  border: 1px solid var(--kofi-fill);
+  color: var(--kofi-ink);
   padding: 8px 16px;
   border-radius: var(--radius-sm);
   font-weight: 600;
@@ -265,8 +270,8 @@ body::before {
 }
 
 .btn-kofi:hover {
-  background: #ff4743;
-  box-shadow: 0 0 16px rgba(255, 94, 91, 0.5);
+  filter: brightness(0.9);
+  box-shadow: 0 0 16px rgb(var(--kofi-rgb) / 0.5);
   transform: translateY(-1px);
 }
 
@@ -315,11 +320,14 @@ body::before {
   right: 8px;
   top: 50%;
   transform: translateY(-50%);
+  z-index: 21;  /* above the search field, which rises with its focus ring */
   background: rgb(var(--fg-rgb) / 0.08);
   border: 1px solid rgb(var(--fg-rgb) / 0.15);
   border-radius: var(--radius-full);
   color: var(--text-strong);
   cursor: pointer;
+  min-width: 40px;
+  min-height: 40px;
   padding: 4px 8px;
   font-size: 0.88rem;
   line-height: 1;
@@ -808,6 +816,11 @@ body::before {
   transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+/* A name without a space (a file's, a package's) breaks instead of making the dialog wider than the screen */
+.modal-content { overflow-wrap: anywhere; }
+.modal-content :is(button, select, .badge, .play-stat) { overflow-wrap: normal; }
+.modal-content .play-actions button { overflow-wrap: anywhere; }
+
 .modal-backdrop.open .modal-content {
   transform: scale(1);
 }
@@ -1050,7 +1063,11 @@ input:checked + .slider:before {
   padding: 4px 10px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
+.storage-path-display svg { flex: none; }
+.storage-header-row > div { min-width: 0; }
 
 .storage-header-actions {
   display: flex;
@@ -1183,7 +1200,7 @@ input:checked + .slider:before {
 .badge.drive-type.usb { background: rgb(var(--accent-2-rgb) / 0.2); color: var(--text-strong); }
 
 .drive-star {
-  color: #f59e0b;
+  color: var(--accent-amber);
   font-size: 0.9rem;
 }
 
@@ -1420,6 +1437,92 @@ input:checked + .slider:before {
   box-shadow: 0 0 16px rgb(var(--accent-rgb) / 0.1);
 }
 
+/* Moves that run, and save backups */
+.storage-task,
+.storage-backup-row {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 12px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+}
+
+.storage-task {
+  border-color: rgb(var(--accent-rgb) / 0.4);
+  margin-bottom: 16px;
+}
+
+.storage-task-text,
+.storage-backup-text {
+  display: grid;
+  gap: 4px;
+  flex: 1 1 260px;
+  min-width: 0;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.storage-task-text strong,
+.storage-backup-text strong {
+  font-size: 0.95rem;
+  color: var(--text-strong);
+}
+
+.storage-backup-text em {
+  font-style: normal;
+  color: var(--accent-amber);
+}
+
+.storage-task-bar {
+  display: block;
+  height: 8px;
+  margin-top: 4px;
+  border-radius: 4px;
+  background: rgb(var(--fg-rgb) / 0.12);
+  overflow: hidden;
+}
+
+.storage-task-bar i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.storage-backups-list {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 96px; /* the batch bar floats over the end of the page */
+}
+
+.storage-backup-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.storage-backup-note {
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+  margin: 0 4px 14px;
+}
+
+.storage-backup-note.warn {
+  color: var(--accent-amber);
+}
+
+.btn-secondary.danger-text {
+  color: var(--danger-text);
+}
+
+#storage-backups {
+  margin-top: 28px;
+}
+
 .storage-game-left {
   display: flex;
   align-items: center;
@@ -1550,15 +1653,23 @@ input:checked + .slider:before {
   backdrop-filter: blur(24px);
   box-shadow: 0 16px 40px rgb(var(--shade-rgb) / 0.7), var(--glow-cyan);
   z-index: 150;
-  transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.3s ease;
+  transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.3s ease, visibility 0s linear 0.3s;
   opacity: 0;
-  pointer-events: none;
+  visibility: hidden;
 }
 
 .storage-batch-bar.visible {
   transform: translateX(-50%) translateY(0);
   opacity: 1;
-  pointer-events: auto;
+  visibility: visible;
+  transition-delay: 0s;
+}
+
+/* Messages stand above it: over its buttons, a press only closed the message */
+body:has(.storage-batch-bar.visible) .toast-container { margin-bottom: 100px; }
+
+@media (max-width: 760px) {
+  body:has(.storage-batch-bar.visible) .toast-container { margin-bottom: 220px; }
 }
 
 .batch-bar-left {
@@ -1858,6 +1969,7 @@ body.vr-grabbing * {
   background: rgb(var(--fg-rgb) / 0.04);
   border: 1px solid rgb(var(--fg-rgb) / 0.12);
   border-radius: var(--radius-full);
+  min-height: 40px;
   padding: 6px 14px;
   font-size: 0.82rem;
   font-weight: 600;
@@ -1950,27 +2062,43 @@ body.vr-grabbing * {
   gap: 8px;
 }
 
+/* 40 px to press, of which the line in the middle shows. A look sets the line's colour, the knob's and its size. */
 .tuning-range-slider {
+  --slider-line: rgb(var(--fg-rgb) / 0.15);
+  --slider-knob: var(--accent-cyan);
+  --slider-size: 18px;
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
-  height: 6px;
-  border-radius: 3px;
-  background: rgb(var(--fg-rgb) / 0.15);
+  height: 40px;
+  margin: 0;
+  background: none;
   outline: none;
-  transition: background 0.2s;
+  cursor: pointer;
 }
+.tuning-range-slider::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: var(--slider-line); }
+.tuning-range-slider::-moz-range-track { height: 6px; border-radius: 3px; background: var(--slider-line); }
 
 .tuning-range-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 18px;
-  height: 18px;
+  box-sizing: border-box;
+  width: var(--slider-size);
+  height: var(--slider-size);
+  margin-top: calc((6px - var(--slider-size)) / 2);
   border-radius: 50%;
-  background: var(--accent-cyan);
+  background: var(--slider-knob);
   cursor: pointer;
   box-shadow: 0 0 10px rgb(var(--accent-rgb) / 0.7);
   transition: transform 0.15s, box-shadow 0.15s;
+}
+.tuning-range-slider::-moz-range-thumb {
+  box-sizing: border-box;
+  width: var(--slider-size);
+  height: var(--slider-size);
+  border: 0;
+  border-radius: 50%;
+  background: var(--slider-knob);
 }
 
 .tuning-range-slider::-webkit-slider-thumb:hover {
@@ -2043,9 +2171,9 @@ body.vr-grabbing * {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-height: 40px;
   cursor: pointer;
   font-size: 0.88rem;
-  margin-bottom: 6px;
 }
 
 .tuning-toggle input {
@@ -2119,6 +2247,7 @@ body.vr-grabbing * {
   align-items: center;
   gap: 10px;
   width: 100%;
+  min-height: 40px;
   padding: 8px 10px;
   margin-bottom: 6px;
   background: rgb(var(--fg-rgb) / 0.03);
@@ -2190,7 +2319,7 @@ body.vr-grabbing * {
 
 .doctor-state.ok { color: var(--accent-emerald); }
 .doctor-state.warn { color: var(--accent-amber); }
-.doctor-state.fail { color: var(--accent-danger); }
+.doctor-state.fail { color: var(--danger-text); }
 .doctor-state.info { color: var(--text-dim); }
 
 .doctor-name {
@@ -2204,6 +2333,14 @@ body.vr-grabbing * {
 }
 
 /* Sideload: upload row, file browser, pairing code */
+/* A phone: the path has a line of its own, beside the buttons only a few letters of it were left; the library's
+   buttons are wider than the screen */
+@media (max-width: 700px) {
+  div:has(> #sideload-apk-path) { flex-wrap: wrap; }
+  #sideload-apk-path { flex: 1 1 100% !important; }
+  #tab-library > .control-bar > div { flex-wrap: wrap; }
+}
+
 .upload-row {
   display: flex;
   align-items: center;
@@ -2331,31 +2468,6 @@ body.vr-grabbing * {
   color: var(--text-strong);
 }
 
-/* Show <game>: a running VR game can play behind Steam's menu and this window; this brings it in front */
-.telemetry-chip.show-chip {
-  min-height: 40px;
-  color: var(--accent-ink);
-  background: var(--accent);
-  border-color: var(--accent);
-  font: inherit;
-  font-size: 0.8rem;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.telemetry-chip.show-chip::before {
-  content: "";
-  flex: none;
-  border-style: solid;
-  border-width: 5px 0 5px 8px;
-  border-color: transparent transparent transparent currentColor;
-}
-
-.telemetry-chip.show-chip:hover,
-.telemetry-chip.show-chip:focus-visible {
-  box-shadow: var(--glow);
-}
-
 /* ==========================================================================
    v1.3.4: sized for a headset. Everything below is read at arm's length through
    lenses and pressed with a laser pointer, so text is larger, targets are at
@@ -2389,7 +2501,7 @@ html {
 }
 
 .telemetry-chip {
-  min-height: 36px;
+  min-height: 40px;
 }
 
 .modal-close {
@@ -2515,6 +2627,7 @@ body.page-scrolls .main-content { padding-right: 96px; }
   border-radius: var(--radius-lg);
 }
 .empty-state h3 {
+  overflow-wrap: anywhere;
   color: var(--text-strong);
   font-size: 1.2rem;
   margin-bottom: 8px;
@@ -2613,7 +2726,7 @@ body.page-scrolls .main-content { padding-right: 96px; }
 .job-icon.failed {
   border-color: var(--accent-danger);
   background: rgb(var(--danger-rgb) / 0.12);
-  color: var(--accent-danger);
+  color: var(--danger-text);
 }
 .job-icon.failed::after { content: "!"; }
 .job-title {
@@ -2889,14 +3002,7 @@ body.page-scrolls .main-content { padding-right: 96px; }
   background: linear-gradient(90deg, var(--accent-blue), var(--accent-cyan));
 }
 .drive-choice-free { font-size: 0.82rem; color: var(--text-muted); }
-.drive-default-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 14px;
-  font-size: 0.9rem;
-  cursor: pointer;
-}
+.drive-default-row { margin-top: 8px; }
 
 /* Long grids: cards off screen are neither laid out nor painted. Without this the catalog got
    slower the more pages were loaded. */
@@ -2962,7 +3068,7 @@ html { scrollbar-gutter: stable; }
   color: var(--accent-cyan);
 }
 .download-state.completed, .download-state.waiting_for_game { background: rgb(var(--ok-rgb) / 0.15); color: var(--accent-emerald); }
-.download-state.error { background: rgb(var(--danger-rgb) / 0.15); color: #ff8fa8; }
+.download-state.error { background: rgb(var(--danger-rgb) / 0.15); color: var(--danger-text); }
 .download-state.paused, .download-state.waiting { background: rgb(var(--warn-rgb) / 0.15); color: var(--accent-amber); }
 .download-detail {
   margin: 4px 0 10px;
@@ -3103,13 +3209,15 @@ html { scrollbar-gutter: stable; }
   font-variant-numeric: tabular-nums;
 }
 .temp-chip.warm { background: rgb(var(--warn-rgb) / 0.15); color: var(--accent-amber); }
-.temp-chip.hot { background: rgb(var(--danger-rgb) / 0.18); color: #ff8fa8; }
+.temp-chip.hot { background: rgb(var(--danger-rgb) / 0.18); color: var(--danger-text); }
 
+/* A check box and its words. The whole row is the target, so rows touch each other and are never under 40 px. */
 .check-row {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  margin-bottom: 10px;
+  min-height: 40px;
+  padding: 9px 0;
   font-size: 0.88rem;
   line-height: 1.45;
   cursor: pointer;
@@ -3218,6 +3326,8 @@ html { scrollbar-gutter: stable; }
    so this file alone is the neon look.
    ========================================================================== */
 [hidden] { display: none !important; }
+/* A link inside a text is as tall to press as a button; the lines of the text stay where they are. */
+:is(.main-content, .modal-content) a[href]:not([class]) { padding-block: 13px; }
 .app-shell { display: contents; }
 .nav-brand, .nav-extra, .status-dock, .hint-bar { display: none; }
 .tab-label { white-space: nowrap; }
@@ -3301,7 +3411,7 @@ html { scrollbar-gutter: stable; }
   min-width: 0;
 }
 .form-card { border-color: var(--line); padding: 28px; max-width: 680px; }
-.sys-card-support { border-color: rgba(255, 94, 91, 0.3); }
+.sys-card-support { border-color: rgb(var(--kofi-rgb) / 0.3); }
 .sys-card-danger { border-color: rgb(var(--danger-rgb) / 0.25); }
 
 /* The address to open on a phone or PC: large enough to read and type from the headset. */
@@ -3347,8 +3457,8 @@ button.dropdown-item { width: 100%; border: 0; background: none; font: inherit; 
 .source-meta { margin-top: 6px; font-size: 0.84rem; color: var(--text); }
 .source-fp { margin-top: 6px; font-family: var(--font-mono); font-size: 0.74rem; line-height: 1.5; color: var(--text-muted); overflow-wrap: anywhere; }
 .source-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
-.source-actions .check-row { min-height: 40px; align-items: center; cursor: pointer; white-space: nowrap; }
-.badge.source-tag { background: rgb(var(--fg-rgb) / 0.1); color: var(--text-muted); text-transform: none; }
+.source-actions .check-row { white-space: nowrap; }
+.badge.source-tag { background: rgb(var(--fg-rgb) / 0.1); color: var(--text); text-transform: none; }
 .source-add { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border-subtle); }
 .source-add-title { margin-bottom: 4px; font-size: 1rem; font-weight: 700; color: var(--text-strong); }
 .source-field { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; font-size: 0.84rem; color: var(--text-muted); }
@@ -3406,7 +3516,7 @@ button.dropdown-item { width: 100%; border: 0; background: none; font: inherit; 
 }
 
 #github-reports-status[data-kind="ok"] { color: var(--accent-emerald); }
-#github-reports-status[data-kind="error"] { color: var(--danger); }
+#github-reports-status[data-kind="error"] { color: var(--danger-text); }
 
 /* Now Playing: the running game's screen (openPlayOverlay in app.js). It is a dialog, so the
    controller's focus and B stay inside it, but it fills the page over the game's own art. */
@@ -3497,7 +3607,7 @@ button.dropdown-item { width: 100%; border: 0; background: none; font: inherit; 
 .play-facts:empty { display: none; }
 .play-status[data-tone="ok"] { color: var(--ok); }
 .play-status[data-tone="warn"] { color: var(--warn); }
-.play-status[data-tone="bad"] { color: var(--danger); }
+.play-status[data-tone="bad"] { color: var(--danger-text); }
 
 .play-progress {
   height: 4px;
@@ -3561,7 +3671,7 @@ button.dropdown-item { width: 100%; border: 0; background: none; font: inherit; 
 .play-stat[data-tone="warn"] { border-color: rgb(var(--warn-rgb) / 0.6); }
 .play-stat[data-tone="warn"] .play-stat-value { color: var(--warn); }
 .play-stat[data-tone="bad"] { border-color: rgb(var(--danger-rgb) / 0.6); }
-.play-stat[data-tone="bad"] .play-stat-value { color: var(--danger); }
+.play-stat[data-tone="bad"] .play-stat-value { color: var(--danger-text); }
 
 .play-actions { display: flex; flex-wrap: wrap; gap: 12px; }
 .play-actions button {
@@ -3594,6 +3704,8 @@ button.dropdown-item { width: 100%; border: 0; background: none; font: inherit; 
 
 /* Shown only on a paired PC or phone (server.serve_index marks the page data-remote="1"), never in the headset */
 html:not([data-remote="1"]) .remote-only { display: none !important; }
+/* The other way round: what only the headset itself may do */
+html[data-remote="1"] .headset-only { display: none !important; }
 
 /* Live View chip in the header: what the headset shows, with its sound (/live) */
 .telemetry-chip.live-chip {
@@ -3620,3 +3732,32 @@ html:not([data-remote="1"]) .remote-only { display: none !important; }
 @keyframes live-chip-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgb(var(--danger-rgb) / 0.55); } 50% { box-shadow: 0 0 0 5px rgb(var(--danger-rgb) / 0); } }
 #play-live { display: inline-flex; align-items: center; text-decoration: none; }
 @media (prefers-reduced-motion: reduce) { .telemetry-chip.live-chip i { animation: none; } }
+
+/* ==========================================================================
+   A phone, in every look
+   ========================================================================== */
+@media (max-width: 760px) {
+  .app-update-banner, .updates-banner { flex-wrap: wrap; }
+  .update-banner-info { flex-basis: 0; min-width: 200px; }
+  .update-banner-title { flex-wrap: wrap; }
+  .update-banner-buttons { flex: 1 1 100%; }
+  .update-banner-buttons > button, .updates-banner > button { flex: 1 1 auto; justify-content: center; }
+
+  .hand-game-row { flex-wrap: wrap; }
+  .hand-game-title { flex: 1 1 100%; }
+
+  /* What can be done with the chosen games, one below the other */
+  .storage-batch-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 12px 14px; }
+  .batch-bar-right { display: contents; }
+  .batch-bar-right button { justify-content: center; }
+  #batch-move-group, #batch-uninstall-btn { grid-column: 1 / -1; }
+  #batch-move-group { flex-wrap: wrap; }
+  #batch-move-group > * { flex: 1 1 100%; min-width: 0; }
+  .dropdown-menu { right: auto; left: 50%; transform: translateX(-50%); }
+  body:has(.storage-batch-bar.visible) .main-content { padding-bottom: 260px; }
+}
+/* A finger scrolls the page by itself, and the arrows would stand on top of its buttons. In the headset the laser reports a
+   fine pointer or a wide window, so they stay there whatever it reports. */
+@media (max-width: 760px) and (pointer: coarse) {
+  .scroll-rail { display: none; }
+}

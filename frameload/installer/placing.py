@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
@@ -27,14 +28,18 @@ WAIT = 3.0  # seconds an install waits for a game that is just being closed or s
 LAUNCH_LOCK = ".launch.lock"
 UPDATING = "FrameLoad was updating this game at that moment. Start it again when the update is done."
 
+TITLE_LENGTH = 200
+
 Files = List[Tuple[str, str]]  # (from, to) of files, and of folders that have to be there
 
 
 class GameRunning(GameBusy):
-    """The app is running, so its files stay as they are."""
+    """The app is running, so its files stay as they are. kind: FrameLoad has no Stop for a Windows or Linux app, and one
+    that hangs can have no window either."""
 
-    def __init__(self, title: str, package: str) -> None:
-        super().__init__(f"{title} is running. Close it, then try again. Nothing was changed.")
+    def __init__(self, title: str, package: str, kind: str = "quest") -> None:
+        hangs = "" if kind in ("quest", "flat") else " If you see nothing of it, restart the headset."
+        super().__init__(f"{title} is running. Close it, then try again.{hangs} Nothing was changed.")
         self.title, self.package = title, package
 
 
@@ -45,6 +50,13 @@ class InstalledElsewhere(RuntimeError):
         super().__init__(f"{title} is already installed on {place['device_name']}. Install the new version there. "
                          "To have it on another drive, move it in the Storage tab first.")
         self.device_id, self.device_name = place["device_id"], place["device_name"]
+
+
+def clean_title(title: Any, fallback: str) -> str:
+    """An app's name comes out of its APK or a file name and goes into Steam's shortcut list, launch.sh and the library:
+    one line of ordinary characters."""
+    text = "".join(" " if unicodedata.category(c) in ("Cc", "Cs") else c for c in str(title or ""))
+    return " ".join(text.split())[:TITLE_LENGTH].rstrip() or fallback
 
 
 def installed_places(package: str) -> List[Dict[str, Any]]:
@@ -60,6 +72,12 @@ def installed_places(package: str) -> List[Dict[str, Any]]:
         here = os.path.realpath(game["anchor"])
         places.sort(key=lambda place: os.path.realpath(os.path.join(place["path"], package)) != here)
     return places
+
+
+def installed_version(package: str) -> str:
+    """The version code of an installed app, "" when it is not installed."""
+    from ..manager.installed import InstalledManager
+    return str((InstalledManager.get_game(package) or {}).get("version_code") or "")
 
 
 def _is_own_install(place: Dict[str, Any], package: str) -> bool:
@@ -96,21 +114,40 @@ def choose_library(package: str, title: str, device_id: Optional[str] = None) ->
 
 def is_running(package: str) -> bool:
     """Whether an installed app runs right now. Looks at its launch lock without taking it."""
-    from ..manager.guard import running_games
     from ..manager.installed import InstalledManager
     dep = InstalledManager.get_game(package)
-    if not dep:
-        return False
+    return bool(dep) and runs(dep)
+
+
+def runs(dep: Dict[str, Any]) -> bool:
+    """is_running for an app whose record is known."""
+    from ..manager.guard import running_games
     base = dep.get("base") or dep.get("anchor") or ""
-    return bool(running_games([{"package": package, "base": base}])) or _runs(base, dep.get("appid"))
+    return bool(running_games([{"package": dep.get("package"), "base": base}])) or _runs(base, dep.get("appid"), dep.get("package"))
 
 
-def _runs(base: str, appid: Any) -> bool:
+def require_closed(dep: Dict[str, Any]) -> None:
+    """Raises GameRunning while an installed Windows or Linux app runs. FrameLoad cannot end one as it ends a container
+    (the program would lose what it has not saved), and its files must not go or move away under it."""
+    base = dep.get("base") or dep.get("anchor") or ""
+    if dep.get("kind", "quest") not in ("quest", "flat") and _runs(base, dep.get("appid"), dep.get("package")):
+        raise GameRunning(dep.get("title") or dep["package"], dep["package"], dep["kind"])
+
+
+def _runs(base: str, appid: Any, package: Any) -> bool:
     """Whether an app runs that holds no launch lock: its launcher is FramePort's or an old one (then its container
     tells), or it is a Windows or Linux app (then its processes have the folder that launch.sh gave them)."""
     if os.path.isdir(os.path.join(base, "lepton-app")):
         from ..manager.launcher import CONTAINER_PREFIX, GameLauncher
-        return bool(appid) and f"{CONTAINER_PREFIX}{appid}" in GameLauncher.running_containers()
+        try:
+            return bool(appid) and f"{CONTAINER_PREFIX}{appid}" in GameLauncher.running_containers(strict=True)
+        except OSError:  # podman does not answer
+            return bool(GameLauncher.launcher_runs({"base": base, "package": package}))
+    return program_runs(base)
+
+
+def program_runs(base: str) -> bool:
+    """Whether a Windows or Linux app runs."""
     marks = {os.fsencode(f"STEAM_COMPAT_DATA_PATH={base}/pfx"), os.fsencode(f"XDG_DATA_HOME={base}/data")}
     for path in glob.glob("/proc/[0-9]*/environ"):
         with contextlib.suppress(OSError), open(path, "rb") as f:
@@ -223,7 +260,7 @@ def target(package: str, title: str, target_anchor: Optional[str] = None,
         place.title = str(place.record.get("title") or title)
         place.base = _files_folder(place)
         is_new = not os.path.lexists(anchor)
-        with _launch_lock(place, package):
+        with launch_lock(place, package):
             _remove_incoming(place.base)
             try:
                 yield place
@@ -246,22 +283,23 @@ def _files_folder(place: Target) -> str:
 
 
 @contextlib.contextmanager
-def _launch_lock(place: Target, package: str) -> Iterator[None]:
+def launch_lock(place: Target, package: str, text: str = UPDATING, wait: float = WAIT) -> Iterator[None]:
     """Keeps the app from being started. launch.sh finds its lock taken and leaves what is written in it as the
-    reason; one that got the lock itself keeps the file empty."""
+    reason (text); one that got the lock itself keeps the file empty. Call it inside the app's game_change() only: that
+    is how the freeze guard knows that the app does not run. GameRunning when it still runs after `wait` seconds."""
     lock = None
     if os.path.isdir(os.path.join(place.base, "lepton-app")):
         with contextlib.suppress(OSError):
             # Unbuffered: close() would write text again that found no room on a full drive, and fail.
             lock = open(os.path.join(place.base, LAUNCH_LOCK), "ab", buffering=0)
     try:
-        end = time.monotonic() + WAIT
-        while _is_held(lock) or (place.record and _runs(place.base, place.record.get("appid"))):
+        end = time.monotonic() + wait
+        while _is_held(lock) or (place.record and _runs(place.base, place.record.get("appid"), package)):
             if time.monotonic() >= end:
-                raise GameRunning(place.title, package)
+                raise GameRunning(place.title, package, place.record.get("kind", "quest"))
             time.sleep(0.2)
         try:
-            _write_lock(lock, UPDATING)
+            _write_lock(lock, text)
             yield
         finally:
             _write_lock(lock, "")

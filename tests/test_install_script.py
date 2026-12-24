@@ -3,9 +3,10 @@
 curl, systemctl and the other system tools are stand-ins: curl serves files from a folder instead of GitHub, systemctl
 starts and stops what the service file says, git clones from a local repository. FrameLoad's port 5050 is replaced by a
 free one in the copies of the scripts, so a FrameLoad on this machine is never touched. The program is a small one with
-the modules the scripts use; test_the_real_program_updates runs FrameLoad itself. The servers run as SERVER instead of
-"-m frameload.cli serve": test_uninstall_paths ends every process of that name, also those of a second test run."""
+the modules the scripts use; TestTheRealProgram runs FrameLoad itself. The servers run as SERVER instead of
+"-m frameload.cli serve", so that nothing on this machine takes them for a real one."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import contextlib
 import fcntl
@@ -23,9 +24,12 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 import urllib.request
 from unittest.mock import patch
+
+from frameload import server
 
 REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 SCRIPTS = ("install.sh", "run.sh", "uninstall.sh")
@@ -37,7 +41,8 @@ SERVER = "-m frameload.cli_test serve"
 FILES_ONLY = "#!/bin/bash\n# FrameLoad: 1-Click On-Device Installer for Steam Frame\necho files only\n"
 
 # A program with the modules install.sh and run.sh call. "serve" answers /api/config, without a version when
-# ~/tells-no-version is there (FrameLoad up to v1.6.0). It ends when its home folder is gone.
+# ~/tells-no-version is there (FrameLoad up to v1.6.0), and only after as many seconds as ~/starts-slowly says. It ends
+# when its home folder is gone.
 PROGRAM = {
     "frameload/__init__.py": '__version__ = "{version}"\n',
     "frameload/cli.py": "# in cli_test.py\n",
@@ -47,7 +52,9 @@ from . import __version__
 config = {{}} if os.path.exists(os.path.expanduser("~/tells-no-version")) else {{"version": __version__}}
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        data = json.dumps(config).encode()
+        moving = os.path.exists(os.path.expanduser("~/moving"))
+        moves = [{{"title": "Old", "running": False}}, {{"title": "Neon Drift", "running": moving}}]
+        data = json.dumps({{"moves": moves}} if self.path == "/api/storage/moves" else config).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -61,15 +68,16 @@ def end_with_the_test():
 if __name__ == "__main__" and sys.argv[1] == "serve":
     threading.Thread(target=end_with_the_test, daemon=True).start()
     port = int(sys.argv[sys.argv.index("--port") + 1])
+    if os.path.exists(os.path.expanduser("~/starts-slowly")):
+        with open(os.path.expanduser("~/starts-slowly")) as f:
+            time.sleep(float(f.read()))
     http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 ''',
     "frameload/manager/__init__.py": "",
     "frameload/manager/guard.py": '''
 import os
-def installed_games():
-    return [{{"title": "Neon Drift", "package": "com.neon.drift"}}]
-def running_games(games):
-    return games if os.path.exists(os.path.expanduser("~/playing")) else []
+def open_apps():
+    return [{{"title": "Neon Drift", "package": "com.neon.drift"}}] if os.path.exists(os.path.expanduser("~/playing")) else []
 ''',
     "frameload/system/__init__.py": "",
     "frameload/system/shortcuts.py": "def register_frameload(app_dir):\n    return {{'success': True, 'users': {{}}}}\n",
@@ -100,7 +108,7 @@ running() { [[ -f "$pidfile" ]] && grep -qv ") Z " "/proc/$(cat "$pidfile")/stat
 start() {
     running && return 0
     local cmd; cmd="$(sed -n 's/^ExecStart=//p' "$unit")"
-    cd "$(sed -n 's/^WorkingDirectory=//p' "$unit")" || exit 1
+    cd "$(sed -n 's/^WorkingDirectory=//p' "$unit" | sed 's/%%/%/g')" || exit 1
     PYTHONPATH="$PWD" setsid $cmd >/dev/null 2>&1 < /dev/null &
     echo $! > "$pidfile"
 }
@@ -112,8 +120,9 @@ stop() {
 case "$1" in
     daemon-reload) ;;
     enable) touch "$enabled"; [[ "$*" == *--now* ]] && start ;;
+    disable) rm -f "$enabled" ;;
     is-enabled) [[ -f "$enabled" ]] ;;
-    is-active) running ;;
+    is-active) if running; then echo active; else echo inactive; exit 3; fi ;;
     start) start ;;
     stop) stop ;;
     restart) stop; start ;;
@@ -481,6 +490,23 @@ class TestOneLineInstaller(ScriptCase):
         self.assertEqual(sorted(os.listdir(self.app)), ["frameload", *SCRIPTS])
         self.assertEqual(self.running()[0], "1.0.1")
 
+    def test_one_update_at_a_time(self):
+        self.write("home/no-systemd", "")  # run.sh starts the server: it must not keep the lock
+        self.release("1.0.1")
+        self.one_liner()
+        self.release("1.0.2")
+        self.write(os.path.join(self.app, ".frameload-update.abc123", "new", "run.sh"), "the dashboard's updater put it here")
+        folder = os.open(self.app, os.O_RDONLY)  # and it locks the folder (manager/updates.py)
+        fcntl.flock(folder, fcntl.LOCK_EX)
+        code, out = self.one_liner()
+        self.assertNoSuccess(code, out)
+        self.assertIn("is being updated already", out)
+        self.assertTrue(os.path.exists(os.path.join(self.app, ".frameload-update.abc123", "new", "run.sh")))
+        os.close(folder)
+        for _ in range(2):
+            code, out = self.one_liner()
+            self.assertEqual((code, self.running()[0]), (0, "1.0.2"), out)
+
 
 @unittest.skipUnless(shutil.which("git"), "needs git")
 class TestGitInstall(ScriptCase):
@@ -557,6 +583,7 @@ class TestGitInstall(ScriptCase):
         self.assertNoSuccess(code, out)
         self.assertIn("would be overwritten by merge", out)
         self.assertIn("FrameLoad was not updated", out)
+        self.assertIn(f"delete the folder {self.app} and run this again", out)
         self.assertEqual(self.read(self.app, "notes.txt"), "my own change")
         self.assertEqual(self.git("stash", "list", cwd=self.app), "")
         self.assertEqual(self.git("rev-parse", "--short", "HEAD", cwd=self.app), self.first)
@@ -568,6 +595,28 @@ class TestGitInstall(ScriptCase):
         self.assertNoSuccess(code, out)
         self.assertIn("origin.git", out)
         self.assertEqual(self.running(), before)
+
+    def test_nothing_is_pulled_onto_a_drive_that_is_almost_full(self):
+        """git would stop half-way, with some new files, some old ones and some cut off."""
+        self.publish("1.0.1")
+        self.write("stubs/df", "#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\n"
+                               "echo '/dev/nvme0n1p8 900000 896000 4000 100% /home'\n", 0o755)
+        code, out = self.one_liner()
+        self.assertNoSuccess(code, out)
+        self.assertIn("almost full. Nothing was changed.", out)
+        self.assertEqual(self.git("rev-parse", "--short", "HEAD", cwd=self.app), self.first)
+        self.assertEqual(self.running()[0], "1.0.0")
+
+    def test_the_file_of_a_release_updates_with_git_too(self):
+        """frameload-installer.sh over it would leave files that git takes for changes made by hand, and refuse every update."""
+        build = load_build_release()
+        with patch.object(build, "DIST_DIR", self.www), contextlib.redirect_stdout(io.StringIO()):
+            installer = build.create_self_extracting_installer(self.release("1.0.1"))
+        second = self.publish("1.0.1")
+        code, out = self.run_bash(installer)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"Updated the files from FrameLoad 1.0.0 ({self.first}) to 1.0.1 ({second})", out)
+        self.assertEqual(self.git("status", "--porcelain", cwd=self.app), "")
 
 
 class TestWhatRunsAfterwards(ScriptCase):
@@ -619,6 +668,17 @@ class TestWhatRunsAfterwards(ScriptCase):
         self.assertEqual((code, self.running()[0]), (0, "1.0.1"), out)
         self.assertNotIn("keeps running", out)
 
+    def test_a_move_to_another_drive_is_not_cut_off(self):
+        self.write("home/moving", "")
+        self.start_old_then_update()
+        code, out = self.installed()
+        self.assertEqual((code, self.running()), (0, ("1.0.0", self.old_pid)), out)
+        self.assertIn("The old FrameLoad (1.0.0) keeps running until FrameLoad is restarted. "
+                      "Neon Drift is being moved to another drive", out)
+        os.remove(os.path.join(self.home, "moving"))
+        code, out = self.installed()
+        self.assertEqual((code, self.running()[0]), (0, "1.0.1"), out)
+
     def test_a_server_that_does_not_tell_its_version(self):
         """FrameLoad up to v1.6.0"""
         self.write("home/tells-no-version", "")
@@ -636,6 +696,37 @@ class TestWhatRunsAfterwards(ScriptCase):
         self.assertEqual((code, self.running()[0]), (0, "1.0.1"), out)
         self.assertIn("FrameLoad 1.0.1 successfully installed!\n", out)
 
+    def test_only_the_expected_7zip_is_installed(self):
+        """7-Zip comes from the internet and is run: a file with another checksum must never be."""
+        self.write("7zip/7zzs", "#!/bin/sh\necho 7-Zip\n", 0o755)
+        archive = os.path.join(self.tmp, "7zip.tar.xz")
+        with tarfile.open(archive, "w:xz") as tar:
+            tar.add(os.path.join(self.tmp, "7zip", "7zzs"), arcname="7zzs")
+        with open(archive, "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
+        self.write("stubs/which", '#!/bin/sh\n[ "$1" = 7za ] && exit 1\nexec /usr/bin/which "$@"\n', 0o755)
+        curl = "#!/bin/bash\n[[ -e $HOME/offline ]] && exit 6\n[[ \"$*\" == *ip7z/7zip/releases* ]] && cp %s \"$3\"\n"
+        self.write("stubs/curl", curl % archive, 0o755)
+        installed = os.path.join(self.data, "bin", "7za")
+
+        code, out = self.installed()
+        self.assertEqual(code, 0, out)  # FrameLoad itself is fine without it
+        self.assertIn("7-Zip is not the file FrameLoad expects", out)
+        self.assertEqual(os.listdir(os.path.join(self.data, "bin")), [])
+
+        self.write("home/offline", "")
+        self.assertIn("7-Zip could not be downloaded", self.installed()[1])
+        self.assertEqual(os.listdir(os.path.join(self.data, "bin")), [])
+        os.remove(os.path.join(self.home, "offline"))
+
+        script = os.path.join(self.app, "install.sh")
+        text = re.sub(r"SHA256=[0-9a-f]{64}", "SHA256=" + digest, self.read(script))
+        self.write(script, text, 0o755)
+        code, out = self.installed()
+        self.assertIn("Installed standalone 7za", out)
+        self.assertEqual(os.listdir(os.path.join(self.data, "bin")), ["7za"])
+        self.assertEqual(subprocess.run([installed], capture_output=True, text=True).stdout, "7-Zip\n")
+
     def test_an_unanswered_question_about_games_counts_as_a_game(self):
         self.start_old_then_update()
         self.write(os.path.join(self.app, "frameload", "manager", "guard.py"), "raise RuntimeError\n")
@@ -650,7 +741,7 @@ class TestWhatRunsAfterwards(ScriptCase):
             self.assertEqual((code, self.running()), (0, ("1.0.0", self.old_pid)), out)
             self.assertIn(f"because of {flag}", out)
         # What the updater in the dashboard does then
-        self.run_bash("-c", "systemctl --user is-active --quiet frameload.service && systemctl --user restart frameload.service")
+        self.run_bash("-c", "systemctl --user is-active frameload.service && systemctl --user restart frameload.service")
         self.run_sh("--daemon")
         self.assertEqual(self.running()[0], "1.0.1")
 
@@ -669,6 +760,27 @@ class TestWhatRunsAfterwards(ScriptCase):
         self.assertEqual(code, 0, out)
         self.assertFalse(alive(direct))
         self.assertEqual(str(self.running()[1]), self.read("home/service.pid").strip())
+
+    def test_no_second_server_beside_a_service_that_starts_slowly(self):
+        """Steam starts FrameLoad while the service is still coming up: a second server would take its port."""
+        self.write("home/.config/systemd/user/frameload.service",
+                   f"WorkingDirectory={self.app}\nExecStart=/usr/bin/python3 {SERVER} --host 0.0.0.0 --port {self.port}\n")
+        self.run_bash("-c", "systemctl --user enable frameload.service")
+        self.write("home/starts-slowly", "4")
+        code, out = self.run_sh("--daemon")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(str(self.running()[1]), self.read("home/service.pid").strip())
+        self.assertFalse(os.path.exists(os.path.join(self.data, "frameload.pid")))
+
+        # A service that ends at once is not waited for: run.sh starts the server itself.
+        os.remove(os.path.join(self.home, "starts-slowly"))
+        self.run_sh("--kill")
+        self.write("home/.config/systemd/user/frameload.service", f"WorkingDirectory={self.app}\nExecStart=/bin/false\n")
+        begun = time.monotonic()
+        code, out = self.run_sh("--daemon")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(str(self.running()[1]), self.read(self.data, "frameload.pid").strip())
+        self.assertLess(time.monotonic() - begun, 10)
 
     def test_an_old_server_that_cannot_be_stopped_is_no_success(self):
         self.write("home/no-systemd", "")
@@ -691,11 +803,92 @@ class TestWhatRunsAfterwards(ScriptCase):
         self.assertIn("broken build", out)
 
 
+class TestWhatIsWritten(ScriptCase):
+    def test_a_folder_with_special_characters_in_its_name(self):
+        self.app = os.path.join(self.home, """My "VR" Games' 100% $HOME `x` \\n""")
+        self.program(self.app, "1.0.1")
+        code, out = self.installed()
+        self.assertEqual((code, self.running()[0]), (0, "1.0.1"), out)
+        self.assertIn("Successfully registered FrameLoad", out)
+
+        def command(path):
+            """The program and its arguments in a desktop entry, read as the Desktop Entry Specification says."""
+            line = re.search("^Exec=(.*)$", self.read(path), re.M)[1]
+            line = re.sub(r"\\(.)", lambda m: {"s": " ", "n": "\n", "t": "\t", "r": "\r"}.get(m[1], m[1]), line)
+            if not line.startswith('"'):
+                return tuple(line.split(" ", 1))
+            program, arguments = re.fullmatch(r'"((?:[^"`$\\]|\\["`$\\])*)" (.*)', line).groups()
+            return re.sub(r"\\(.)", r"\1", program).replace("%%", "%"), arguments
+
+        run_sh = os.path.join(self.app, "run.sh")
+        launcher = "home/.local/share/applications/frameload.desktop"
+        self.assertEqual(command(launcher), (run_sh, "%u"))
+        icon = re.search("^Icon=(.*)$", self.read(launcher), re.M)[1].replace("\\\\", "\\")
+        self.assertEqual(icon, os.path.join(self.app, "frameload/web/static/assets/icon.png"))
+        code, out = self.run_bash(os.path.join(self.home, ".local", "bin", "frameload"), "--kill")
+        self.assertEqual(out, "FrameLoad server stopped.\n")
+
+        unit = "home/.config/systemd/user/frameload.service"
+        escaped = self.app.replace("%", "%%")
+        self.assertIn(f"\nWorkingDirectory={escaped}\n", self.read(unit))
+        escaped = escaped.replace("\\", "\\\\").replace('"', '\\"')
+        self.assertIn(f'\nEnvironment="PYTHONPATH={escaped}"\n', self.read(unit))
+        self.assertIn(f"\nRestartPreventExitStatus={server.PORT_IN_USE}\n", self.read(unit))
+        if shutil.which("systemd-analyze"):
+            check = subprocess.run(["systemd-analyze", "--user", "verify", os.path.join(self.tmp, unit)], env=self.env,
+                                   capture_output=True, text=True, timeout=60)
+            self.assertNotIn("frameload.service", check.stdout + check.stderr)
+
+        self.write("home/no-systemd", "")
+        code, out = self.installed()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(command("home/.config/autostart/frameload.desktop"), (run_sh, "--daemon"))
+
+        self.app = os.path.join(self.home, "Applications", "FrameLoad")  # the usual folder needs no quotes
+        self.program(self.app, "1.0.1")
+        self.assertEqual(self.installed()[0], 0)
+        self.assertIn(f"\nExec={self.app}/run.sh %u\n", self.read(launcher))
+
+    def test_the_pictures_of_older_releases_are_removed(self):
+        ours = ("banner.jpg", "banner_option1_stream.jpg", "screenshot_catalog.png", "steamframe_clean_studio.jpg",
+                "looks/look-a.jpg", "steam/hero.png", "features/porting.jpg")
+        self.program(self.app, "1.0.1", files={f"docs/images/{name}": "picture" for name in ours})
+        self.write(os.path.join(self.app, "docs", "images", "my-frame.jpg"), "mine")
+        code, out = self.installed()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(os.listdir(os.path.join(self.app, "docs", "images")), ["my-frame.jpg"])
+        os.remove(os.path.join(self.app, "docs", "images", "my-frame.jpg"))
+        self.assertEqual(self.installed()[0], 0)
+        self.assertFalse(os.path.exists(os.path.join(self.app, "docs")))
+
+        self.program(self.app, "1.0.1", files={"docs/images/banner.jpg": "picture"})  # git has them on its list
+        os.makedirs(os.path.join(self.app, ".git"))
+        self.assertEqual(self.installed()[0], 0)
+        self.assertTrue(os.path.exists(os.path.join(self.app, "docs", "images", "banner.jpg")))
+
+    def test_not_with_sudo(self):
+        self.release("1.0.1")
+        self.write("stubs/id", "#!/bin/sh\necho 0\n", 0o755)
+        self.env["SUDO_USER"] = "deck"
+        for run in (self.one_liner, self.installed):
+            self.program(self.app, "1.0.0") if run == self.installed else None
+            code, out = run()
+            self.assertNoSuccess(code, out)
+            self.assertIn("Run this as your normal user, not with sudo", out)
+        self.assertEqual(os.listdir(os.path.join(self.home, "Applications")), ["FrameLoad"])
+        self.assertIsNone(self.running()[0])
+
+
+def load_build_release():
+    spec = importlib.util.spec_from_file_location("build_release", os.path.join(REPO, "scripts", "build_release.py"))
+    build = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build)
+    return build
+
+
 class TestReleaseInstaller(ScriptCase):
     def installer(self, version):
-        spec = importlib.util.spec_from_file_location("build_release", os.path.join(REPO, "scripts", "build_release.py"))
-        build = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(build)
+        build = load_build_release()
         with patch.object(build, "DIST_DIR", self.www), contextlib.redirect_stdout(io.StringIO()):
             return build.create_self_extracting_installer(self.release(version))
 
@@ -720,6 +913,28 @@ class TestReleaseInstaller(ScriptCase):
         self.assertNoSuccess(code, out)
         self.assertIn("not downloaded completely", out)
         self.assertIn('"1.0.0"', self.read(self.app, "frameload", "__init__.py"))
+
+    def test_a_full_drive_changes_nothing(self):
+        self.program(self.app, "1.0.0", files={"frameload/gone.py": ""})
+        path = self.installer("1.0.1")
+        files = {name: self.read(self.app, name) for name in PROGRAM}
+        self.write("stubs/tar", f"""#!/bin/bash
+# The drive fills up while the program is unpacked: half of it is there, one file is cut off.
+{shutil.which("tar")} "$@" || exit
+[[ "$*" == *" install.sh" ]] && exit
+rm -f "${{@: -1}}"/run.sh; : > "${{@: -1}}/frameload/cli.py"; echo "tar: No space left on device" >&2; exit 2
+""", 0o755)
+        code, out = self.run_bash(path)
+        self.assertNoSuccess(code, out)
+        self.assertIn("Nothing was changed. Check the free space on the drive", out)
+        self.assertEqual({name: self.read(self.app, name) for name in PROGRAM}, files)
+        self.assertEqual(sorted(os.listdir(self.app)), ["frameload", *SCRIPTS])
+
+        os.remove(os.path.join(self.tmp, "stubs", "tar"))
+        code, out = self.run_bash(path)  # room again: the new program, without files of the old one
+        self.assertEqual(code, 0, out)
+        self.assertIn('"1.0.1"', self.read(self.app, "frameload", "__init__.py"))
+        self.assertFalse(os.path.exists(os.path.join(self.app, "frameload", "gone.py")))
 
 
 class TestKill(ScriptCase):
@@ -771,6 +986,17 @@ class TestKill(ScriptCase):
 
 
 class TestTheRealProgram(ScriptCase):
+    def test_a_second_server_ends_before_it_does_anything(self):
+        """It says so with an exit status after which the service is not started again (install.sh)."""
+        with socket.create_server(("0.0.0.0", self.port)), \
+                patch.object(server.threading, "Thread") as thread, patch.object(server.Downloader, "get") as downloader, \
+                contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as end:
+            server.run_server(port=self.port)
+        self.assertEqual(end.exception.code, server.PORT_IN_USE)
+        self.assertIn(f"Port {self.port} is in use", out.getvalue())
+        thread.assert_not_called()
+        downloader.assert_not_called()
+
     def test_the_real_program_updates(self):
         """FrameLoad itself, its version told by /api/config, and a game that really holds its launch lock."""
         def program(version):
@@ -797,6 +1023,50 @@ class TestTheRealProgram(ScriptCase):
         code, out = self.installed()
         self.assertEqual((code, self.running()[0]), (0, "1.0.2"), out)
         self.assertNotIn("version", json.loads(self.read(self.data, "config.json")))
+
+    def test_the_real_release_installs_updates_and_uninstalls(self):
+        """The files that scripts/build_release.py makes of this checkout, from the first install to the end."""
+        source = os.path.join(self.tmp, "source")
+        shutil.copytree(os.path.join(REPO, "frameload"), os.path.join(source, "frameload"),
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        for name in ("README.md", "CHANGELOG.md", "LICENSE", "setup.py"):
+            shutil.copy(os.path.join(REPO, name), source)
+        for name in SCRIPTS:
+            self.write(os.path.join(source, name), self.script(name), 0o755)
+        self.write(os.path.join(source, "frameload", "cli_test.py"),
+                   "import runpy\nrunpy.run_module('frameload.cli', run_name='__main__')\n")
+        build = load_build_release()
+
+        def publish(version):
+            self.write(os.path.join(source, "frameload", "__init__.py"), f'__version__ = "{version}"\n')
+            with patch.multiple(build, ROOT_DIR=source, DIST_DIR=self.www, VERSION=version), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                archive = build.create_standalone_tarball()
+                installer = build.create_self_extracting_installer(archive)
+                build.generate_checksums([archive, installer])
+            return installer
+
+        code, out = self.run_bash(publish("1.0.1"))
+        self.assertEqual((code, self.running()[0]), (0, "1.0.1"), out)
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/static/css/skins/a.css", timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+        publish("1.0.2")
+        code, out = self.one_liner()
+        self.assertEqual((code, self.running()[0]), (0, "1.0.2"), out)
+        self.assertIn("(before: 1.0.1)", out)
+        self.assertEqual(self.read("home/service.pid").strip(), str(self.running()[1]))
+        self.assertEqual(json.loads(self.read(self.data, "config.json"))["mine"], 1)
+
+        self.write(os.path.join(self.data, "backups", "com.neon.drift_save_1.tar.gz"), "saves")
+        code, out = self.run_bash(os.path.join(self.app, "uninstall.sh"), "--yes")
+        self.assertEqual(code, 0, out)
+        self.assertIn("FrameLoad was uninstalled", out)
+        self.assertIsNone(self.running()[0])
+        self.assertFalse(os.path.exists(self.app))
+        self.assertEqual(os.listdir(self.data), ["backups"])
+        left = [os.path.join(folder, name) for folder in (".config", ".local") for _, _, names in
+                os.walk(os.path.join(self.home, folder)) for name in names if "frameload" in name]
+        self.assertEqual(left, [])
 
 
 if __name__ == "__main__":

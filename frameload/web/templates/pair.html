@@ -14,7 +14,7 @@
     .pair-card ol { color: var(--text-muted); font-size: 0.88rem; line-height: 1.6; margin: 0 0 18px 18px; }
     #pairing-code { width: 100%; font-size: 1.9rem; letter-spacing: 0.4em; text-align: center; padding: 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); background: rgba(0, 0, 0, 0.4); color: #fff; font-family: ui-monospace, Menlo, Consolas, monospace; }
     #pairing-code:focus { outline: 2px solid var(--accent-cyan); }
-    #pair-error { color: var(--accent-danger); font-size: 0.85rem; min-height: 1.3em; margin: 10px 0; }
+    #pair-error { color: var(--danger-text); font-size: 0.85rem; min-height: 1.3em; margin: 10px 0; }
     .pair-card button { width: 100%; justify-content: center; padding: 12px; }
   </style>
 </head>
@@ -23,6 +23,7 @@
     <form class="pair-card" id="pair-form" autocomplete="off">
       <h1>Connect this device to FrameLoad</h1>
       <p>For safety, another device has to be approved once from the headset. After that it has full control of FrameLoad and can also install and start programs on the headset.</p>
+      <p>The connection is not encrypted. Connect only on a network you trust, such as your Wi-Fi at home. A device that was not used for 90 days has to be connected again.</p>
       <ol>
         <li>In the headset, open FrameLoad &rarr; <strong>System</strong>.</li>
         <li>Under <strong>Phone &amp; PC Access</strong>, press <strong>Show Pairing Code</strong>.</li>

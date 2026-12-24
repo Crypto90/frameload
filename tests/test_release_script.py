@@ -6,6 +6,7 @@ import unittest
 import zipfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 from frameload.installer import release_script  # noqa: E402
 
@@ -98,6 +99,30 @@ class TestReleaseScript(unittest.TestCase):
         self.assertEqual(record["skipped"], ["adb shell rm -rf /sdcard/"])
         self.assertTrue(os.path.isdir(self.external("Android")))
 
+    def test_a_folder_pushed_to_the_obb_folder(self):
+        """adb makes Android/obb/<package> out of the pushed folder when it is not there yet, else puts it inside."""
+        root = f"/sdcard/Android/obb/{PKG}"
+        for script, found in (
+                ([f"adb push {PKG} {root}"], ["files/a", "main.1.obb"]),
+                ([f"adb push {PKG} {root}/"], ["files/a", "main.1.obb"]),
+                ([f"adb shell mkdir -p {root}", f"adb push {PKG} {root}"], ["files/a", "main.1.obb"]),
+                (["adb push data " + root], ["b"]),
+                ([f"adb shell mkdir -p {root}", "adb push data " + root], ["data/b"]),
+                ([f"adb shell mkdir -p {root}/x", "adb push data " + root], ["data/b"]),
+                ([f"adb push {PKG} /sdcard/Android/obb/", "adb push data " + root], ["data/b", "files/a", "main.1.obb"]),
+                (["adb push data /sdcard/source"], [])):
+            with self.subTest(script=script):
+                obb = os.path.join(self.base, "lepton-app", "obb")
+                shutil.rmtree(obb)
+                os.makedirs(obb)  # the installer always makes it
+                self.write("install.txt", "\n".join(script))
+                for name in ("main.1.obb", "files/a"):
+                    self.write(os.path.join(PKG, name), "obb")
+                self.write("data/b", "b")
+                self.assertEqual(release_script.run(self.release, PKG, self.base)["failed"], [])
+                self.assertEqual(sorted(os.path.relpath(os.path.join(folder, name), obb)
+                                        for folder, _, names in os.walk(obb) for name in names), found)
+
     def test_device_paths(self):
         self.assertEqual(release_script.device_path("/storage/emulated/0/source/hl2", self.base, PKG),
                          self.external("source", "hl2"))
@@ -105,6 +130,58 @@ class TestReleaseScript(unittest.TestCase):
                          os.path.join(self.base, "lepton-app", "obb", "a.obb"))
         self.assertIsNone(release_script.device_path("/data/local/tmp/x", self.base, PKG))
         self.assertIsNone(release_script.device_path("/sdcard/../x", self.base, PKG))
+
+    def test_a_link_the_game_made_is_not_followed(self):
+        outside = os.path.join(self.tmp, "home")
+        kept = self.write("kept/a", "mine", outside)
+        os.chmod(kept, 0o600)
+        os.symlink(outside, self.external("out"))
+        self.write("deep/kept", "", self.external())
+        os.remove(self.external("deep", "kept"))
+        os.symlink(os.path.join(outside, "kept"), self.external("deep", "kept"))
+        os.symlink(kept, self.external("deep", "file"))
+        self.write("install.txt", "adb push kept /sdcard/out/\nadb shell mkdir /sdcard/out/new\nadb push kept /sdcard/deep\n"
+                                  "adb push deep /sdcard\nadb push fine /sdcard/deep/")
+        for name in ("kept/a", "deep/kept/a", "fine/b"):
+            self.write(name, "new")
+        done = release_script.run(self.release, PKG, self.base)
+        self.assertEqual((done["done"], len(done["failed"])), (["adb push fine /sdcard/deep/"], 4))
+        release_script._open_up(self.external("deep"))
+        with open(kept, encoding="utf-8") as f:
+            self.assertEqual((f.read(), os.stat(kept).st_mode & 0o777, sorted(os.listdir(outside))), ("mine", 0o600, ["kept"]))
+
+    def test_what_the_player_keeps_on_a_card(self):
+        """Lepton gives these folders to the game's container, so only the player can have made links of them."""
+        for name in ("lepton-app/obb", "lepton-data/external", "lepton-data", ""):
+            with self.subTest(name):
+                self.setUp()
+                here, card = os.path.join(self.base, name).rstrip("/"), os.path.join(self.tmp, "card")
+                shutil.move(here, card)
+                os.symlink(card, here)
+                self.write(f"{PKG}/a.obb", "obb")
+                self.write("data/b", "b")
+                self.write("install.txt", f"adb shell mkdir /sdcard/source\nadb push data /sdcard/source/\nadb push {PKG} /sdcard/Android/obb/")
+                self.assertEqual(release_script.run(self.release, PKG, self.base)["failed"], [])
+                self.assertTrue(os.path.isfile(self.external("source", "data", "b")))
+                self.assertTrue(os.path.isfile(os.path.join(self.base, "lepton-app", "obb", "a.obb")))
+                self.assertTrue(os.path.islink(here))
+    def test_obb_files_the_player_keeps_on_another_drive(self):
+        """lepton-app/obb is then a link that the player made: the game cannot change what is in lepton-app."""
+        card = os.path.join(self.tmp, "card", "obb")
+        os.makedirs(card)
+        os.rmdir(os.path.join(self.base, "lepton-app", "obb"))
+        os.symlink(card, os.path.join(self.base, "lepton-app", "obb"))
+        self.write("extra.bin", "levels")
+        self.write(f"{PKG}/main.1.{PKG}.obb", "main")
+        self.write("install.txt", f"adb push {PKG} /sdcard/Android/obb/\nadb push extra.bin /sdcard/Android/obb/{PKG}/extra.bin\n")
+        record = release_script.run(self.release, PKG, self.base)
+        self.assertEqual(record["failed"], [])
+        self.assertEqual(sorted(os.listdir(card)), ["extra.bin", f"main.1.{PKG}.obb"])
+        os.symlink(self.tmp, os.path.join(card, "out"))  # and a link the game made in there still leads nowhere
+        self.write("install.txt", f"adb push extra.bin /sdcard/Android/obb/{PKG}/out/x\n")
+        self.write("extra.bin", "levels")
+        self.assertEqual(len(release_script.run(self.release, PKG, self.base)["failed"]), 1)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "x")))
 
     def test_release_without_script(self):
         self.assertIsNone(release_script.run(self.release, PKG, self.base))

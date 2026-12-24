@@ -1,5 +1,6 @@
 """Hand input: the mapping to FrameBridge's controller_fix and the status the dashboard shows."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import os
 import unittest

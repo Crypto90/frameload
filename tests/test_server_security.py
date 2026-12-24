@@ -1,5 +1,6 @@
 """The dashboard API is unauthenticated: only its own pages may call it."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import contextlib
 import http.client
@@ -25,7 +26,8 @@ class TestValidators(unittest.TestCase):
     def test_trusted_hosts(self):
         for good in ("127.0.0.1:5050", "localhost:5050", "192.168.1.20:5050", "[::1]:5050", "10.0.0.5"):
             self.assertTrue(is_trusted_host(good), good)
-        for bad in ("", "evil.example:5050", "rebind.attacker.net", "localhost.evil.com:5050"):
+        for bad in ("", "evil.example:5050", "rebind.attacker.net", "localhost.evil.com:5050",
+                    "0.0.0.0:5050", "[::]:5050", "[::ffff:0.0.0.0]:5050"):  # leads here, and a browser keeps quiet about the page
             self.assertFalse(is_trusted_host(bad), bad)
 
 

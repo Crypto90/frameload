@@ -1,5 +1,6 @@
 """config.json: saved in one step, never lost to a full drive, a power cut or a wrong hand edit."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import errno
 import http.client
@@ -74,6 +75,13 @@ class TestSaving(SettingsCase):
         cfg = self.start()
         cfg["ui"] = {"skin": "d", "daylight": "light"}  # there is room again
         self.assertEqual(self.start()["ui"]["skin"], "d")
+
+    def test_settings_that_never_did_anything_are_gone(self):
+        self.write({"download": {"max_concurrent": 4, "bandwidth_limit_mbps": 5, "chunk_size_kb": 512}})
+        cfg = self.start()
+        self.assertEqual(cfg["download"], {**DEFAULT_CONFIG["download"], "chunk_size_kb": 512})
+        cfg.save()
+        self.assertNotIn("bandwidth", self.read())
 
     def test_other_problems_name_their_reason(self):
         cfg = self.start()
@@ -173,11 +181,11 @@ class TestSaving(SettingsCase):
         wrong = {section: value for section, value in zip(DEFAULT_CONFIG, (5, "x", None, [], 5, "x", None, [], 5, "x", None, [], 5, "x"))}
         self.write(wrong)
         self.assertEqual(self.start().raw, DEFAULT_CONFIG)
-        self.write({"server": {"allowed_hosts": 5, "port": "x"}, "mirrors": {"custom_mirrors": {"a": 1}, "enabled": None},
+        self.write({"server": {"allowed_hosts": 5}, "mirrors": {"custom_mirrors": {"a": 1}, "enabled": None},
                     "download": {"chunk_size_kb": "1", "auto_install_on_download": 0}, "ui": {"skin": ["a"]}, "guard": {"version": "x"},
                     "app_sources": {"custom": "x", "order": None}, "storage": {"default_device_id": 5}, "mine": 5})
         cfg = self.start()
-        self.assertEqual((cfg["server"]["allowed_hosts"], cfg["server"]["port"]), ([], 5050))
+        self.assertEqual(cfg["server"]["allowed_hosts"], [])
         self.assertEqual((cfg["mirrors"]["custom_mirrors"], mirror_enabled(), has_own_mirror()), ([], False, False))
         self.assertEqual((cfg["download"]["chunk_size_kb"], cfg["download"]["auto_install_on_download"]), (1024, 0))
         self.assertEqual((cfg["storage"]["default_device_id"], cfg["mine"]), ("internal", 5))
@@ -269,6 +277,7 @@ class TestSettingsRoutes(SettingsCase):
     ROUTES = {
         "/api/ui/appearance": {"skin": "b", "daylight": "dark"},
         "/api/ui/starting": {"close_on_vr_start": True},
+        "/api/artwork/settings": {"look_online": False},
         "/api/power/settings": {"while_busy": False},
         "/api/compat/settings": {"show": False},
         "/api/guard/settings": {"enabled": False},

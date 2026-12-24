@@ -14,6 +14,7 @@ import urllib.request
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 from frameload.server import FrameLoadApiHandler, FrameLoadHTTPServer  # noqa: E402
 from frameload.system import livestream as live  # noqa: E402
@@ -133,8 +134,8 @@ class TestViewers(unittest.TestCase):
             raise result
         return result
 
-    def watch(self, quality="720p"):
-        return self.within(8, live.LiveStream.subscribe, quality)
+    def watch(self, quality="720p", choose=False):
+        return self.within(8, live.LiveStream.subscribe, quality, choose)
 
     def wait_until(self, condition, seconds=8):
         deadline = time.time() + seconds
@@ -174,7 +175,7 @@ class TestViewers(unittest.TestCase):
                 if what == "stop":
                     self.within(5, live.LiveStream.stop)
                 elif what == "quality":
-                    self.watch("480p")
+                    self.watch("480p", choose=True)
                     self.assertEqual(live.LiveStream.status()["quality"], "480p")
                 else:
                     open(end, "w").close()
@@ -186,6 +187,54 @@ class TestViewers(unittest.TestCase):
                 for path in (go, end):
                     if os.path.exists(path):
                         os.remove(path)
+
+    def test_two_viewers_with_different_saved_qualities_watch_one_stream(self):
+        self.script = f"cd {self.tmp}; cat init fragment; while [ ! -e end ]; do sleep 0.01; done"
+        self.watch("1080p")
+        for _ in range(3):  # a phone that has 480p saved, and connects again whenever the picture breaks off
+            self.watch("480p")
+        self.assertEqual((len(self.procs), live.LiveStream.status()["quality"]), (1, "1080p"))
+        self.watch("480p", choose=True)  # picked in the menu: everyone gets it
+        self.watch("1080p")
+        self.assertEqual((len(self.procs), live.LiveStream.status()["quality"]), (2, "480p"))
+        with open(os.path.join(os.path.dirname(live.__file__), "..", "web", "templates", "live.html"), encoding="utf-8") as f:
+            page = f.read()
+        self.assertEqual(page.count("connect(true)"), 1)
+        self.assertIn('quality.addEventListener("change", () => { store.set("quality", quality.value); if (paused) chosen = true; else connect(true); });', page)
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc")
+    def test_an_encoder_that_ends_by_itself_leaves_nothing_behind(self):
+        def group(proc):
+            left = []
+            for name in filter(str.isdigit, os.listdir("/proc")):
+                try:
+                    with open(f"/proc/{name}/stat", encoding="utf-8", errors="replace") as f:
+                        fields = f.read().rpartition(") ")[2].split()
+                except OSError:
+                    continue
+                if fields[0] != "Z" and int(fields[2]) == proc.pid:
+                    left.append(name)
+            return left
+        self.script = f"cd {self.tmp}; exec 3< <(sleep infinity); cat init fragment; while [ ! -e end ]; do sleep 0.01; done; exit 1"
+        feed = self.watch()[2]
+        self.assertTrue(group(self.procs[0]))
+        open(os.path.join(self.tmp, "end"), "w").close()  # the hardware encoder gave up
+        self.assertIsNone(feed.get(timeout=5))
+        self.wait_until(lambda: not group(self.procs[0]))
+
+    def test_an_encoder_that_hangs_is_replaced_when_a_viewer_connects_again(self):
+        self.script = f"cd {self.tmp}; cat init fragment; while [ ! -e end ]; do sleep 0.01; done"
+        with patch.object(live, "STALLED", 0.3):
+            old = self.watch()[2]
+            self.watch()  # it has just begun: both watch the same one
+            self.assertEqual(len(self.procs), 1)
+            time.sleep(0.5)  # SteamVR's view went away, and the server ended both after 30 s without a picture
+            _, gop, _ = self.watch()
+            self.assertEqual((len(self.procs), gop), (2, [self.fragment]))
+            self.assertIsNone(old.get(timeout=3))
+            self.watch()
+            self.assertEqual(len(self.procs), 2)
+        self.wait_until(lambda: self.procs[0].poll() is not None)
 
     def test_a_viewer_who_keeps_up_gets_everything_up_to_the_end(self):
         self.script = f"cd {self.tmp}; cat init fragment; sleep 0.5; cat fragment fragment"
@@ -222,7 +271,9 @@ class TestViewers(unittest.TestCase):
             lid = socket.create_connection(("127.0.0.1", port), timeout=10)
             self.addCleanup(lid.close)
             lid.sendall(b"GET /api/live/stream?quality=720p HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
-            self.assertIn(b"200 OK", lid.recv(1000))  # and from here on it reads nothing more
+            answer = lid.recv(1000)  # and from here on it reads nothing more
+            self.assertIn(b"200 OK", answer)
+            self.assertIn(b"X-Quality: 720p", answer)
             self.wait_until(lambda: live.LiveStream.sent and not live.LiveStream.viewers)
 
             # The others, while its server thread still tries to write: a new viewer sees the picture, and Stop stops.
@@ -233,6 +284,26 @@ class TestViewers(unittest.TestCase):
             self.assertFalse(call("GET", "/api/live/status")["running"])
             self.wait_until(lambda: self.procs[-1].poll() is not None)
             self.wait_until(lambda: len(gone) == 2)  # both server threads are done, the stuck one after its time limit
+
+    def test_a_removed_device_sees_nothing_more(self):
+        from frameload.system import access
+        server = FrameLoadHTTPServer(("127.0.0.1", 0), FrameLoadApiHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with patch.object(access, "PAIRED_FILE", os.path.join(self.tmp, "paired.json")), \
+                patch.object(FrameLoadApiHandler, "client_is_local", return_value=False), \
+                patch("frameload.server.LIVE_RECHECK", 0.2):
+            token = access.redeem(access.new_code()["code"], "Phone")
+            request = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/api/live/stream?quality=720p",
+                                             headers={"Cookie": f"{access.COOKIE_NAME}={token}"})
+            with urllib.request.urlopen(request, timeout=10) as phone:
+                started = time.time()
+                while time.time() - started < 0.6:  # it stays paired, so it goes on
+                    self.assertTrue(phone.read(len(self.fragment)))
+                access.revoke()
+                self.within(5, phone.read)  # up to the end, which comes now
+        self.assertTrue(live.LiveStream.status()["running"])  # other viewers would go on
 
 
 if __name__ == "__main__":

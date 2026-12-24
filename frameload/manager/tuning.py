@@ -194,7 +194,8 @@ def normalize_settings(raw: Any, keep_defaults: bool = False) -> Dict[str, Any]:
 
 
 def _update_conf(path: str, values: Dict[str, Any], remove: List[str]) -> None:
-    """Sets and removes keys in a key=value file, keeping lines FrameLoad does not manage."""
+    """Sets and removes keys in a key=value file, keeping lines FrameLoad does not manage. Written only when that
+    changes it, and not made when there is nothing to put into it."""
     lines: List[str] = []
     if os.path.isfile(path):
         try:
@@ -205,12 +206,15 @@ def _update_conf(path: str, values: Dict[str, Any], remove: List[str]) -> None:
     managed = set(values) | set(remove)
     kept = [ln for ln in lines if ln.split("=", 1)[0].strip() not in managed]
     kept += [f"{k}={v}" for k, v in values.items()]
-    if not kept and not os.path.exists(path):
+    if kept == lines:
         return
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         f.write("".join(ln + "\n" for ln in kept))
 
+
+# The first words of a launcher of FrameLoad's (lepton_quest.LAUNCH_SCRIPT_TEMPLATE).
+LAUNCHER_MARK = "# FrameLoad Steam Frame launcher for "
 
 # What _ensure_analysis reads from the APK of a game installed before it was recorded.
 ANALYSIS_KEYS = ("framebridge", "hand_tracking", "xr_runtime", "compat")
@@ -226,6 +230,11 @@ def record_lock(package_name: str) -> Any:
     held for moments only. It comes last: sessions and moves take it while they hold theirs, so nothing done under it
     may wait for a session, a change to a game or a download."""
     return _record_locks.setdefault(package_name, threading.RLock())
+
+
+FRAMEPORT_LAUNCHER = ("FramePort installed this game and its launcher is FramePort's, so refresh rate, foveated rendering, "
+                      "the graphics driver workaround and the window settings can only be changed in FramePort. The "
+                      "settings under Game (FrameBridge) work here.")
 
 
 class TuningManager:
@@ -323,6 +332,21 @@ class TuningManager:
             dep.update({k: found[k] for k in ANALYSIS_KEYS if k in found})
 
     @staticmethod
+    def writes_launcher(dep: Dict[str, Any]) -> bool:
+        """Whether FrameLoad may write a game's launch.sh. FramePort's, for the games it installed, does what that one
+        game needs and stays as it is; only where an older FrameLoad had replaced it already, FrameLoad goes on."""
+        if dep.get("installed_by", "frameload") == "frameload":
+            return True
+        try:
+            with open(os.path.join(dep.get("anchor") or dep.get("base") or "", "launch.sh"), "r", encoding="utf-8",
+                      errors="replace") as f:
+                return LAUNCHER_MARK in f.read(1000)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+
+    @staticmethod
     def recommended_settings(dep: Dict[str, Any]) -> Dict[str, Any]:
         """What the compatibility list recommends for this game ({} when nothing, or recommendations are off)."""
         from . import compat_reports
@@ -368,11 +392,12 @@ class TuningManager:
 
     @staticmethod
     def restore_recommended(package_name: str) -> Dict[str, Any]:
-        """Drops the game's own settings: it gets the defaults under System plus the list's recommendation."""
+        """Drops the game's own settings and what automatic quality made of it: it gets the defaults under System plus the list's recommendation."""
         def change(dep: Dict[str, Any]) -> None:
             if dep.get("kind", "quest") not in LEPTON_KINDS:
                 raise ValueError("Settings apply to Android apps running in Lepton only.")
             dep["settings"] = {}
+            dep.pop("auto_quality", None)  # what automatic quality learnt: it begins again
             dep["recommended_applied"] = TuningManager.recommended_settings(dep)
 
         TuningManager.update_dep(package_name, change)
@@ -382,6 +407,8 @@ class TuningManager:
     @staticmethod
     def get_game_tuning(package_name: str) -> Dict[str, Any]:
         """The settings in effect for a game, plus what the UI needs to explain them."""
+        from . import quality
+
         dep = TuningManager._dep(package_name)
         if dep.get("kind", "quest") in LEPTON_KINDS and TuningManager._ensure_analysis(dep):
             try:
@@ -391,11 +418,15 @@ class TuningManager:
         result = TuningManager.effective_settings(dep)
         requirement = dep.get("hand_tracking", "none")
         own = normalize_settings(dep.get("settings", {}), keep_defaults=True)
+        compat = dep.get("compat", {})
+        if not TuningManager.writes_launcher(dep):
+            compat = {**compat, "issues": [*compat.get("issues", []), {
+                "severity": "warn", "code": "frameport_launcher", "message": FRAMEPORT_LAUNCHER}]}
         result.update({
             # The list's recommendation, and which of its values this game overrides with its own.
             "recommended": TuningManager.recommended_settings(dep),
             # Automatic quality (quality.py): its values sit under the game's own; note says why.
-            "auto_quality": dep.get("auto_quality") if isinstance(dep.get("auto_quality"), dict) else None,
+            "auto_quality": quality.shown(dep),
             "game_refresh_rate": int(dep.get("game_refresh_rate") or 0),
             "display_rate": TuningManager.display_rate(TuningManager.effective_settings(dep), dep),
             "own_keys": sorted(own),
@@ -408,7 +439,7 @@ class TuningManager:
             "framebridge": bool(dep.get("framebridge", False)),
             "hand_tracking_requirement": requirement,
             "hand_input_effective": hand_tracking.effective_mode(result["hand_input"], requirement),
-            "compat": dep.get("compat", {}),
+            "compat": compat,
         })
         return result
 
@@ -427,10 +458,13 @@ class TuningManager:
 
             inherited = TuningManager.inherited_settings(dep)
             current = normalize_settings(dep.get("settings", {}), keep_defaults=True)
+            ours = TuningManager.writes_launcher(dep)
             for key, value in settings.items():
                 if key not in SCHEMA_BY_KEY:
                     continue
                 value = _coerce(key, value)
+                if not ours and not SCHEMA_BY_KEY[key]["needs_framebridge"] and value != {**inherited, **current}[key]:
+                    raise ValueError(f"{SCHEMA_BY_KEY[key]['title']} was not changed, and nothing was saved. {FRAMEPORT_LAUNCHER}")
                 if value == inherited[key]:
                     current.pop(key, None)
                 else:
@@ -521,24 +555,29 @@ class TuningManager:
         analysed = TuningManager._ensure_analysis(dep)
         effective = TuningManager.effective_settings(dep)
 
-        LeptonInstaller.set_flatscreen(os.path.join(base, "lepton-app"), (not is_vr) or effective["text_input"])
-        if is_vr:
-            steamvr_settings.write_rate(base, TuningManager.display_rate(effective, dep))
-        LeptonInstaller.write_launcher(
-            anchor=anchor, base=base, package_name=package_name, title=dep.get("title", package_name),
-            appid=dep.get("appid", 0), env=TuningManager.launch_env(effective, is_vr),
-            hide_dashboard=is_vr,
-        )
+        if TuningManager.writes_launcher(dep):
+            LeptonInstaller.set_flatscreen(os.path.join(base, "lepton-app"), (not is_vr) or effective["text_input"])
+            if is_vr:
+                steamvr_settings.write_rate(base, TuningManager.display_rate(effective, dep))
+            LeptonInstaller.write_launcher(
+                anchor=anchor, base=base, package_name=package_name, title=dep.get("title", package_name),
+                appid=dep.get("appid", 0), env=TuningManager.launch_env(effective, is_vr),
+                hide_dashboard=is_vr,
+            )
 
         previous = [k for k in dep.get("framebridge_keys", []) if k in FRAMEBRIDGE_KEYS]
         conf = TuningManager.framebridge_values(effective, dep.get("hand_tracking", "none")) if is_vr else {}
-        stale = [k for k in previous if k not in conf]
+        # In a game FrameLoad installed all of these keys are its own, also those it did not note: v1.2 and v1.3 wrote
+        # some, and a restored backup brings framebridge.conf back as it was. FramePort's stay in a game of its own.
+        ours = FRAMEBRIDGE_KEYS if dep.get("installed_by", "frameload") == "frameload" else previous
+        stale = [k for k in ours if k not in conf]
         files_dir = os.path.join(base, "lepton-data/external/Android/data", package_name, "files")
         try:
-            if conf or stale:
-                _update_conf(os.path.join(base, "settings.conf"), conf, stale)
-                os.makedirs(files_dir, exist_ok=True)
-                _update_conf(os.path.join(files_dir, "framebridge.conf"), conf, stale)
+            _update_conf(os.path.join(base, "settings.conf"), conf, stale)
+            conf_path = os.path.join(files_dir, "framebridge.conf")
+            if fsutil.leads_out(conf_path, base):
+                raise OSError("its framebridge.conf is a link that leads out of the game's data folder")
+            _update_conf(conf_path, conf, stale)
         except OSError as e:
             print(f"[FrameLoad] Could not write FrameBridge settings for {package_name}: {e}")
 

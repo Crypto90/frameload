@@ -1,6 +1,7 @@
 """How a game's session ended ("What happened"): the launcher's record, the outcome, the kept evidence,
 the report Copy Log hands out, and the routes the dialog uses."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import http.client
 import json
@@ -19,7 +20,7 @@ from unittest.mock import patch
 from frameload import __version__
 from frameload.installer import lepton_quest
 from frameload.installer.lepton_quest import LAUNCH_SCRIPT_TEMPLATE, LeptonInstaller
-from frameload.manager import migrate, sessions
+from frameload.manager import compat_reports, migrate, sessions
 from frameload.manager.installed import InstalledManager
 from frameload.manager.launcher import GameLauncher
 from frameload.server import FrameLoadApiHandler
@@ -99,6 +100,8 @@ class TestLauncherRecord(unittest.TestCase):
         self.assertEqual(body.strip().split(";", 1)[0], "local rc=$?")
         self.assertIn('"$started" "$ended" "$rc" > "$app_dir/.session_end"', body)
         self.assertIn("printf '%s %s\\n' \"$started\" \"$ended\" >> \"$app_dir/.playtime\"", body)  # still two fields
+        # A podman that hangs must not keep the launcher, and with it the game's lock.
+        self.assertIn('timeout 15s podman kill "lepton-steamlaunch-$SteamAppId"', body)
         self.assertIn("export LEPTON_DUMP_LOGCAT=1", LAUNCH_SCRIPT_TEMPLATE)
         self.assertIn('fail "Lepton runtime not found on this system."', LAUNCH_SCRIPT_TEMPLATE)
         self.assertGreaterEqual(migrate.LAYOUT_VERSION, 7)  # existing games get the new launcher (AGENTS.md 4a.15)
@@ -209,6 +212,37 @@ class TestClassify(unittest.TestCase):
         self.assertEqual(self.outcome([START_PROC, PACING], kernel=kernel)["outcome"], "gpu_hang")
         chatter = ["1790000100.1 kernel: kgsl kgsl-3d0: adreno_start: GPU clock set to 680 MHz"]
         self.assertEqual(self.outcome([START_PROC, PACING], kernel=chatter)["outcome"], "quit")
+
+    def test_another_programs_hang_is_not_the_games(self):
+        def hang(*blamed, at=1295):
+            """What the msm driver writes when it recovers from a hang (journalctl -o short-unix)."""
+            at += 1790000000
+            return [f"{at}.1 frame kernel: msm_dpu ae01000.dpu: [drm:hangcheck_handler [msm]] *ERROR* a740: hangcheck detected gpu lockup rb 2!",
+                    f"{at}.2 frame kernel: msm_dpu ae01000.dpu: [drm:recover_worker [msm]] *ERROR* a740: hangcheck recover!"] + \
+                   [f"{at}.2 frame kernel: msm_dpu ae01000.dpu: [drm:recover_worker [msm]] *ERROR* a740: offending task: {b}" for b in blamed]
+        times = {"start": 1790000000, "end": 1790001300}
+
+        def outcome(kernel, **kw):
+            return self.outcome([START_PROC, PACING], kernel=kernel, **{**times, **kw})["outcome"]
+        for theirs in ("chrome (/usr/lib/chrome --type=gpu-process)", "vrcompositor (/opt/steamvr/vrcompositor)"):
+            self.assertEqual(outcome(hang(theirs)), "quit")
+        for ours in (f"RenderThread ({PKG})", f"UnityGfxDeviceW ({PKG}:game --x)", f"{PKG[-15:]} (app_process64)"):
+            self.assertEqual(outcome(hang(ours)), "gpu_hang")
+        self.assertEqual(outcome(hang()), "gpu_hang")  # nobody is blamed: it may be the game's
+        self.assertEqual(outcome(hang("chrome (chrome)", at=1200) + hang(at=1290)), "gpu_hang")
+        self.assertEqual(outcome(hang(at=1200) + hang("chrome (chrome)", at=1290)), "gpu_hang")
+        self.assertEqual(outcome(hang(f"RenderThread ({PKG})", at=300)), "quit")  # it played on for a quarter of an hour
+        # A wrong address somewhere: the driver says so and goes on.
+        fault = "1790001295.1 frame kernel: *** gpu fault: ttbr0=00000001d9c3f000 iova=0000000000001000 dir=READ type=TRANSLATION source=UCHE"
+        self.assertEqual(outcome([fault]), "quit")
+        self.assertEqual(outcome(["1790001295.1 frame kernel: adreno 3d00000.gpu: gpu fault ring 2 fence 5a1 status 00800005"]), "gpu_hang")
+        # The other texts that name a hang follow the same rule.
+        marker = {"by": "guard", "kind": "frozen", "time": 1790001299, "message": "Its picture had not changed for 31 s."}
+        for kernel, named in ((hang("chrome (chrome)"), 0), (hang(), 1)):
+            res = self.outcome([START_PROC, PACING], kernel=kernel, marker=marker, **times)
+            self.assertEqual(res["cause"].count("graphics processor hung"), named)
+            res = self.outcome([START_PROC, PACING], kernel=kernel, interrupted=True, **times)
+            self.assertEqual(res["cause"].count("graphics processor hung"), named)
 
     def test_stops_are_told_by_their_markers(self):
         res = self.outcome([START_PROC, PACING], marker={"by": "player", "time": 1290})
@@ -341,6 +375,25 @@ class TestClassify(unittest.TestCase):
         self.assertEqual(res["outcome"], "out_of_memory")
         self.assertEqual(res["evidence"], kernel[:1])
         self.assertEqual(self.outcome([START_PROC, PACING], kernel=kernel[1:])["outcome"], "quit")
+
+    def test_an_unreal_game_that_reached_its_memory_limit(self):
+        """Unreal renames its main thread, so the kernel does not name the package."""
+        scope = "/user.slice/user-1000.slice/user@1000.service/user.slice/libpod-abc.scope/container"
+        limit = [f"1790000100.2 kernel: oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=container,mems_allowed=0,"
+                 f"oom_memcg={scope},task_memcg={scope},task=MainThread-UE4,pid=1205,uid=110095",
+                 "1790000100.3 kernel: Memory cgroup out of memory: Killed process 1205 (MainThread-UE4) total-vm:9000000kB"]
+        res = self.outcome([START_PROC, PACING], kernel=limit)
+        self.assertEqual((res["outcome"], res["popup"], res["evidence"]), ("out_of_memory", True, limit))
+        self.assertIn("memory limit that Freeze Guard gives games", res["cause"])
+        # The headset's own memory: such a name could be another game's, its number tells.
+        plain = ["1790000100.3 kernel: Out of memory: Killed process 1205 (GameThread) total-vm:9000000kB"]
+        self.assertEqual(self.outcome([START_PROC, PACING], kernel=plain)["outcome"], "quit")
+        self.assertEqual(self.outcome([START_PROC, PACING], kernel=plain, guard_state={"pids": [120, 1205]})["outcome"], "out_of_memory")
+        self.assertEqual(self.outcome([START_PROC, PACING], kernel=plain, guard_state={"pids": [120]})["outcome"], "quit")
+        # Not every name with "main" in it, and the count in the container's cgroup is enough by itself.
+        other = ["1790000100.3 kernel: Memory cgroup out of memory: Killed process 7 (domain_helper) total-vm:1kB"]
+        self.assertEqual(self.outcome([START_PROC, PACING], kernel=other)["outcome"], "quit")
+        self.assertEqual(self.outcome([START_PROC, PACING], guard_state={"oom_killed": True})["outcome"], "out_of_memory")
 
 
 class TestRecords(SessionCase):
@@ -517,6 +570,129 @@ class TestRecords(SessionCase):
         self.assertIn("graphics processor hung", record["cause"])
         self.assertTrue(record["popup"])
         self.assertIsNone(sessions.record_interrupted(PKG, boot=end + 400))  # once
+
+    def test_a_session_whose_launcher_could_not_note_its_end(self):
+        start, end = self.session([START_PROC, PACING])
+        sessions.finalize(PKG)
+        self.write(".last_played", f"{end + 100}\n")  # the next one: its launcher was killed with it
+        self.write("launch.log", START_PROC + "\n" + PACING + "\n")
+        now = end + 700
+        self.assertIsNone(sessions.finalize(PKG, {"start": end + 100, "ended": 0}, now=now))  # started again meanwhile
+        self.assertIsNone(sessions.finalize(PKG, {"start": start, "ended": now}, now=now))
+        record = sessions.finalize(PKG, {"start": end + 100, "ended": now, "drew": True}, now=now)
+        self.assertEqual((record["outcome"], record["start"], record["end"], record["end_source"]), ("quit", end + 100, now, "guard"))
+        self.assertIsNone(sessions.record_interrupted(PKG, boot=now + 9000))  # the headset restarted hours later
+
+        # Nobody saw it end, but its log had long been silent when the headset went off.
+        self.write(".last_played", f"{now + 10}\n")
+        log = self.write("launch.log", START_PROC + "\n")
+        os.utime(log, (now + 500, now + 500))
+        with patch.object(sessions, "previous_boot_end", return_value=now + 5000):
+            self.assertIsNone(sessions.record_interrupted(PKG, boot=now + 9000))
+        with patch.object(sessions, "previous_boot_end", return_value=now + 520):
+            self.assertEqual(sessions.record_interrupted(PKG, boot=now + 9000)["outcome"], "interrupted")
+
+    def test_a_clock_that_ran_ahead(self):
+        ahead = 40 * 86400
+        start, end = self.session([START_PROC, PACING], ago=-ahead)  # the clock says next month
+        with patch.object(sessions.time, "time", return_value=end + 5):
+            self.assertEqual(sessions.finalize(PKG)["end"], end)
+        self.assertIsNone(sessions.finalize(PKG))  # it is right again: that session is still recorded once
+        _, end = self.session([START_PROC, PACING, NATIVE_CRASH], ago=20)
+        self.assertEqual(sessions.finalize(PKG)["end"], end)
+        self.assertEqual(len(sessions.pending()), 1)
+
+        # A restart in the middle of a game, after a session from the future.
+        self.write(".session_end", f"{start} {start + 300} 0\n")
+        with open(sessions._record_path(PKG), "w", encoding="utf-8") as f:
+            json.dump({"start": start, "end": start + 300}, f)
+        now = int(time.time())
+        self.write(".last_played", f"{now - 500}\n")
+        self.write(".playtime", "")
+        self.assertEqual(sessions.record_interrupted(PKG, boot=now - 100)["outcome"], "interrupted")
+
+    def test_a_clock_put_right_in_the_middle_of_a_game_makes_no_session_of_years(self):
+        self.session([START_PROC, PACING], length=3 * 365 * 86400)
+        record = sessions.finalize(PKG)
+        self.assertEqual((record["outcome"], record["duration"]), ("quit", 0))
+        self.assertEqual(record["cause"], "It closed normally.")
+        self.assertFalse(compat_reports.says_something(record))  # nobody knows how long it ran
+        self.session([START_PROC, PACING], rc=1, length=3 * 365 * 86400, ago=5)  # it drew: it did not fail to start
+        record = sessions.finalize(PKG)
+        self.assertEqual((record["outcome"], record["popup"]), ("quit", False))
+
+    def test_a_first_start_with_the_clock_ahead_does_not_silence_every_session(self):
+        self.records_since(time.time() + 90 * 86400)
+        self.assertLess(sessions._records_since(), time.time() + 1)
+        self.session([START_PROC, PACING, NATIVE_CRASH], ago=-1)
+        self.assertTrue(sessions.finalize(PKG)["popup"])
+        self.records_since(time.time() + 600)  # a clock that is only a little off is left alone
+        self.assertGreater(sessions._records_since(), time.time() + 500)
+
+    def test_a_session_that_cannot_be_judged_is_recorded_once(self):
+        _, end = self.session([START_PROC, PACING])
+        with patch.object(sessions, "classify", side_effect=ValueError("odd log")) as classify:
+            for _ in range(3):
+                sessions.sweep([{"package": PKG}], live=())
+            self.assertEqual(classify.call_count, 1)
+        record = sessions.load(PKG)
+        self.assertEqual((record["outcome"], record["end"], record["popup"]), ("unknown", end, False))
+        self.assertIn("odd log", record["cause"])
+        self.assertIn("odd log", sessions.report_text(PKG))
+        self.assertIn(PACING, sessions.detail(PKG)["lines"])
+        self.session([START_PROC, PACING], ago=5)  # the next one is judged again
+        self.assertEqual(sessions.finalize(PKG)["outcome"], "quit")
+
+    def test_a_full_drive_is_not_written_to_every_30_s(self):
+        self.addCleanup(sessions._failed.clear)
+        self.session([START_PROC, PACING])
+        full = OSError(28, "No space left on device")
+        now, tries = time.time(), []
+        with patch.object(sessions, "_copy_launch_log", side_effect=full) as copy, patch.object(sessions, "_write_json", side_effect=full):
+            for t in range(0, 8000, 30):
+                before = copy.call_count
+                self.assertIsNone(sessions.finalize(PKG, now=now + t))
+                if copy.call_count > before:
+                    tries.append(t)
+        self.assertEqual(tries, [0, 30, 330, 3930, 7530])
+        self.assertIsNone(sessions.finalize(PKG, now=now + 8000))
+        self.assertEqual(sessions.finalize(PKG, now=now + 12000)["outcome"], "quit")  # there is room again
+
+    def test_a_log_of_hundreds_of_megabytes_is_not_read_whole(self):
+        with patch.object(sessions, "LOG_COPY_MAX", 120000), patch.object(sessions, "LOG_TAIL_BYTES", 20000), \
+                patch.object(sessions, "LOG_BLOCK", 7000):
+            missing = lc(30, 1234, "E", "Unity", 'dlopen failed: library "libOVRPlugin.so" not found')
+            noise = [lc(i % 60, 1234, "I", "Unity", f"line {i} " + "y" * 60) for i in range(3000)]
+            path = self.write("launch.log", "\n".join([START_PROC, *noise[:1500], missing, PACING, *noise[1500:]]) + "\n")
+            text = sessions.cut_log(path)
+            self.assertLess(len(text), 60000)
+            for line in (START_PROC, missing, PACING, noise[-1], noise[5]):
+                self.assertTrue(line + "\n" in text, line)
+            self.assertFalse("line 700 " in text)
+            live = sessions.detail(PKG, source="live")
+            self.assertTrue(live["truncated"])
+            self.assertIn("The game needs Meta's runtime", json.dumps(live["findings"]))  # named in its middle only
+            self.assertLess(len(sessions.report_text(PKG, full=True, source="live")), 65000)
+            # A log without line ends, and one that ends within a line.
+            self.write("launch.log", "z" * 300000 + "\npacing")
+            self.assertTrue(sessions.cut_log(path).endswith("pacing"))
+        self.assertIsNone(sessions.cut_log(os.path.join(self.tmp, "nothing")))
+
+    def test_a_long_log_that_is_emptied_while_it_is_read(self):
+        path = self.write("launch.log", "a plain line\n" * 20000)
+        keep = sessions._lines_to_keep
+
+        def started_again(block):
+            open(path, "w").close()  # launch.sh empties the log
+            return keep(block)
+        out = []
+        with patch.object(sessions, "LOG_COPY_MAX", 120000), patch.object(sessions, "LOG_TAIL_BYTES", 20000), \
+                patch.object(sessions, "LOG_BLOCK", 30000), patch.object(sessions, "_lines_to_keep", side_effect=started_again):
+            reader = threading.Thread(target=lambda: out.append(sessions.cut_log(path)), daemon=True)
+            reader.start()
+            reader.join(5)
+            self.assertTrue(out, "cut_log goes on for ever")
+        self.assertTrue(out[0].startswith("a plain line\n"))
 
     def test_a_launcher_that_could_not_start_lepton(self):
         self.write(".launch_error", "Lepton runtime not found on this system.\n")

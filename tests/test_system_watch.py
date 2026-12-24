@@ -1,5 +1,6 @@
 """CPU/memory readings, keeping the headset awake, and the freeze guard."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import http.client
 import json
@@ -97,6 +98,12 @@ class TestKeepAwake(unittest.TestCase):
     def setUp(self):
         FakeInhibitor.started = []
         power.KeepAwake._proc, power.KeepAwake._reason, power.KeepAwake.manual_until = None, "", 0.0
+        power.KeepAwake._since = None
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        p = patch.object(power, "HISTORY_FILE", os.path.join(tmp, "keep_awake.json"))
+        p.start()
+        self.addCleanup(p.stop)
         self.addCleanup(power.KeepAwake._release)
 
     def test_held_while_busy_and_released_after(self):
@@ -120,6 +127,32 @@ class TestKeepAwake(unittest.TestCase):
             power.KeepAwake.set_manual(0)
             power.KeepAwake.update("")
             self.assertFalse(power.KeepAwake.status()["held"])
+
+    def test_it_sees_whether_the_headset_slept_all_the_same(self):
+        from frameload.system import doctor
+        clock = {"asleep": 500.0, "now": 1000.0}  # it slept before, too: that says nothing
+
+        def look():
+            power.KeepAwake.update("Downloading Beat Saber")
+            return doctor._keep_awake()["state"]
+        with patch.object(power.shutil, "which", return_value="/usr/bin/systemd-inhibit"), \
+                patch.object(power.subprocess, "Popen", FakeInhibitor), \
+                patch.object(power, "asleep_seconds", side_effect=lambda: clock["asleep"]), \
+                patch.object(power.time, "monotonic", side_effect=lambda: clock["now"]):
+            self.assertEqual(look(), "info")
+            clock["now"] += 3600
+            power.KeepAwake.update("")
+            self.assertEqual(power.history(), {"held": 3600.0, "slept": 0.0, "last_slept": 0.0})
+            self.assertEqual(doctor._keep_awake()["state"], "ok")
+            clock["asleep"] += 900  # slept with nothing held: as it should
+            self.assertEqual(look(), "ok")
+            clock["asleep"] += 1200
+            clock["now"] += 10
+            self.assertEqual(look(), "warn")  # known at once, not only when the download ends
+            self.assertIn("20 min", doctor._keep_awake()["detail"])
+            clock["now"] += 50
+            power.KeepAwake.update("")
+            self.assertEqual((power.history()["held"], power.history()["slept"]), (3660.0, 1200.0))  # counted once
 
     def test_without_systemd_inhibit_nothing_is_held(self):
         with patch.object(power.shutil, "which", return_value=None):
@@ -253,6 +286,15 @@ class TestGameGpuTime(Case):
                     self.assertLessEqual(session["gpu"], 1.0, step)
         self.assertAlmostEqual(session["gpu"], 0.5)
 
+    def test_what_a_game_has_read_and_how_long_its_main_thread_ran(self):
+        proc = os.path.join(self.tmp, "proc")
+        tick = os.sysconf("SC_CLK_TCK")
+        self.write("proc/70/io", "rchar: 900\nread_bytes: 4096\nwrite_bytes: 77\n")
+        for tid, name in ((70, "com.x) (y"), (71, "UnityMain"), (72, "AudioTrack")):
+            self.write(f"proc/70/task/{tid}/stat", f"{tid} ({name}) S 1 1 0 0 -1 4 9 9 9 9 {tick} {tick} 0 0 20 0 5 0 1 2 3\n")
+        self.assertEqual(perf.work_done([70], proc), (4096, 4.0))  # two seconds each; sound says nothing
+        self.assertEqual(perf.work_done([99], proc), (0, 0.0))
+
     def test_boot_time(self):
         self.write("proc/stat", "cpu  1 2 3 4\nbtime 1790000000\nprocesses 5\n")
         self.assertEqual(perf.boot_time(os.path.join(self.tmp, "proc")), 1790000000)
@@ -265,6 +307,7 @@ class TestFreezeGuard(Case):
         FreezeGuard.sessions, FreezeGuard._games, FreezeGuard._games_at = {}, [], 0.0
         FreezeGuard._psi, FreezeGuard._last_stop = deque(maxlen=10), 0.0
         FreezeGuard._last_tick = FreezeGuard._swept_at = 0.0
+        FreezeGuard._asleep = False
         FreezeGuard.events.clear()
         self.proc = os.path.join(self.tmp, "proc")
         self.write("proc/meminfo", MEMINFO)
@@ -284,6 +327,8 @@ class TestFreezeGuard(Case):
         patch.object(guard, "installed_games", return_value=self.games).start()
         patch.object(FreezeGuard, "settings", side_effect=lambda: dict(self.settings)).start()
         patch.object(guard, "apply_memory_limit", side_effect=lambda name, total: self.limits.append(name) or "").start()
+        self.cgroup = None  # what podman says the container's cgroup is
+        patch.object(guard, "container_cgroup", side_effect=lambda name: self.cgroup).start()
         patch.object(guard, "hmd_state", side_effect=lambda: self.hmd).start()
         patch.object(guard, "dashboard_visible", side_effect=lambda: self.dash).start()
         patch.object(guard, "kernel_gpu_lines", return_value=[]).start()
@@ -495,6 +540,34 @@ class TestFreezeGuard(Case):
         self.assertEqual(self.stopped, ["com.game.a"])
         self.assertTrue(1302 < min(events) <= 1332, min(events))
 
+    def test_a_headset_put_on_again_before_the_limit_gives_the_game_time_to_draw(self):
+        self.hmd, self.dash = "Active", False
+        self.ticks(1000, 1000)
+        self.log("FrameBridge: pacing: 72.0 fps\n")
+        off, on = (lambda: setattr(self, "hmd", "Standby")), (lambda: setattr(self, "hmd", "Active"))
+        self.ticks(1002, 1040, at={1006: off, 1030: on})  # off for 24 s; it needs 10 s to draw again
+        self.assertEqual(self.stopped, [])
+        self.log("FrameBridge: pacing: 72.0 fps\n")
+        self.ticks(1042, 1066)
+        self.assertEqual(self.stopped, [])
+        self.ticks(1068, 1080)
+        self.assertEqual(self.stopped, ["com.game.a"])  # a frozen one is still stopped
+
+    def test_a_game_that_made_its_render_device_new_still_draws(self):
+        self.games[0]["framebridge"] = False
+        self.hmd, self.dash, self.gpu = "Active", False, 1
+        os.makedirs(os.path.join(self.proc, "4321"))
+        busy, fds = {"7": 0.0, "9": 0.0}, ["7", "9"]
+        with patch.object(guard.perf, "render_fds", side_effect=lambda pid, proc: list(fds)), \
+                patch.object(guard.perf, "gpu_time_ns", side_effect=lambda seen, proc: int(sum(
+                    busy[fd] for numbers in seen.values() for fd in numbers if fd in fds))):
+            for now in range(1000, 1300, 2):
+                if now == 1066:  # device 9 is closed and 12 opened; 7 (its buffers) stays and does nothing
+                    fds[1], busy["12"] = "12", 0.0
+                busy[fds[1]] += 0.4 * 2e9
+                self.assertEqual(self.check(now), [], now)
+        self.assertEqual(self.stopped, [])
+
     def test_an_open_steam_menu_is_never_stopped(self):
         self.dash = True
         self.ticks(1000, 1000)
@@ -608,6 +681,153 @@ class TestFreezeGuard(Case):
         FreezeGuard.check(now=1040, stop=stop, proc=self.proc)
         self.assertEqual(self.stopped, ["com.game.a", "com.game.a"])
 
+    def make_cgroup(self, scope="libpod-abc.scope", populated=0):
+        self.cgroup = os.path.join(self.tmp, "cgroup", scope, "container")
+        for name, text in (("cgroup.kill", ""), ("cgroup.events", f"populated {populated}\nfrozen 0\n"),
+                           ("memory.events", "low 0\nmax 7\noom 0\noom_kill 0\n")):
+            self.write(os.path.relpath(os.path.join(self.cgroup, name), self.tmp), text)
+
+    def killed(self):
+        with open(os.path.join(self.cgroup, "cgroup.kill"), encoding="utf-8") as f:
+            return f.read() == "1"
+
+    def test_a_memory_emergency_ends_the_game_before_anything_else(self):
+        """No podman, no log copies, no waiting: the headset has seconds."""
+        from frameload.manager.launcher import GameLauncher
+        self.make_cgroup()
+        self.check(1000)
+        self.check(1006)  # the container is there: its cgroup is noted
+        self.assertFalse(self.killed())
+        asked = [patch.object(guard, name).start() for name in ("container_cgroup", "apply_memory_limit", "container_pacing")]
+        asked += [patch.object(GameLauncher, name).start() for name in ("stop", "_stop_container", "_keep_logcat", "_keep_threads")]
+        FreezeGuard.sessions["com.game.a"]["limit"] = "refused"  # it would be tried again in this tick
+        self.write("proc/meminfo", MEMINFO.replace("8000000 kB", "300000 kB").replace("SwapFree:        3000000", "SwapFree:         100000"))
+        events = FreezeGuard.check(now=1012, proc=self.proc, wall=1_790_000_012)  # with the real way to stop
+        self.assertTrue(self.killed())
+        self.assertEqual([call for mock in asked for call in mock.mock_calls], [])
+        self.assertEqual((events[0]["kind"], events[0]["stopped"]), ("memory", True))
+        with open(os.path.join(self.tmp, "sessions", "com.game.a.stop.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["kind"], "memory")
+
+    def test_a_memory_emergency_without_a_known_cgroup_goes_to_podman_at_once(self):
+        calls = []
+
+        def podman(cmd, **kwargs):
+            calls.append(cmd[1])
+            return MagicMock(returncode=0, stdout="", stderr="")
+        self.check(1000)
+        patch.object(guard.perf, "memory_pressure", return_value={"full": 50.0}).start()
+        with patch("subprocess.run", side_effect=podman):
+            FreezeGuard._psi.extend([50.0, 50.0])
+            events = FreezeGuard.check(now=1002, proc=self.proc, wall=1_790_000_002)
+        self.assertTrue(events[0]["stopped"])
+        self.assertEqual(calls, ["kill", "ps"])  # no log, no thread dump, no question first
+
+    def test_a_podman_that_hangs_does_not_keep_the_guard_from_looking(self):
+        waits, threads = threading.Event(), []
+
+        def beside(target, *args, **kwargs):
+            threads.append(threading.Thread(target=target, args=args, kwargs=kwargs, daemon=True))
+            threads[-1].start()
+        with patch.object(FreezeGuard, "run_async", side_effect=beside), \
+                patch.object(guard, "apply_memory_limit", side_effect=lambda name, total: (waits.wait(20), "")[1]) as limit:
+            self.ticks(1000, 1020)
+            self.assertEqual(limit.call_count, 1)  # and it is not asked again meanwhile
+            self.assertEqual(FreezeGuard.sessions["com.game.a"]["limit"], "")  # still waiting for podman
+            self.write("proc/meminfo", "MemTotal: 16000000 kB\nMemAvailable: 100000 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")
+            self.ticks(1022, 1022)
+            self.assertEqual(self.stopped, ["com.game.a"])
+            waits.set()
+            for thread in threads:
+                thread.join(5)
+        self.assertEqual(FreezeGuard.sessions["com.game.a"]["limit"], "applied")
+
+    def test_only_a_containers_own_cgroup_is_killed(self):
+        self.make_cgroup(scope="app-steam.scope")  # podman without cgroups: the game is in Steam's
+        self.assertFalse(guard.kill_cgroup(self.cgroup))
+        self.assertFalse(self.killed())
+        self.assertFalse(guard.kill_cgroup(None))
+        self.make_cgroup(populated=1)  # a process that does not end (it hangs in the driver)
+        self.assertFalse(guard.kill_cgroup(self.cgroup, wait=0.1))
+        self.assertTrue(self.killed())
+        self.assertFalse(guard.kill_cgroup(os.path.join(self.tmp, "libpod-gone.scope")))
+
+    def test_a_process_the_kernel_killed_at_the_games_limit(self):
+        self.make_cgroup()
+        self.gpu = 0.0
+        self.ticks(1000, 1040, gpu_share=0.3)
+        self.write(os.path.relpath(os.path.join(self.cgroup, "memory.events"), self.tmp), "max 90\noom 1\noom_kill 1\n")
+        self.check(1042)
+        shutil.rmtree(self.cgroup)
+        self.write("proc/locks", "")
+        self.check(1044)
+        state = self.finalized[0][1]
+        self.assertEqual((state["oom_killed"], state["pids"], state["ended"]), (True, [4321], 1_790_001_044))
+
+        self.make_cgroup()  # the next game loses a helper process and goes on for minutes
+        self.lock_game(1)
+        self.ticks(1050, 1060)
+        self.write(os.path.relpath(os.path.join(self.cgroup, "memory.events"), self.tmp), "oom_kill 1\n")
+        self.ticks(1062, 1200)
+        self.write("proc/locks", "")
+        self.check(1202)
+        self.assertFalse(self.finalized[1][1]["oom_killed"])
+
+    def loading(self, read_per_s=0, cpu_per_s=0.0):
+        """The game's process: how much it reads and how long its main thread runs, tick by tick."""
+        self.work = [0, 0.0]
+
+        def work_done(pids, proc):
+            self.work = [self.work[0] + 2 * read_per_s, self.work[1] + 2 * cpu_per_s]
+            return tuple(self.work)
+        patch.object(guard.perf, "work_done", side_effect=work_done).start()
+
+    def test_a_long_level_load_is_not_a_freeze(self):
+        for what in ({"read_per_s": 20_000_000}, {"cpu_per_s": 0.9}):
+            with self.subTest(what):
+                self.setUp()
+                self.gpu = 0.0
+                self.loading(**what)
+                self.ticks(1000, 1000)
+                self.log("FrameBridge: pacing: 72.0 fps\n")
+                events = self.ticks(1002, 1080, gpu_share=0.0)  # 80 s without a picture
+                self.assertEqual(self.stopped, [])
+                self.assertEqual([(e["kind"], "still loading" in e["message"]) for evs in events.values() for e in evs], [("info", True)])
+                self.assertEqual(FreezeGuard.status(now=1080)["games"][0]["paused"], "it is still loading")
+                self.log("FrameBridge: pacing: 72.0 fps\n")  # the level is there
+                self.check(1082)
+                self.assertEqual(FreezeGuard.sessions["com.game.a"]["paused"], "")
+                self.loading()  # and now it hangs: stopped after 30 s as ever
+                self.assertEqual(min(self.ticks(1084, 1130, gpu_share=0.0)), 1112)
+                self.assertEqual(self.stopped, ["com.game.a"])
+
+    def test_a_game_that_only_seems_to_load_is_stopped_after_2_minutes(self):
+        self.gpu = 0.0
+        self.loading(cpu_per_s=1.0)  # its main thread waits for a lock in a loop
+        self.ticks(1000, 1000)
+        self.log("FrameBridge: pacing: 72.0 fps\n")
+        events = self.ticks(1002, 1130, gpu_share=0.0)
+        self.assertEqual(self.stopped, ["com.game.a"])
+        self.assertEqual(max(events), 1122)
+
+    def test_a_little_work_does_not_hide_a_freeze(self):
+        self.gpu = 0.0
+        self.loading(read_per_s=100_000, cpu_per_s=0.05)  # music goes on
+        self.ticks(1000, 1000)
+        self.log("FrameBridge: pacing: 72.0 fps\n")
+        self.assertEqual(min(self.ticks(1002, 1040, gpu_share=0.0)), 1032)
+        self.assertEqual(self.stopped, ["com.game.a"])
+
+    def test_the_kernels_log_is_read_after_the_stop(self):
+        order = []
+        patch.object(guard, "kernel_gpu_lines", side_effect=lambda since, pkg: order.append(pkg) or ["hangcheck recover!"]).start()
+        self.ticks(1000, 1000)
+        self.log("FrameBridge: pacing: 72.0 fps\n")
+        with patch.object(self, "stop", side_effect=lambda pkg: order.append("stop") or {"success": True}):
+            events = self.ticks(1002, 1040)
+        self.assertEqual(order, ["stop", "com.game.a"])
+        self.assertIn("graphics processor hung", events[1032][0]["message"])
+
     def test_the_three_switches_are_independent(self):
         self.settings.update(enabled=False, stop_frozen=False)  # memory watchdog off: the rest still works
         self.write("proc/pressure/memory", "some avg10=90.00\nfull avg10=90.00\n")
@@ -695,6 +915,27 @@ class TestHeadsetState(Case):
             self.write("steam/logs/vrserver.txt", "Thu Oct 15 2026 12:00:00.1 - [CCVTrackedHmdDriver] in StateActive\n"
                                                    "Thu Oct 15 2026 12:05:00.1 - [CCVTrackedHmdDriver] in StateStandby\n")
             self.assertEqual(guard.hmd_state(), "Standby")
+
+            def log(text):
+                with open(os.path.join(steam, "logs", "vrserver.txt"), "a", encoding="utf-8") as f:
+                    f.write(text)
+            log("something else happens\n" * 100_000)  # 2 MB later it still sleeps
+            self.assertEqual(guard.hmd_state(), "Standby")
+            log("Thu Oct 15 2026 12:06:00.1 - [CCVTrackedHmdDriver] in Sta")
+            self.assertEqual(guard.hmd_state(), "Standby")
+            log("teActive\n")  # the rest of that line
+            self.assertEqual(guard.hmd_state(), "Active")
+            with patch.object(guard, "_hmd_log", guard.HmdLog()):  # FrameLoad starts in the middle of a session
+                log("something else happens\n" * 100_000)
+                self.assertEqual(guard.hmd_state(), "Active")
+            # SteamVR starts again: a new file, longer than the old one before anybody looks.
+            self.write("steam/logs/vrserver.txt", "Fri Oct 16 2026 09:00:00.1 - starting\n" + "something else happens\n" * 300_000)
+            self.assertIsNone(guard.hmd_state())
+            log("[CCVTrackedHmdDriver] in StateActive\n")
+            self.assertEqual(guard.hmd_state(), "Active")
+            with patch.object(guard, "HMD_LOG_MAX", 1000):  # too much at once: what was skipped may have changed it
+                log("something else happens\n" * 100)
+                self.assertIsNone(guard.hmd_state())
 
     def test_the_steam_menu_is_only_asked_about(self):
         from frameload.system import steam_ui

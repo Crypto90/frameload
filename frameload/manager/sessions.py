@@ -23,13 +23,14 @@ import json
 import os
 import re
 import shutil
-import socket
 import subprocess
 import threading
 import time
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from ..config import DATA_DIR, HOME, STEAM_DIR
+from ..system.perf import RENAMED_MAIN_THREADS
+from ..system.privacy import redact
 
 SESSION_DIR = os.path.join(DATA_DIR, "sessions")
 # Outcomes that open the dialog by themselves; the rest are only recorded.
@@ -38,10 +39,15 @@ POPUP_OUTCOMES = ("crashed", "gpu_hang", "out_of_memory", "guard_memory", "guard
 KEEP_SECONDS = 7 * 86400      # older sessions are not judged any more
 ALERT_SECONDS = 3 * 86400     # an alert nobody dismissed is offered this long
 GUARD_MARK_HOLD = 15          # s a guard's stop marker is not replaced by the stop call it makes itself
+CLOCK_SLACK = 3600            # s a kept time may lie ahead of the clock; more, and the clock was wrong when it was kept
+RETRY_AFTER = (30, 300, 3600)  # s until a session that could not be recorded at all is tried again
+QUIET_BEFORE_END = 600        # s a game's log was silent before the headset went off: it did not run any more
 LOG_HEAD_LINES = 200
 LOG_TAIL_BYTES = 2 << 20
 LOG_COPY_MAX = 4 << 20
 LOG_READ_MAX = 64 << 20       # a longer launch.log is read from its end
+LOG_BLOCK = 4 << 20
+LOG_LINE_MAX = 64 << 10       # a line without an end is read in pieces of this size
 DUMP_TAIL_BYTES = 1 << 20
 XRCLIENT_TAIL_BYTES = 256 << 10
 THREAD_LINES = 160
@@ -55,9 +61,13 @@ SHOWN_LINES = 400
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 LOGCAT_RE = re.compile(r"^\s*(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)\.(\d+)\s+(\d+)\s+(\d+)\s+[VDIWEFAS]\s+(.*?)\s*: ?(.*)$")
-# Lines of a long log that are kept from its middle (FramePort's SESSION_KEEP).
-KEEP_RE = re.compile(r"FrameBridge|focus|pacing|Fatal signal|FATAL|CRASH|#\d\d pc |Abort message|DEVICE.LOST|"
-                     r"AndroidRuntime|vrclient|Start proc|lepton|exited due to signal|lowmemorykiller", re.I)
+# Lines of a long log that are kept from its middle (FramePort's SESSION_KEEP, and what launchlog.RULES
+# look for), in small letters. Plain words: finding them in 64 MB takes a second, one pattern of them all 12.
+KEEP_WORDS = (b"framebridge", b"focus", b"pacing", b"fatal", b"crash", b" pc 0", b"abort message", b"device_lost",
+              b"device lost", b"androidruntime", b"vrclient", b"start proc", b"lepton", b"exited due to signal",
+              b"lowmemorykiller", b"dlopen failed", b"unsatisfiedlink", b"xr_error_api_version", b"installation failed",
+              b"non-null type android", b"no obb", b"find obb", b"open obb", b"mount obb", b"the obb", b"obb not found",
+              b"obb file not found", b"runtimedata is null", b"unable to load from url")
 FATAL_SIGNAL_RE = re.compile(r"Fatal signal (\d+) \((SIG\w+)\)")
 FATAL_THREAD_RE = re.compile(r"in tid \d+ \(([^)]*)\)")
 FATAL_PROCESS_RE = re.compile(r"pid (\d+) \(([^)]*)\)")
@@ -70,9 +80,18 @@ UNITY_CRASH_RE = re.compile(r"CRASH\s*:.*#\d+ pc|^CRASH$")
 ZYGOTE_RE = re.compile(r"Process (\d+) exited due to signal (\d+)")
 CRASH_SIGNALS = {4: "SIGILL", 5: "SIGTRAP", 6: "SIGABRT", 7: "SIGBUS", 8: "SIGFPE", 11: "SIGSEGV", 31: "SIGSYS"}
 DEVICE_LOST_RE = re.compile(r"zink.*DEVICE[_ ]LOST|VK_ERROR_DEVICE_LOST", re.I)
-KERNEL_GPU_RE = re.compile(r"hangcheck|gpu fault|adreno|kgsl|msm_drm.*(hang|recover)", re.I)
+KERNEL_GPU_RE = re.compile(r"hangcheck|gpu fault|adreno|kgsl|msm_drm.*(hang|recover)|offending task: ", re.I)
 HANG_WORDS_RE = re.compile(r"hang|fault|recover|lockup", re.I)  # a GPU line about a hang, not any driver line
+# A wrong address some program read: the driver reports it and goes on, nothing hangs.
+PAGE_FAULT_RE = re.compile(r"\*\*\* gpu fault\b.*\biova", re.I)
+# Whose work hung, a line behind the hang's own ones: "offending task: <thread> (<command line>)".
+OFFENDER_RE = re.compile(r"offending task: (.*?) \((.*)\)\s*$")
+KERNEL_TIME_RE = re.compile(r"^(\d{9,}(?:\.\d+)?)\s")  # journalctl -o short-unix
+HANG_GAP = 10                 # s between two kernel lines about the GPU that belong to different hangs
+HANG_BEFORE_END = 120         # s a session may go on after the hang that ended it
 KERNEL_OOM_RE = re.compile(r"Memory cgroup out of memory|Out of memory|oom-kill|Killed process", re.I)
+OOM_TASK_RE = re.compile(r"task=(?P<name>[^,]*),pid=(?P<pid>\d+)|Killed process (?P<pid2>\d+) \((?P<name2>[^)]*)\)")
+MEMCG_OOM_RE = re.compile(r"CONSTRAINT_MEMCG|Memory cgroup out of memory")
 KERNEL_PANIC_RE = re.compile(r"panic|watchdog", re.I)
 QUIT_RE = re.compile(r"System\.exit called|xrRequestExitSession|RequestExit|Application\.Quit|focus: session ending")
 MUTEX_ABORT_RE = re.compile(r"pthread_mutex_lock called on a destroyed mutex")
@@ -95,10 +114,10 @@ LIBRARY_PLACES = (
 )
 GENERIC_LIBRARIES = ("libc.so", "libm.so", "libdl.so", "linker", "linker64", "libart.so", "libbase.so", "liblog.so",
                      "libc++.so", "libc++_shared.so", "libutils.so")
-GENERIC_HOSTS = ("localhost", "steamdeck", "steamos", "steamframe")
 
 _lock = threading.RLock()
 _marker_lock = threading.Lock()  # stop markers: never held while evidence is copied
+_failed: Dict[str, Tuple[float, int, float]] = {}  # package -> (end of the session, tries, when to try again)
 
 
 # --------------------------------------------------------------------------- storage
@@ -142,19 +161,29 @@ def _records_since() -> float:
     stamp = os.path.join(SESSION_DIR, ".created")
     try:
         with open(stamp, "r", encoding="utf-8") as f:
-            return float(f.read().strip())
+            since = float(f.read().strip())
+    except FileNotFoundError:
+        since = None
     except (OSError, ValueError):
-        pass
-    os.makedirs(SESSION_DIR, exist_ok=True)
+        since = float("inf")
     now = time.time()
+    if since is not None and since <= now + CLOCK_SLACK:
+        return since
+    # Made on first use, and again when it was made while the clock ran ahead: until that date every session would
+    # count as an old one.
+    os.makedirs(SESSION_DIR, exist_ok=True)
     try:
-        with open(stamp, "x", encoding="utf-8") as f:
+        with open(stamp, "x" if since is None else "w", encoding="utf-8") as f:
             f.write(f"{now}\n")
     except FileExistsError:  # made meanwhile by another thread
         return _records_since()
     except OSError:
         pass
     return now
+
+
+def _plain(raw: bytes) -> str:
+    return ANSI_RE.sub("", raw.decode("utf-8", "replace")).replace("\r", "")
 
 
 def _read_text(path: str, limit: int = 0) -> str:
@@ -164,10 +193,9 @@ def _read_text(path: str, limit: int = 0) -> str:
             if limit:
                 f.seek(0, 2)
                 f.seek(max(0, f.tell() - limit))
-            data = f.read()
+            return _plain(f.read())
     except OSError:
         return ""
-    return ANSI_RE.sub("", data.decode("utf-8", "replace")).replace("\r", "")
 
 
 def _int_file(path: str) -> Optional[int]:
@@ -309,11 +337,11 @@ def current_start(dep: Dict[str, Any]) -> Optional[int]:
 def kernel_lines(since: float, until: Optional[float] = None, previous_boot: bool = False) -> List[str]:
     """Kernel lines about GPU hangs and out-of-memory kills from a session (or, with previous_boot, from
     before the last restart, with panics). Empty when the journal cannot be read."""
-    cmd = ["journalctl", "-k", "-q", "--no-pager", "-o", "short-unix"]
+    cmd = ["journalctl", "-k", "-q", "--no-pager", "-o", "short-unix", "--since", f"@{int(since)}"]
     if previous_boot:
         cmd += ["-b", "-1", "-p", "warning"]
-    else:
-        cmd += ["--since", f"@{int(since)}"] + (["--until", f"@{int(until)}"] if until else [])
+    elif until:
+        cmd += ["--until", f"@{int(until)}"]
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=5, errors="replace").stdout
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -323,48 +351,112 @@ def kernel_lines(since: float, until: Optional[float] = None, previous_boot: boo
     return keep[-200:]
 
 
-def gpu_hang_lines(lines: Iterable[str]) -> List[str]:
-    """Kernel lines that say the graphics processor hung or faulted (FramePort's kernel GPU pattern)."""
-    return [ln for ln in lines if KERNEL_GPU_RE.search(ln) and HANG_WORDS_RE.search(ln)]
+def previous_boot_end() -> Optional[float]:
+    """When the headset went off before its last start (the last line of that journal); None when it cannot be read."""
+    try:
+        out = subprocess.run(["journalctl", "-b", "-1", "-q", "--no-pager", "-o", "short-unix", "-n", "1"],
+                             capture_output=True, text=True, timeout=5, errors="replace").stdout
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    m = KERNEL_TIME_RE.match(out)
+    return float(m.group(1)) if m else None
+
+
+def gpu_hang_lines(lines: Iterable[str], pkg: str = "", end: float = 0) -> List[str]:
+    """Kernel lines that say the graphics processor hung (FramePort's kernel GPU pattern), without page faults.
+
+    pkg: without the hangs the kernel blames on another program (Steam's browser, the compositor, a video encoder).
+    One it blames on nobody stays: it may be the game's. end: only what hung shortly before the session's end; a game
+    that went on afterwards got over it."""
+    hangs: List[List[str]] = [[]]
+    last = 0.0
+    for line in lines:
+        offender = OFFENDER_RE.search(line)
+        if not offender and (PAGE_FAULT_RE.search(line) or not (KERNEL_GPU_RE.search(line) and HANG_WORDS_RE.search(line))):
+            continue
+        stamp = KERNEL_TIME_RE.match(line)
+        when = float(stamp.group(1)) if stamp else last
+        if when - last > HANG_GAP:
+            hangs.append([])
+        last = when
+        if end and when and end - when > HANG_BEFORE_END:
+            continue
+        hangs[-1].append(line)
+        if offender:
+            thread, command = offender.groups()
+            if pkg and command.strip() and not _is_app(command.split()[0], pkg) and not _is_app(thread, pkg):
+                hangs.pop()
+            hangs.append([])
+    return [line for hang in hangs for line in hang]
+
+
+def oom_lines(kernel: Iterable[str], pkg: str, pids: Iterable[int] = ()) -> List[str]:
+    """Kernel lines about this game being killed for memory. pids: its processes as the host numbers them. Unreal
+    renames its main thread, so without them such a name counts when the limit of a container was what it reached
+    (FrameLoad limits games only)."""
+    ours = {str(pid) for pid in pids}
+    names = {pkg[-15:], pkg[:15]}
+    found = []
+    for line in kernel:
+        if not KERNEL_OOM_RE.search(line):
+            continue
+        m = OOM_TASK_RE.search(line)
+        pid, name = ((m["pid"] or m["pid2"], m["name"] or m["name2"]) if m else ("", ""))
+        if pid in ours or any(n in line for n in names) or (name in RENAMED_MAIN_THREADS and MEMCG_OOM_RE.search(line)):
+            found.append(line)
+    return found
+
+
+def _lines_to_keep(block: bytes) -> List[bytes]:
+    low, found = block.lower(), {}
+    for word in KEEP_WORDS:
+        at = low.find(word)
+        while at >= 0:
+            end = block.find(b"\n", at) + 1 or len(block)
+            found[block.rfind(b"\n", 0, at) + 1] = end
+            at = low.find(word, end)
+    return [block[start:end] for start, end in sorted(found.items())]
+
+
+def cut_log(path: str) -> Optional[str]:
+    """A launch.log, of a long one at most 4 MB: its first lines, its last 2 MB whole, and from the middle only the
+    lines about frames, focus and crashes (FramePort's slice_session_log). None when it cannot be read."""
+    try:
+        with open(path, "rb") as f:
+            size = f.seek(0, 2)
+            f.seek(0)
+            if size <= LOG_COPY_MAX:
+                return _plain(f.read())
+            head = [f.readline(LOG_LINE_MAX) for _ in range(LOG_HEAD_LINES)]
+            middle_from = max(f.tell(), size - LOG_READ_MAX)
+            tail_from = size - LOG_TAIL_BYTES
+            f.seek(middle_from)
+            if middle_from > sum(len(h) for h in head):
+                f.readline(LOG_LINE_MAX)  # started inside a line
+            budget, kept = LOG_COPY_MAX - LOG_TAIL_BYTES - 64 * 1024, []
+            while budget > 0 and f.tell() < tail_from:
+                block = f.read(min(LOG_BLOCK, tail_from - f.tell())) + f.readline(LOG_LINE_MAX)
+                if not block:
+                    break  # the game was started again meanwhile, which empties its log
+                for line in _lines_to_keep(block):
+                    budget -= len(line)
+                    if budget < 0:
+                        break
+                    kept.append(line)
+            f.seek(tail_from)
+            f.readline(LOG_LINE_MAX)
+            tail = f.read(LOG_TAIL_BYTES)
+    except OSError:
+        return None
+    note = (f"[FrameLoad: this log had {size} bytes; from its middle only {len(kept)} lines about frames, "
+            f"focus and crashes are kept]\n").encode()
+    return _plain(b"".join(head) + note + b"".join(kept) + tail)
 
 
 def _copy_launch_log(src: str, dst: str) -> bool:
-    """launch.log cut to at most 4 MB: its first lines, its last 2 MB whole, and from the middle only the
-    lines about frames, focus and crashes (FramePort's slice_session_log)."""
-    try:
-        size = os.path.getsize(src)
-    except OSError:
+    text = cut_log(src)
+    if text is None:
         return False
-    if size <= LOG_COPY_MAX:
-        text = _read_text(src)
-    else:
-        try:
-            with open(src, "rb") as f:
-                head = [f.readline() for _ in range(LOG_HEAD_LINES)]
-                middle_from = max(f.tell(), size - LOG_READ_MAX)
-                tail_from = size - LOG_TAIL_BYTES
-                f.seek(middle_from)
-                if middle_from > sum(len(h) for h in head):
-                    f.readline()  # started inside a line
-                budget, kept = LOG_COPY_MAX - LOG_TAIL_BYTES - 64 * 1024, []
-                while f.tell() < tail_from:
-                    line = f.readline()
-                    if not line:
-                        break
-                    if KEEP_RE.search(line.decode("utf-8", "replace")):
-                        budget -= len(line)
-                        if budget < 0:
-                            break
-                        kept.append(line)
-                f.seek(tail_from)
-                f.readline()
-                tail = f.read()
-        except OSError:
-            return False
-        note = (f"[FrameLoad: this log had {size} bytes; from its middle only {len(kept)} lines about frames, "
-                f"focus and crashes are kept]\n").encode()
-        raw = b"".join(head) + note + b"".join(kept) + tail
-        text = ANSI_RE.sub("", raw.decode("utf-8", "replace")).replace("\r", "")
     with open(dst, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
     return True
@@ -529,6 +621,11 @@ def _duration(seconds: float) -> str:
     return f"{secs} s"
 
 
+def _length(start: float, end: float) -> float:
+    """How long a session was, 0 for unknown: with more than a day the clock was put right meanwhile (as play_stats)."""
+    return end - start if 0 <= end - start < 86400 else 0
+
+
 def _find_crash(pkg: str, lines: Sequence[str], crash: Sequence[str], system: Sequence[str],
                 pids: set, tombstone_file: bool) -> Optional[Dict[str, Any]]:
     """The first sign that the game crashed, or None."""
@@ -614,7 +711,7 @@ def classify(pkg: str, title: str, lines: Sequence[str], crash: Sequence[str] = 
     from . import launchlog
 
     t = title or pkg
-    duration = max(0, end - start) if end and start else 0
+    duration = _length(start, end) if end and start else 0
     lines = [ANSI_RE.sub("", ln).replace("\r", "") for ln in lines]
     pids = game_pids(pkg, lines, system)
     own = game_lines(lines, pids)
@@ -634,7 +731,7 @@ def classify(pkg: str, title: str, lines: Sequence[str], crash: Sequence[str] = 
                    evidence=[ln for ln in evidence if ln][:EVIDENCE_LINES], popup=outcome in POPUP_OUTCOMES)
         return out
 
-    gpu_kernel = gpu_hang_lines(kernel)
+    gpu_kernel = gpu_hang_lines(kernel, pkg)
     if interrupted:
         cause = "The headset restarted, or lost power, while the game was running."
         if gpu_kernel:
@@ -665,8 +762,8 @@ def classify(pkg: str, title: str, lines: Sequence[str], crash: Sequence[str] = 
 
     # Games log such a line about something optional and go on (Unity asks for OpenXR 1.1 first, then for 1.0), so it
     # is why a game did not start only when it never drew, or ended soon and nothing below says why. A 2D app reports
-    # no picture: its time tells.
-    ran = duration >= START_SECONDS and (drew or not is_vr)
+    # no picture: its time tells. With a time that is not known (_length), the player gets no wrong "could not start".
+    ran = (duration >= START_SECONDS or bool(start and end and not duration and end != start)) and (drew or not is_vr)
     failed = [f for f in findings if f["title"] in START_FAILURES]
 
     def start_failed() -> Dict[str, Any]:
@@ -681,17 +778,20 @@ def classify(pkg: str, title: str, lines: Sequence[str], crash: Sequence[str] = 
     # Otherwise it is a note beside how the session really ended.
     out["findings"] = [dict(f, severity="warn") if f in failed else f for f in findings]
 
-    comm = {pkg[-15:], pkg[:15]}
-    oom = [ln for ln in kernel if KERNEL_OOM_RE.search(ln) and any(c in ln for c in comm)]
+    oom = oom_lines(kernel, pkg, guard_state.get("pids") or ())
+    limited = bool(guard_state.get("oom_killed")) or any(MEMCG_OOM_RE.search(ln) for ln in oom)
     lmk = re.compile(r"lowmemorykiller.*'" + re.escape(pkg) + "'")
     oom += [ln for ln in list(lines) + list(system) if lmk.search(ln)]
-    if oom:
+    if oom or limited:
         return done("out_of_memory", f"{t} ran out of memory",
-                    f"The system ended it because the headset ran out of memory{after}.",
+                    (f"It reached the memory limit that Freeze Guard gives games, so the system ended it{after}, before "
+                     "the whole headset stopped responding." if limited else
+                     f"The system ended it because the headset ran out of memory{after}."),
                     "The game needed more memory than the headset could give it. Restart the headset before playing "
-                    "it again, so it starts with all memory free.", oom)
+                    "it again, so it starts with all memory free.", oom or own[-12:])
 
     lost = [ln for ln in own if DEVICE_LOST_RE.search(ln)]
+    gpu_kernel = gpu_hang_lines(kernel, pkg, end)
     if lost or gpu_kernel:
         return done("gpu_hang", f"{t} stopped: the graphics processor hung",
                     f"The headset's graphics processor stopped responding while the game drew{after}.",
@@ -749,6 +849,14 @@ def _tombstone_file(dep: Dict[str, Any], pkg: str, since: float) -> bool:
         return False
 
 
+def _is_recorded(dep: Dict[str, Any]) -> bool:
+    """Only sessions of Lepton apps are judged and, when the player wants that, reported. Windows and Linux programs keep
+    their play time, but how one of them ended says nothing here."""
+    from .tuning import LEPTON_KINDS
+
+    return dep.get("kind", "quest") in LEPTON_KINDS
+
+
 def finalize(pkg: str, guard_state: Optional[Dict[str, Any]] = None, now: Optional[float] = None,
              quiet: bool = False) -> Optional[Dict[str, Any]]:
     """Records the game's newest finished session if it is not recorded yet. Returns the new record.
@@ -758,11 +866,17 @@ def finalize(pkg: str, guard_state: Optional[Dict[str, Any]] = None, now: Option
     now = time.time() if now is None else now
     with _lock:
         dep = InstalledManager.get_game(pkg)
-        if not dep:
+        if not dep or not _is_recorded(dep):
             return None
         base = dep.get("base") or dep.get("anchor") or ""
         previous = _read_json(_record_path(pkg)) or {}
         session = read_end(dep)
+        latest = current_start(dep)
+        gs = guard_state or {}
+        if latest and gs.get("start") == latest and float(gs.get("ended") or 0) >= latest \
+                and (not session or session["start"] < latest):
+            # It ended, but its launcher could not note that (it was killed, or the drive is full).
+            session = {"start": latest, "end": int(gs["ended"]), "rc": None, "source": "guard"}
         error_path = os.path.join(base, ".launch_error")
         launch_error = ""
         try:
@@ -772,12 +886,49 @@ def finalize(pkg: str, guard_state: Optional[Dict[str, Any]] = None, now: Option
                 session = {"start": error_time, "end": error_time, "rc": 1, "source": ".launch_error"}
         except OSError:
             pass
-        if not session or session["end"] <= float(previous.get("end") or 0) or now - session["end"] > KEEP_SECONDS:
+        if not session or _recorded(previous, session, now) or now - session["end"] > KEEP_SECONDS:
             return None
-        latest = current_start(dep)
         if not launch_error and latest and latest != session["start"]:
             return None  # started again since: the log is the new session's
-        return _store(pkg, dep, session, guard_state, now, quiet, launch_error=launch_error)
+        return _record(pkg, dep, session, guard_state, now, quiet, launch_error=launch_error)
+
+
+def _recorded(previous: Dict[str, Any], session: Dict[str, Any], now: float) -> bool:
+    """Whether a game's record is this session's or a later one's. A record from the future was made while the clock
+    ran ahead: it says nothing about any session but its own."""
+    end = float(previous.get("end") or 0)
+    if end > now + CLOCK_SLACK:
+        return previous.get("start") == session["start"]
+    return session["end"] <= end
+
+
+def _record(pkg: str, dep: Dict[str, Any], session: Dict[str, Any], guard_state: Optional[Dict[str, Any]], now: float,
+            quiet: bool, **how: Any) -> Optional[Dict[str, Any]]:
+    """_store, once per session: one that cannot be judged gets a short record, so nobody copies its logs again every
+    30 s. When not even that can be written (a full drive), it is tried again after RETRY_AFTER."""
+    end, tries, again = _failed.get(pkg, (0.0, 0, 0.0))
+    if end != session["end"]:
+        tries = 0
+    elif now < again:
+        return None
+    try:
+        record = _store(pkg, dep, session, guard_state, now, quiet, **how)
+    except Exception as e:
+        print(f"[FrameLoad] Could not judge the session of {pkg}: {e}")
+        title = dep.get("title") or pkg
+        record = {
+            "package": pkg, "title": title, "appid": dep.get("appid"), "start": session["start"], "end": session["end"],
+            "duration": _length(session["start"], session["end"]), "rc": session.get("rc"),
+            "end_source": session.get("source", ""), "outcome": "unknown", "popup": False, "headline": f"{title} closed",
+            "cause": f"FrameLoad could not find out how it ended: {e}", "advice": "", "findings": [], "evidence": [],
+            "frames": {}, "sources": {}, "kind": "vr" if dep.get("is_vr", True) else "2d", "seen": True, "time": now}
+        try:
+            _write_json(_record_path(pkg), record)
+        except OSError:
+            _failed[pkg] = (session["end"], tries + 1, now + RETRY_AFTER[min(tries, len(RETRY_AFTER) - 1)])
+            return None
+    _failed.pop(pkg, None)
+    return record
 
 
 def _store(pkg: str, dep: Dict[str, Any], session: Dict[str, Any], guard_state: Optional[Dict[str, Any]], now: float,
@@ -892,7 +1043,7 @@ def _store(pkg: str, dep: Dict[str, Any], session: Dict[str, Any], guard_state: 
     gs = guard_state or {}
     record = {
         "package": pkg, "title": title, "appid": dep.get("appid"), "start": start, "end": end,
-        "duration": max(0, end - start), "rc": session.get("rc"), "end_source": session.get("source", ""),
+        "duration": _length(start, end), "rc": session.get("rc"), "end_source": session.get("source", ""),
         "outcome": result["outcome"], "popup": result["popup"] and not quiet and _dialog_on(), "headline": result["headline"],
         "cause": result["cause"], "advice": result["advice"], "findings": result["findings"],
         "evidence": result["evidence"], "quit_note": result.get("quit_note", ""),
@@ -909,7 +1060,10 @@ def _store(pkg: str, dep: Dict[str, Any], session: Dict[str, Any], guard_state: 
     print(f"[FrameLoad] Session of {pkg}: {record['outcome']} ({record['headline']})")
     if not quiet and not interrupted:
         from . import compat_reports
-        compat_reports.report(record, dep)  # only when the player shares compatibility reports
+        try:
+            compat_reports.report(record, dep)  # only when the player shares compatibility reports
+        except Exception as e:  # the session is recorded all the same
+            print(f"[FrameLoad] Could not send the compatibility report of {pkg}: {e}")
     return record
 
 
@@ -1012,18 +1166,26 @@ def record_interrupted(pkg: str, boot: int, now: Optional[float] = None, quiet: 
     now = time.time() if now is None else now
     with _lock:
         dep = InstalledManager.get_game(pkg)
-        if not dep:
+        if not dep or not _is_recorded(dep):
             return None
         started = current_start(dep)
         ended = read_end(dep)
         previous = _read_json(_record_path(pkg)) or {}
         if not started or now - started > KEEP_SECONDS or boot <= started:
             return None
-        if (ended and ended["end"] >= started) or float(previous.get("start") or 0) >= started:
+        if (ended and started <= ended["end"] <= now + CLOCK_SLACK) \
+                or started <= float(previous.get("start") or 0) <= now + CLOCK_SLACK:
             return None
+        went_off = previous_boot_end()
+        try:
+            last_line = os.path.getmtime(os.path.join(dep.get("base") or dep.get("anchor") or "", "launch.log"))
+        except OSError:
+            last_line = 0.0
+        if went_off and last_line and went_off - last_line > QUIET_BEFORE_END:
+            return None  # it had ended long before, only its launcher could not note that
         session = {"start": started, "end": boot, "rc": None, "source": "boot"}
-        return _store(pkg, dep, session, None, now, quiet, interrupted=True,
-                      kernel=kernel_lines(0, previous_boot=True))
+        return _record(pkg, dep, session, None, now, quiet, interrupted=True,
+                       kernel=kernel_lines(started, previous_boot=True))
 
 
 def sweep(games: Iterable[Dict[str, Any]], live: Iterable[str], now: Optional[float] = None) -> List[Dict[str, Any]]:
@@ -1131,26 +1293,6 @@ def detail(pkg: str, source: str = "session") -> Dict[str, Any]:
     return out
 
 
-def redact(text: str) -> str:
-    """Removes what identifies the player: the home folder, the host name, LAN and public addresses,
-    hardware addresses, Steam account ids. Based on patterns; game-specific ids can remain."""
-    if HOME and len(HOME) > 1:
-        text = text.replace(HOME, "~")
-    host = socket.gethostname()
-    if host and len(host) > 2 and host.lower() not in GENERIC_HOSTS:
-        text = re.sub(r"\b" + re.escape(host) + r"\b", "<host>", text)
-
-    def ip(m: "re.Match[str]") -> str:
-        parts = [int(p) for p in m.groups()]
-        if max(parts) > 255 or parts[0] < 10 or parts[0] == 127:
-            return m.group(0)
-        return "<ip>"
-    text = re.sub(r"(?<![\d.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?!\d|\.\d)", ip, text)
-    text = re.sub(r"\b[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}\b", "<mac>", text)
-    text = re.sub(r"\b7656119\d{10}\b", "<steamid>", text)
-    return re.sub(r"userdata/\d+", "userdata/<id>", text)
-
-
 def _environment(dep: Dict[str, Any]) -> List[str]:
     import platform
 
@@ -1193,7 +1335,7 @@ def report_text(pkg: str, full: bool = False, source: str = "session") -> str:
     folder = _evidence_dir(pkg)
     use_copy = bool(record and record.get("sources", {}).get("launch_log"))
     log_path = os.path.join(folder, "launch.log") if use_copy else os.path.join(dep.get("base") or "", "launch.log")
-    log_lines = _read_text(log_path, 0 if full else LOG_TAIL_BYTES).splitlines()
+    log_lines = ((cut_log(log_path) or "") if full else _read_text(log_path, LOG_TAIL_BYTES)).splitlines()
 
     title = dep.get("title") or pkg
     kind = "VR" if dep.get("is_vr", True) else "2D"
@@ -1250,14 +1392,15 @@ def report_text(pkg: str, full: bool = False, source: str = "session") -> str:
         body += ["", "Kernel log:"] + _read_text(os.path.join(folder, "kernel.txt")).splitlines()[-20:]
     body += _start_section(pkg, dep, record, folder, full)
 
-    text = redact("\n".join(head + body))
+    own_version = str(dep.get("version_name") or "")
+    text = redact("\n".join(head + body), keep=own_version)
     label = "Launch log" + (" (kept copy of that session)" if use_copy else "")
     if full:
-        return text + f"\n\n{label}:\n" + redact("\n".join(log_lines)) + "\n"
+        return text + f"\n\n{label}:\n" + redact("\n".join(log_lines), keep=own_version) + "\n"
     budget = COPY_MAX_CHARS - len(text) - 200
     tail: List[str] = []
     for line in reversed(log_lines):
-        line = redact(line)
+        line = redact(line, keep=own_version)
         if budget - len(line) - 1 < 0:
             break
         budget -= len(line) + 1

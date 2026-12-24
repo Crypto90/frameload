@@ -1,6 +1,7 @@
 """The documented ways to remove FrameLoad and to open its window: uninstall.sh, `frameload uninstall-app`,
 System > Clean Uninstallation and `frameload window`."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import os
 import shutil
@@ -67,8 +68,6 @@ class TestCliCommands(unittest.TestCase):
     def test_release_archive_carries_the_uninstaller(self):
         build = read(os.path.join("scripts", "build_release.py"))
         self.assertIn('"install.sh", "run.sh", "uninstall.sh"', build)
-        # An archive without it must still install.
-        self.assertIn('[[ -f "$TARGET_DIR/uninstall.sh" ]] && chmod +x "$TARGET_DIR/uninstall.sh" || true', build)
 
     def test_installer_adds_the_keyring_line_without_a_second_containers_table(self):
         install = read("install.sh")
@@ -137,6 +136,28 @@ class TestHeadsetOnlyRoutes(unittest.TestCase):
         self.assertIn("Close Neon Drift first", res["error"])
         update.assert_not_called()
 
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc")
+    def test_and_for_apps_that_hold_no_launch_lock(self):
+        """A Linux app, and a ported game with a launcher of FramePort's. FrameLoad may have started both itself."""
+        folder = tempfile.mkdtemp(prefix="fl-open-")
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        paint, ported, closed = (os.path.join(folder, name) for name in ("linux.paint", "com.ported", "com.closed"))
+        for game in (ported, closed):
+            os.makedirs(os.path.join(game, "lepton-app"))
+        app = subprocess.Popen(["sleep", "60"], env={**os.environ, "XDG_DATA_HOME": paint + "/data"})
+        self.addCleanup(app.wait)
+        self.addCleanup(app.kill)
+        games = [{"package": os.path.basename(base), "title": title, "base": base, "appid": appid}
+                 for base, title, appid in ((paint, "Paint", 1), (ported, "Ported", 2), (closed, "Closed", 3))]
+        with patch("frameload.manager.guard.installed_games", return_value=games), \
+                patch("frameload.manager.launcher.GameLauncher.running_containers", return_value=["lepton-steamlaunch-2"]), \
+                patch("frameload.manager.updates.UpdateManager.perform_app_update", return_value={"success": True}) as update:
+            self.assertEqual(self.post("/api/updates/app", {})[1].get("running"), ["Paint", "Ported"])
+            update.assert_not_called()
+            app.kill()
+            app.wait()
+            self.assertEqual(self.post("/api/updates/app", {})[1]["running"], ["Ported"])
+
 
 class TestFrameLoadShortcutOnly(unittest.TestCase):
     def test_games_on_a_drive_named_frameload_are_never_taken_for_frameload(self):
@@ -172,15 +193,26 @@ class TestDashboardUninstall(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def test_service_is_disabled_first_and_stopped_last(self):
+    def test_service_is_disabled_first_and_stopped_only_when_the_page_has_its_answer(self):
         calls = []
         with patch("frameload.manager.uninstaller.subprocess.run", side_effect=lambda cmd, **kw: calls.append(cmd)), \
                 patch("frameload.installer.porting.backup_signing_keys", return_value=""):
             Uninstaller.uninstall_frameload_app(keep_backups=True, remove_install_dir=False, stop_service_last=True)
         systemctl = [c[2:] for c in calls if c[:2] == ["systemctl", "--user"]]
         self.assertEqual(systemctl[0], ["disable", "frameload.service"])
-        self.assertEqual(systemctl[-1], ["stop", "--no-block", "frameload.service"])
-        self.assertEqual(sum(1 for c in systemctl if c[0] == "stop"), 1)
+        self.assertNotIn("stop", [c[0] for c in systemctl])
+
+    def test_a_slow_systemctl_does_not_end_it_half_way(self):
+        unit = os.path.join(self.home, ".config", "systemd", "user", "frameload.service")
+        os.makedirs(os.path.dirname(unit))
+        open(unit, "w").close()
+        with patch("frameload.manager.uninstaller.subprocess.run", side_effect=subprocess.TimeoutExpired("systemctl", 5)), \
+                patch("frameload.installer.porting.backup_signing_keys", return_value=""):
+            res = Uninstaller.uninstall_frameload_app(remove_install_dir=False, stop_service_last=True)
+            Uninstaller.stop_own_service()
+        self.assertFalse(os.path.exists(unit))
+        self.assertTrue(res["data_purged"])
+        self.assertIn("timed out", " ".join(res["details"]))
 
     def test_keys_that_could_not_be_saved_are_not_deleted(self):
         with patch("frameload.manager.uninstaller.subprocess.run"), \
@@ -196,25 +228,29 @@ class TestStopsOnlyFrameLoadServers(unittest.TestCase):
     def test_a_server_started_without_systemd_is_found_by_its_command_line(self):
         server = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "frameload.cli", "serve"])
         other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "frameload.cli", "list"])
-        self.addCleanup(other.kill)
-        self.addCleanup(server.kill)
+        elsewhere = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "frameload.cli", "serve"],
+                                     env={**os.environ, "HOME": "/home/somebody-else"})
+        for process in (server, other, elsewhere):
+            self.addCleanup(process.wait)
+            self.addCleanup(process.kill)
         time.sleep(0.3)
         Uninstaller._stop_server_started_without_systemd()
         self.assertIsNotNone(server.wait(timeout=10))
         self.assertIsNone(other.poll(), "only servers are stopped")
+        self.assertIsNone(elsewhere.poll(), "and only those of this home folder")
 
 
 @unittest.skipIf(os.name == "nt" or not shutil.which("bash"), "uninstall.sh runs on Linux")
 class TestUninstallScript(unittest.TestCase):
-    """Runs uninstall.sh against a throwaway home. systemctl, podman and pkill are stubbed, so a FrameLoad
-    running on the machine that runs the tests is left alone."""
+    """Runs uninstall.sh against a throwaway home. systemctl and podman are stubbed, and servers of another home folder
+    are not touched, so a FrameLoad running on the machine that runs the tests is left alone."""
 
     def setUp(self):
         self.home = tempfile.mkdtemp(prefix="fl-home-")
         self.addCleanup(shutil.rmtree, self.home, True)
         stubs = os.path.join(self.home, "stubs")
         os.makedirs(stubs)
-        for name in ("systemctl", "podman", "pkill", "update-desktop-database", "xdg-mime"):
+        for name in ("systemctl", "podman", "update-desktop-database", "xdg-mime"):
             path = os.path.join(stubs, name)
             with open(path, "w", encoding="utf-8", newline="\n") as f:
                 f.write("#!/bin/sh\nexit 0\n")
@@ -278,6 +314,26 @@ class TestUninstallScript(unittest.TestCase):
         self.assertEqual(os.listdir(data), ["backups"])
         self.assertFalse(os.path.exists(os.path.join(self.home, ".local", "bin", "frameload")))
         self.assertTrue(os.path.isfile(os.path.join(REPO, "frameload", "cli.py")), "a checkout elsewhere is never deleted")
+
+    def test_ends_the_servers_of_this_home_folder_only(self):
+        """Also when the program folder is gone, and uninstall.sh does the work itself."""
+        program = tempfile.mkdtemp(prefix="fl-server-")
+        self.addCleanup(shutil.rmtree, program, True)
+        os.makedirs(os.path.join(program, "frameload"))
+        with open(os.path.join(program, "frameload", "cli.py"), "w", encoding="utf-8") as f:
+            f.write("import time\ntime.sleep(60)\n")
+        shutil.copy(os.path.join(REPO, "uninstall.sh"), self.home)
+        for script in (os.path.join(REPO, "uninstall.sh"), os.path.join(self.home, "uninstall.sh")):
+            servers = [subprocess.Popen([sys.executable, "-m", "frameload.cli", "serve"], cwd=program,
+                                        env={**self.env, "HOME": home}) for home in (self.home, program)]
+            for server in servers:
+                self.addCleanup(server.wait)
+                self.addCleanup(server.kill)
+            time.sleep(0.3)
+            run = subprocess.run(["bash", script, "--yes"], cwd=self.home, env=self.env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIsNotNone(servers[0].wait(timeout=10))
+            self.assertIsNone(servers[1].poll(), "somebody else's server")
 
     def test_piped_without_a_terminal_changes_nothing(self):
         result = self.run_script(stdin="y\ny\nn\n")

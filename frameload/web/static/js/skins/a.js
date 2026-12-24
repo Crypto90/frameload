@@ -6,7 +6,6 @@
   let clockTimer = null;
   let shelfObserver = null;
   let realOpenGameModal = null;
-  let appState = null;
 
   const RUN_SVG = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.2v13.6L19 12z" fill="currentColor"/></svg>';
   const REFRESH_SVG = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.3-4.6L4 8.5M4 4v4.5h4.5M4 13a8 8 0 0 0 14.3 4.6L20 15.5M20 20v-4.5h-4.5"/></svg>';
@@ -97,7 +96,6 @@
   function leadCard(ctx, g) {
     const pkg = ctx.arg(g.package);
     const kind = g.is_vr ? "VR" : "2D";
-    const level = (g.compat && g.compat.level) || "";
     const state = g.is_running ? `Playing now · ${kind}`
       : g.last_played ? `Last played ${ctx.ago(g.last_played)} · ${kind}` : `Recently added · ${kind}`;
     let primary;
@@ -106,16 +104,13 @@
       primary = `${g.is_vr ? ctx.showButton(g, "a-play", { short: true, icon: RUN_SVG })
         : `<button type="button" class="a-play" onclick="event.stopPropagation(); launchGame(${pkg})">${RUN_SVG}Resume</button>`}
         <button type="button" class="a-ghost" onclick="event.stopPropagation(); stopGame(${pkg})">Stop</button>`;
-    } else if (level === "needs_port" && g.kind === "quest") {
-      primary = `<button type="button" class="a-play" onclick="event.stopPropagation(); ${g.port_failed ? "portGame" : "launchGame"}(${pkg})">${RUN_SVG}${g.port_failed ? "Port again" : "Port &amp; Play"}</button>`;
-    } else if (level === "blocked") {
-      primary = "";
     } else {
-      primary = `<button type="button" class="a-play" onclick="event.stopPropagation(); launchGame(${pkg})">${RUN_SVG}Play</button>`;
+      const start = ctx.start(g);
+      primary = `<button type="button" class="${start.blocked ? "a-ghost" : "a-play"}" title="${ctx.esc(start.title)}" onclick="event.stopPropagation(); ${start.press}">${start.blocked ? "" : RUN_SVG}${ctx.esc(start.label)}</button>`;
     }
     const time = ctx.playtime(g.playtime_seconds);
     return `
-      <div class="a-lead${g.is_running ? " running" : ""}" role="button" tabindex="0" data-package="${ctx.esc(g.package)}"
+      <div class="a-lead${g.is_running ? " running" : ""}" role="button" tabindex="0" data-package="${ctx.esc(g.package)}" data-nav-key="lead:${ctx.esc(g.package)}"
            aria-label="${ctx.esc(g.title)}, ${ctx.esc(state)}" onclick="openGameModal(${pkg}, 'installed')">
         ${img(ctx, g, "hero", "a-lead-art")}
         <div class="a-lead-info">
@@ -133,7 +128,7 @@
 
   function capsule(ctx, g) {
     return `
-      <div class="a-cap" role="button" tabindex="0" data-package="${ctx.esc(g.package)}" title="${ctx.esc(g.title)}"
+      <div class="a-cap" role="button" tabindex="0" data-package="${ctx.esc(g.package)}" data-nav-key="cap:${ctx.esc(g.package)}" title="${ctx.esc(g.title)}"
            aria-label="${ctx.esc(g.title)}" onclick="openGameModal(${ctx.arg(g.package)}, 'installed')">
         ${img(ctx, g, "poster", "a-cap-art")}
         ${g.is_running ? '<span class="a-flag run">Playing</span>' : ""}
@@ -143,7 +138,7 @@
   function tile(ctx, g) {
     const flag = flagFor(ctx, g);
     return `
-      <div class="game-card a-tile" tabindex="0" role="button" data-package="${ctx.esc(g.package)}" draggable="false"
+      <div class="game-card a-tile" tabindex="0" role="button" data-package="${ctx.esc(g.package)}" data-nav-key="tile:${ctx.esc(g.package)}" draggable="false"
            aria-label="${ctx.esc(g.title)}" onclick="openGameModal(${ctx.arg(g.package)}, 'installed')">
         <div class="a-poster">
           ${img(ctx, g, "poster", "a-poster-art")}
@@ -194,7 +189,7 @@
           <h2>${title} <span class="a-count">${ctx.games.length}</span></h2>
           <div class="a-tools">
             <label class="a-sort"><span>Sort</span>${ctx.sortSelect()}</label>
-            <button type="button" class="a-tool" onclick="checkForUpdates(true)" title="Look for new versions of your games">${REFRESH_SVG}<span>Check for updates</span></button>
+            <button type="button" class="a-tool" data-nav-key="tool:updates" onclick="checkForUpdates(true)" title="Look for new versions of your games" aria-label="Check for updates">${REFRESH_SVG}<span>Check for updates</span></button>
           </div>
         </div>
         <div class="a-grid">${ctx.games.map(g => tile(ctx, g)).join("")}</div>
@@ -218,22 +213,12 @@
   // The game page leads with the wide hero picture instead of the square cover.
   function heroOpenGameModal(id, mode) {
     const result = realOpenGameModal.apply(this, arguments);
-    const cover = document.getElementById("modal-game-cover");
     const banner = document.getElementById("modal-cover-banner");
     if (banner) banner.classList.toggle("a-hero", mode === "installed");
-    if (cover && mode === "installed") {
-      const game = ((appState && appState.installed) || []).find(g => g.package === id);
-      if (game) {
-        const fallback = cover.src;
-        cover.onerror = () => { cover.onerror = null; cover.src = fallback; };
-        cover.src = `/api/installed/artwork/${encodeURIComponent(game.package)}?slot=hero`;
-      }
-    }
     return result;
   }
 
   function mount(ctx) {
-    appState = ctx.state;
     const header = document.querySelector(".app-header");
     if (header && !document.getElementById("a-status")) {
       const box = document.createElement("div");

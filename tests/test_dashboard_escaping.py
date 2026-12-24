@@ -3,6 +3,7 @@
 app.js and the six looks run in Node with an empty page; what they write into the page is read back with
 Python's HTML parser."""
 from __future__ import annotations
+import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 import glob
 import json
@@ -121,15 +122,43 @@ class TestNamesStayText(unittest.TestCase):
         self.assertEqual([r["data-package"] for r in rows], [NASTY] * 5)
         self.assertEqual(rows[0]["onclick"], f"toggleStorageGameSelection({json.dumps(NASTY)})")
 
+    def test_save_backups_and_moves(self):
+        drawn = self.draw(self.GAME + """
+          for (const id of ["storage-backups-list", "storage-moves"]) els[id] = element();
+          const backup = extra => Object.assign({ package: nasty, title: nasty, filename: nasty, kind: "manual", complete: false, installed: true, modified: 1790000000, size_bytes: 5 }, extra);
+          state.storage.backups = { backups: [backup({}), backup({ installed: false, kind: nasty })], skipped: [{ package: nasty, title: nasty, size_bytes: 5 }], total_bytes: 10 };
+          renderSaveBackups();
+          drawn.backups = els["storage-backups-list"].innerHTML;
+          state.storage.backups = { backups: [], error: nasty };
+          renderSaveBackups();
+          drawn.backupsError = els["storage-backups-list"].innerHTML;
+          state.moves = [{ id: nasty, title: nasty, target_name: nasty, packages: [nasty, nasty], number: 1, step: "copying", total: 5, percent: 3,
+            written_formatted: nasty, total_formatted: nasty, running: true }, { id: "done", running: false }];
+          renderMoves();
+          drawn.moves = els["storage-moves"].innerHTML;
+          state.activity.move = { label: nasty, percent: 3 };
+          els["dock-activity"] = element();
+          renderShellStatus();
+          drawn.dock = els["dock-activity"].innerHTML;
+        """)
+        for where, html in drawn.items():
+            self.check(html, where)
+        buttons = [attrs["onclick"] for tag, attrs in Attributes(drawn["backups"] + drawn["moves"]).elements if tag == "button"]
+        both = f"({json.dumps(NASTY)}, {json.dumps(NASTY)})"
+        self.assertEqual(buttons, ["restoreSaveBackup" + both, "deleteSaveBackup" + both, "deleteSaveBackup" + both,
+                                   f"cancelMove({json.dumps(NASTY)})"])
+
     def test_mods_songs_and_error_texts(self):
         drawn = self.draw(self.GAME + """
-          els["modal-mods-list"] = element();
+          for (const part of ["list", "section", "open", "title", "hint"]) els[`modal-mods-${part}`] = element();
           els["library-view"] = element();
-          fetch = async () => ({ json: async () => ({ mods: [{ id: "song:" + nasty, name: nasty, type: "custom_song", size_formatted: "1 B" }] }) });
+          const answer = (status, data) => async () => ({ status, ok: status === 200, text: async () => JSON.stringify(data) });
+          fetch = answer(200, { mods: [{ id: "song:" + nasty, name: nasty, type: "custom_song", size_formatted: "1 B" }] });
           console = { error() {} };
+          state.selectedGame = { package: "com.beat.game" };
           done = loadModalMods("com.beat.game").then(async () => {
             drawn.mods = els["modal-mods-list"].innerHTML;
-            fetch = async () => { throw new Error(nasty); };
+            fetch = answer(500, { error: nasty });
             await loadModalMods("com.beat.game");
             drawn.modsError = els["modal-mods-list"].innerHTML;
             await loadInstalled();

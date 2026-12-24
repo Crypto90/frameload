@@ -26,12 +26,16 @@ import urllib.request
 from typing import Any, Callable, Dict, Optional
 
 from ..config import CACHE_DIR
-from ..system.fsutil import write_json
+from ..system.fsutil import is_recent, write_json
 
 ADAPTER = "libopenxr_loader_generic.so"
 ORIGINAL_SUFFIX = ".frameload-original"
 NOTE_SUFFIX = ".frameload-patch"  # {"frameport": version, "sha256": the patched file FrameLoad put there}
 MARKER = b"wait_balance:"  # a log text of adapters that can end a frame the game never began
+OUR_MARKER = b"began and ended it empty"  # ... and of FrameLoad's builds of FramePort 1.4.0's adapter only
+# FramePort's own adapter ends such frames from this version on, and only on a thread that has begun frames before:
+# FrameLoad's does it on any, which can crash an Unreal game that stands still for longer than half a second.
+OWN_FIX_SINCE = (1, 4, 1)
 # FramePort 1.4.0's own adapters, the only ones FrameLoad ever patched. FrameLoad 1.5.4 to 1.6.0 could put them back
 # over those of a newer FramePort, see has_old_adapter().
 ORIGINAL_1_4_0 = {
@@ -73,7 +77,7 @@ def find_build(version: str, now: Optional[float] = None) -> Optional[Dict[str, 
     except (OSError, ValueError):
         cached = {}
     hit = cached.get(version)
-    if isinstance(hit, dict) and now - float(hit.get("time", 0)) < CACHE_SECONDS:
+    if isinstance(hit, dict) and is_recent(hit.get("time"), CACHE_SECONDS, now):
         return hit.get("build")
     build = None
     try:
@@ -230,13 +234,13 @@ def ensure(version: str, venv: str, log: Log, cache: str = os.path.join(CACHE_DI
     return text
 
 
-def has_patch(apk_path: str) -> bool:
-    """Whether a ported APK carries FrameLoad's patched adapter."""
+def has_patch(apk_path: str, marker: bytes = MARKER) -> bool:
+    """Whether a ported APK carries an adapter that ends such frames; with OUR_MARKER, FrameLoad's own."""
     import zipfile
 
     try:
         with zipfile.ZipFile(apk_path) as zf:
             name = f"lib/arm64-v8a/{ADAPTER}"
-            return name in zf.namelist() and MARKER in zf.read(name)
+            return name in zf.namelist() and marker in zf.read(name)
     except (OSError, zipfile.BadZipFile, KeyError):
         return False
