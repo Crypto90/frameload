@@ -1,7 +1,7 @@
 """Send to GitHub: a game's report becomes an issue in FrameLoad's repository (or one the player chose).
 
-For testing many games: when one crashes, one press in What Happened (or the Launch Log) sends the
-report, and the issues can be worked through later. GitHub needs a token for this, and FrameLoad
+For testing many games: when one crashes, Send to GitHub in What Happened (or the Launch Log) sends
+the report, and the issues can be worked through later. GitHub needs a token for this, and FrameLoad
 ships none: the player creates their own (fine-grained, access to that one repository, permission
 Issues: read and write) and pastes it in System > Crash Reports. It is kept in DATA_DIR/github_token
 (0600), never in config.json (GET /api/config hands that out), never returned by the API, and only
@@ -10,6 +10,10 @@ ever sent to api.github.com.
 The report is the one Copy Log gives (sessions.report_text: home folder, host name, addresses and
 Steam ids removed). A report whose signature (game, version, outcome, crash place) already has an
 open issue becomes a comment on it instead of a second issue, and a session is sent only once.
+
+Anybody may be able to read the issue, and patterns cannot find everything that is personal. So the
+player looks first: prepare() does everything but the sending and keeps the text it hands out, and
+send() posts the text of that id as it was shown, or nothing.
 """
 from __future__ import annotations
 
@@ -17,6 +21,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import threading
 import time
 import urllib.error
@@ -35,6 +40,8 @@ TITLE_MAX = 200
 LABEL = "crash-report"
 SEARCH_PAGES = 3             # open issues looked through for a signature (100 each)
 TIMEOUT = 20
+PREPARED_MAX = 5             # texts that were shown and may still be sent; the oldest goes first
+PREPARED_SECONDS = 15 * 60
 REPO_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$")
 TOKEN_RE = re.compile(r"^(?:github_pat_[A-Za-z0-9_]{20,255}|gh[pousr]_[A-Za-z0-9]{20,255})$")
 SIGNATURE_RE = re.compile(r"frameload-signature: ([0-9a-f]{12})")
@@ -42,8 +49,10 @@ OUTCOME_LABELS = {"crashed": "crash", "gpu_hang": "gpu-hang", "out_of_memory": "
                   "guard_memory": "freeze-guard", "guard_frozen": "freeze-guard", "start_failed": "start-failed",
                   "no_picture": "no-picture", "interrupted": "interrupted"}
 NO_TOKEN = "Add a GitHub token in System > Crash Reports first."
+NOT_SHOWN = "FrameLoad now shows a report before it sends it. Reload this page, then press Send to GitHub again."
 
 _lock = threading.Lock()
+_prepared: Dict[str, Dict[str, Any]] = {}  # id -> what prepare() handed out; only in memory
 _urlopen = urllib.request.urlopen  # tests replace it
 
 
@@ -263,6 +272,18 @@ def _compose(pkg: str, dep: Dict[str, Any], record: Optional[Dict[str, Any]], fi
     return redact(title, keep=version), body[:BODY_MAX]
 
 
+def _anybody_can_read() -> Optional[bool]:
+    """Whether the repository is public; None when GitHub does not say."""
+    status, payload = _request("GET", f"/repos/{repo()}")
+    if status == 401:
+        raise _explain(status, payload, "read issues")
+    if status != 200 or not isinstance(payload, dict):
+        return None
+    if payload.get("has_issues") is False:
+        raise GitHubError(f"Issues are turned off in {repo()}.")
+    return not payload["private"] if isinstance(payload.get("private"), bool) else None
+
+
 def _find_open_issue(sig: str) -> Optional[Dict[str, Any]]:
     """An open issue (not a pull request) whose body carries the signature."""
     marker = f"frameload-signature: {sig}"
@@ -280,6 +301,21 @@ def _find_open_issue(sig: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _where_to(sig: str) -> Tuple[Optional[Dict[str, Any]], Optional[int]]:
+    """The open issue about the same problem, which gets a comment, or None for a new issue; and the number of the
+    closed one that a new issue names."""
+    again_of = None
+    known = _state()["signatures"].get(f"{repo()}#{sig}")
+    if known:
+        status, payload = _request("GET", f"/repos/{repo()}/issues/{known['number']}")
+        if status == 200 and payload.get("state") == "open":
+            return payload, None
+        if status == 200:
+            again_of = known["number"]
+    issue = _find_open_issue(sig)  # also after a closed one: somebody may have opened the next one meanwhile
+    return issue, None if issue else again_of
+
+
 def _log_time(dep: Dict[str, Any]) -> int:
     try:
         return int(os.path.getmtime(os.path.join(dep.get("base") or dep.get("anchor") or "", "launch.log")))
@@ -287,9 +323,20 @@ def _log_time(dep: Dict[str, Any]) -> int:
         return 0
 
 
-def send(pkg: str, source: str = "session", note: str = "") -> Dict[str, Any]:
-    """Sends the game's report: a new issue, or a comment on the open issue with the same signature.
-    The same session is sent once; sending it again answers with the issue it went to."""
+def _already(done: Dict[str, Any]) -> Dict[str, Any]:
+    at = re.match(r"https://github\.com/([^/]+/[^/]+)/", str(done.get("url") or ""))  # the repository may be another one now
+    return {"success": True, "already": True, "number": done.get("number"), "url": done.get("url"),
+            "comment": bool(done.get("comment")), "repo": at.group(1) if at else repo()}
+
+
+def _forget_old() -> None:
+    for key in [k for k, shown in _prepared.items() if time.monotonic() - shown["time"] > PREPARED_SECONDS]:
+        del _prepared[key]
+
+
+def prepare(pkg: str, source: str = "session", note: str = "") -> Dict[str, Any]:
+    """Everything up to the sending: where the game's report would go, whether anybody can read it there, and the text
+    as send(id) will post it. Sends nothing. A session that was sent before answers with the issue it went to."""
     from . import launchlog, sessions
     from .installed import InstalledManager
 
@@ -304,57 +351,88 @@ def send(pkg: str, source: str = "session", note: str = "") -> Dict[str, Any]:
     if source != "live" and not record:
         source = "live"
 
+    sent = _state()["sent"]
+    key = f"{pkg}:{record.get('end')}" if record else ""
+    if key in sent:
+        return _already(sent[key])
+    report = sessions.report_text(pkg, source=source)
+    findings = (record or {}).get("findings") or launchlog.diagnose(report.splitlines())
+    sig = signature(pkg, dep, record, findings)
+    if not record:  # a log that still grows is sent once per start, and again when it shows another problem
+        key = f"{pkg}:live:{sessions.current_start(dep) or _log_time(dep)}:{sig}"
+        if key in sent:
+            return _already(sent[key])
+    to = repo()
+    try:
+        public = _anybody_can_read()
+        issue, again_of = _where_to(sig)
+    except GitHubError as e:
+        return {"success": False, "error": str(e), "repo": to}
+    title, body = _compose(pkg, dep, record, findings, report, note, sig, again_of=again_of, comment=issue is not None)
+    labels = [LABEL] + ([OUTCOME_LABELS[record["outcome"]]] if record and record.get("outcome") in OUTCOME_LABELS else [])
+    # What is posted, and shown. A comment has neither a title nor labels.
+    post = {"body": body} if issue else {"title": title, "body": body, "labels": labels}
+    shown = {"repo": to, "number": issue["number"] if issue else None, "post": post, "key": key, "signature": sig,
+             "package": pkg, "time": time.monotonic()}
+    report_id = secrets.token_urlsafe(16)
     with _lock:
+        _forget_old()
+        while len(_prepared) >= PREPARED_MAX:
+            del _prepared[next(iter(_prepared))]
+        _prepared[report_id] = shown
+    return {"success": True, "id": report_id, "repo": to, "public": public, "comment": issue is not None,
+            "number": shown["number"], "again_of": again_of, "signature": sig, **post}
+
+
+def _look_again(why: str) -> Dict[str, Any]:
+    return {"success": False, "look_again": True, "error": f"{why} Nothing was sent.", "repo": repo()}
+
+
+def send(report_id: str) -> Dict[str, Any]:
+    """Posts what prepare() handed out under this id, exactly that: a new issue, or a comment on the open issue with the
+    same signature. When the text is gone or would go somewhere else by now, nothing is sent ("look_again").
+    The same session is sent once; sending it again answers with the issue it went to."""
+    if not _token():
+        return {"success": False, "error": NO_TOKEN}
+    with _lock:
+        _forget_old()
+        shown = _prepared.get(report_id)
+        if not shown:
+            return _look_again("FrameLoad keeps a text it showed for 15 minutes, and not over a restart.")
+        to, sig, number, post = shown["repo"], shown["signature"], shown["number"], shown["post"]
         state = _state()
-
-        def already(done: Dict[str, Any]) -> Dict[str, Any]:
-            return {"success": True, "already": True, "number": done.get("number"), "url": done.get("url"),
-                    "comment": bool(done.get("comment")), "repo": repo()}
-
-        key = f"{pkg}:{record.get('end')}" if record else ""
-        if key in state["sent"]:
-            return already(state["sent"][key])
-        report = sessions.report_text(pkg, source=source)
-        findings = (record or {}).get("findings") or launchlog.diagnose(report.splitlines())
-        sig = signature(pkg, dep, record, findings)
-        if not record:  # a log that still grows is sent once per start, and again when it shows another problem
-            key = f"{pkg}:live:{sessions.current_start(dep) or _log_time(dep)}:{sig}"
-            if key in state["sent"]:
-                return already(state["sent"][key])
+        done = shown.get("sent") or state["sent"].get(shown["key"])
+        if done:
+            return _already(done)
+        if to != repo():
+            return _look_again(f"Reports go to {repo()} now.")
         try:
-            issue, again_of = None, None
-            known = state["signatures"].get(f"{repo()}#{sig}")
-            if known:
-                status, payload = _request("GET", f"/repos/{repo()}/issues/{known['number']}")
-                if status == 200 and payload.get("state") == "open":
-                    issue = payload
-                elif status == 200:
-                    again_of = known["number"]
-            if issue is None:  # also after a closed one: somebody may have opened the next one meanwhile
-                issue = _find_open_issue(sig)
-            if issue is not None:
-                _, body = _compose(pkg, dep, record, findings, report, note, sig, comment=True)
-                status, payload = _request("POST", f"/repos/{repo()}/issues/{issue['number']}/comments", {"body": body})
+            issue, _ = _where_to(sig)
+            if number and (not issue or issue["number"] != number):
+                return _look_again(f"Issue #{number} is not open any more.")
+            if issue and not number:
+                return _look_again(f"Issue #{issue['number']} about the same problem is open by now.")
+            if issue:
+                status, payload = _request("POST", f"/repos/{to}/issues/{number}/comments", post)
                 if status != 201:
                     raise _explain(status, payload, "comment on issues")
-                number, url, comment = issue["number"], payload.get("html_url") or issue.get("html_url"), True
+                url, issue_url = payload.get("html_url") or issue.get("html_url"), issue.get("html_url")
             else:
-                title, body = _compose(pkg, dep, record, findings, report, note, sig, again_of=again_of)
-                labels = [LABEL] + ([OUTCOME_LABELS[record["outcome"]]] if record and record.get("outcome") in OUTCOME_LABELS else [])
-                status, payload = _request("POST", f"/repos/{repo()}/issues", {"title": title, "body": body, "labels": labels})
+                status, payload = _request("POST", f"/repos/{to}/issues", post)
                 if status == 422:  # a label GitHub would not take: the report matters more
-                    status, payload = _request("POST", f"/repos/{repo()}/issues", {"title": title, "body": body})
+                    status, payload = _request("POST", f"/repos/{to}/issues", {"title": post["title"], "body": post["body"]})
                 if status != 201:
                     raise _explain(status, payload, "create issues")
-                number, url, comment = payload["number"], payload.get("html_url"), False
+                number = payload["number"]
+                url = issue_url = payload.get("html_url")
         except GitHubError as e:
-            return {"success": False, "error": str(e), "repo": repo()}
-        state["signatures"][f"{repo()}#{sig}"] = {"number": number, "url": payload.get("html_url") if not comment else issue.get("html_url"),
-                                                  "time": int(time.time())}
-        state["sent"][key] = {"number": number, "url": url, "comment": comment, "time": int(time.time())}
+            return {"success": False, "error": str(e), "repo": to}
+        comment, now = issue is not None, int(time.time())
+        state["signatures"][f"{to}#{sig}"] = {"number": number, "url": issue_url, "time": now}
+        shown["sent"] = state["sent"][shown["key"]] = {"number": number, "url": url, "comment": comment, "time": now}
         try:
             _save_state(state)
         except OSError:
             pass
-    print(f"[FrameLoad] Report of {pkg} sent to {repo()} #{number}{' (comment)' if comment else ''}")
-    return {"success": True, "number": number, "url": url, "comment": comment, "repo": repo(), "signature": sig}
+    print(f"[FrameLoad] Report of {shown['package']} sent to {to} #{number}{' (comment)' if comment else ''}")
+    return {"success": True, "number": number, "url": url, "comment": comment, "repo": to, "signature": sig}

@@ -66,6 +66,7 @@ The site keeps your headset's random id and your address only as one-way hashes.
 
 ### 📚 Library
 - All your games and apps in one place, the ones you played last first, with when you last played and for how long. Games started from Steam count too. Sort by last played, name, install date or size; search filters as you type.
+- On a new headset, **First Steps** at the top of the Library shows what is ready and what comes next. It goes away when you are through or press **Hide**; **System → Self-Test → Show First Steps** brings it back.
 - **Play** opens the running game's screen with **Resume**, **Stop**, **Restart** and **Settings**, and its frame rate, graphics and processor load, memory, temperature and battery. The chip with the game's name in the header brings it back.
 - A game's page has **Launch in VR** (**Open** for a 2D app), **Settings**, **Launch Log**, **Backup Saves** and **Uninstall**, and **What Happened** when its last session ended in a crash or a stop.
 - When a game has an update, **Update** stands beside Play: you decide when. Saves are kept.
@@ -405,15 +406,17 @@ It names the cause in plain words (for example "It crashed (SIGSEGV) in thread R
 - **Copy Log** copies a report for a bug report or a forum post: what happened, the game and FrameLoad versions, SteamOS, Lepton, memory, the crash backtrace and the end of the log. What FrameLoad recognises as personal is removed: your home folder, user and host name, network, hardware and e-mail addresses, account names, Steam and other account ids, serial numbers, Wi-Fi names, tokens and passwords. It knows patterns, so something a game writes in a form of its own can remain: look through the text before you post it.
 - **Save Log** saves the full report: on the headset to `~/Downloads`, on a phone or PC as a download.
 - **Open Launch Log** shows the log of that session. FrameLoad keeps a copy, because the next start erases it.
-- **Send to GitHub** (only once a token is set, see below) turns the report into a GitHub issue with one press.
+- **Send to GitHub** (only once a token is set, see below) shows you the whole text and turns it into a GitHub issue when you press **Send**.
 - **Don't Show for This Game** stops the window from opening by itself for that game. For all games, untick "Show what happened when a game crashes or is stopped" under **System → Freeze Guard**.
 
 ### Sending crash reports to GitHub
 
-For testing many games: with **Send to GitHub**, one press in the What happened window (or the Launch Log) files the game's report as an issue in FrameLoad's repository, to be worked through later.
+For testing many games: **Send to GitHub** in the What happened window (or the Launch Log) files the game's report as an issue in FrameLoad's repository, to be worked through later.
+- **You see everything first.** A window shows the repository and whether anybody can read it, whether the report becomes a new issue or a comment, and the title and the whole text exactly as they will be posted. Nothing is sent before you press **Send**. Look through the text: FrameLoad has taken out what it recognises as personal, but something a game writes in a form of its own can remain.
 - The report is the one Copy Log gives. It also has how the game was started, Steam's menu at the start (`dashboard.log`), your presses of Show and SteamVR's log of the game's OpenXR client.
 - If the same problem of the same game version already has an open issue, the report is added to it as a comment. Sending the same session twice does nothing.
 - If that issue was closed and the problem comes back, a new issue names the old one.
+- FrameLoad keeps the text you saw for 15 minutes. If it is older by the time you press Send, or the issue was closed meanwhile, nothing is sent and you see the new text first.
 
 GitHub needs a token for this, and FrameLoad comes with none. Create your own:
 1. On GitHub, open **Settings → Developer settings → Fine-grained tokens**.
@@ -634,6 +637,7 @@ Almost everything is set in the dashboard. FrameLoad keeps its settings in `~/.l
 | :--- | :--- | :--- |
 | `ui.skin` / `ui.daylight` | `"a"` / `"light"` | The look (`a`-`f`) and Daylight's mode (System → Appearance) |
 | `ui.close_on_vr_start` | `false` | Close FrameLoad's window when a VR game shows its first picture (System → Starting Games) |
+| `ui.first_steps` | not set | Whether the Library shows First Steps: `open` or `done`. Not set until you open the dashboard for the first time |
 | `keyboard.auto_trigger` | `true` | Open Steam's keyboard when a text field is selected (System → Steam Frame Virtual Keyboard) |
 | `mirrors.enabled` | `null` | Use the VR game mirror (System → Mirror Manager). `null` means you have not chosen: off, unless you had applied a mirror config of your own before this setting existed |
 | `app_sources.disabled` | `[]` | 2D app sources hidden from Browse (Browse → Sources → Show in Browse) |

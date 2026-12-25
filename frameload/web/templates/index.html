@@ -558,7 +558,7 @@
             <span id="github-reports-badge" class="badge">Off</span>
           </div>
           <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:12px; line-height:1.5;">
-            Adds <strong>Send to GitHub</strong> to What Happened and the Launch Log: one press turns the game's report into an issue (or a comment on the open issue of the same problem). Issues in a public repository can be read by anyone; the report leaves out what FrameLoad recognises: your home folder, user and host name, addresses, Steam ids, serial numbers and tokens. A game can write other things into its log, so look through Copy Log first when in doubt.
+            Adds <strong>Send to GitHub</strong> to What Happened and the Launch Log: it turns the game's report into an issue (or a comment on the open issue of the same problem). Issues in a public repository can be read by anyone; the report leaves out what FrameLoad recognises: your home folder, user and host name, addresses, Steam ids, serial numbers and tokens. A game can write other things into its log, so FrameLoad shows you the whole text first and sends it only when you press Send.
           </p>
           <label class="field-label" for="github-repo">Repository</label>
           <input type="text" id="github-repo" class="search-input github-field" style="border-radius:var(--radius-sm); padding-left:14px;" placeholder="Crypto90/frameload" autocomplete="off" spellcheck="false">
@@ -1252,7 +1252,7 @@
       <pre id="session-excerpt" class="job-log session-excerpt"></pre>
       <div class="session-actions">
         <button type="button" id="session-copy" class="btn-primary" onclick="copySessionReport(this)">Copy Log</button>
-        <button type="button" id="session-github" class="btn-secondary github-send" style="display:none;" onclick="sendSessionToGithub(this)">Send to GitHub</button>
+        <button type="button" id="session-github" class="btn-secondary github-send" style="display:none;" onclick="sendSessionToGithub()">Send to GitHub</button>
         <button type="button" class="btn-secondary" onclick="saveSessionReport()">Save Log</button>
         <button type="button" class="btn-secondary" onclick="openSessionLog()">Open Launch Log</button>
         <button type="button" id="session-mute" class="btn-secondary" onclick="toggleSessionMute()">Don't Show for This Game</button>
@@ -1270,9 +1270,31 @@
       <pre id="log-lines" class="job-log log-modal-lines" tabindex="0"></pre>
       <div class="session-actions">
         <button type="button" class="btn-secondary" onclick="copyLogReport(this)">Copy Log</button>
-        <button type="button" id="log-github" class="btn-secondary github-send" style="display:none;" onclick="sendLogToGithub(this)">Send to GitHub</button>
+        <button type="button" id="log-github" class="btn-secondary github-send" style="display:none;" onclick="sendLogToGithub()">Send to GitHub</button>
         <button type="button" id="log-save" class="btn-secondary" onclick="saveLogReport()">Save Log</button>
         <button type="button" class="btn-primary" data-back onclick="closeLogModal()">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Send to GitHub: where the report goes and its exact text, before anything is sent (sendToGithub in app.js).
+       It opens over What Happened and the Launch Log, so it comes after them. -->
+  <div id="github-modal" class="modal-backdrop">
+    <div class="modal-content" style="max-width:720px;" role="dialog" aria-modal="true" aria-labelledby="github-modal-title">
+      <h2 id="github-modal-title" style="font-size:1.25rem; font-weight:800; color:var(--text-strong); margin-bottom:12px;">Send to GitHub</h2>
+      <div id="github-facts" role="status"></div>
+      <div id="github-report">
+        <p class="github-look">FrameLoad has taken out what it recognises as personal. Look through the text before you send it: what a game writes in a form of its own can remain.</p>
+        <div id="github-report-named">
+          <h3 class="session-subhead">Title</h3>
+          <p id="github-report-title"></p>
+        </div>
+        <h3 class="session-subhead">Text</h3>
+        <pre id="github-report-text" class="job-log session-excerpt"></pre>
+      </div>
+      <div class="session-actions github-actions">
+        <button type="button" id="github-cancel" class="btn-secondary" data-back onclick="closeGithubDialog()">Don't Send</button>
+        <button type="button" id="github-post" class="btn-primary" onclick="postGithubReport()">Send</button>
       </div>
     </div>
   </div>
