@@ -11,42 +11,61 @@
     .pair-card { width: 100%; max-width: 420px; background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); padding: 28px; }
     .pair-card h1 { font-size: 1.3rem; margin-bottom: 8px; }
     .pair-card p { color: var(--text-muted); font-size: 0.9rem; line-height: 1.5; margin-bottom: 14px; }
-    .pair-card ol { color: var(--text-muted); font-size: 0.88rem; line-height: 1.6; margin: 0 0 18px 18px; }
-    #pairing-code { width: 100%; font-size: 1.9rem; letter-spacing: 0.4em; text-align: center; padding: 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); background: rgba(0, 0, 0, 0.4); color: #fff; font-family: ui-monospace, Menlo, Consolas, monospace; }
+    .pair-card label { display: block; line-height: 1.5; margin-bottom: 10px; }
+    #pairing-code { width: 100%; font-size: 1.9rem; letter-spacing: 0.25em; text-align: center; padding: 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); background: rgba(0, 0, 0, 0.4); color: #fff; font-family: ui-monospace, Menlo, Consolas, monospace; }
     #pairing-code:focus { outline: 2px solid var(--accent-cyan); }
     #pair-error { color: var(--danger-text); font-size: 0.85rem; min-height: 1.3em; margin: 10px 0; }
-    .pair-card button { width: 100%; justify-content: center; padding: 12px; }
+    .pair-card button { width: 100%; justify-content: center; padding: 12px; margin-bottom: 18px; }
+    @media (max-width: 480px) { .pair-wrap { align-items: flex-start; padding: 12px; } .pair-card { padding: 18px; } }
   </style>
 </head>
 <body>
   <main class="pair-wrap">
     <form class="pair-card" id="pair-form" autocomplete="off">
       <h1>Connect this device to FrameLoad</h1>
-      <p>For safety, another device has to be approved once from the headset. After that it has full control of FrameLoad and can also install and start programs on the headset.</p>
-      <p>The connection is not encrypted. Connect only on a network you trust, such as your Wi-Fi at home. A device that was not used for 90 days has to be connected again.</p>
-      <ol>
-        <li>In the headset, open FrameLoad &rarr; <strong>System</strong>.</li>
-        <li>Under <strong>Phone &amp; PC Access</strong>, press <strong>Show Pairing Code</strong>.</li>
-        <li>Enter the six digits here.</li>
-      </ol>
-      <label for="pairing-code" style="display:block; font-size:0.85rem; font-weight:600; margin-bottom:8px;">Pairing code</label>
-      <input id="pairing-code" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autofocus>
+      <label for="pairing-code">In the headset, open FrameLoad &rarr; <strong>System</strong> &rarr; <strong>Phone &amp; PC Access</strong> and press <strong>Show Pairing Code</strong>. Type the six digits here:</label>
+      <input id="pairing-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{3} ?[0-9]{3}" maxlength="7" required autofocus>
       <div id="pair-error" role="alert"></div>
       <button type="submit" class="btn-primary" id="pair-submit">Connect</button>
+      <p>For safety, another device has to be approved once from the headset. After that it has full control of FrameLoad and can also install and start programs on the headset.</p>
+      <p>The connection is not encrypted. Connect only on a network you trust, such as your Wi-Fi at home. A device that was not used for 90 days has to be connected again.</p>
     </form>
   </main>
   <script>
+    const field = document.getElementById("pairing-code");
+    const digits = () => field.value.replace(/\D/g, "").slice(0, 6);
+    let sending = false, last = "";
+
+    // What this device is called in the headset's list.
+    function deviceName() {
+      const ua = navigator.userAgent;
+      if (/iPhone/.test(ua)) return "iPhone";
+      if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return "iPad";
+      if (/Android/.test(ua)) return /Mobile/.test(ua) ? "Android phone" : "Android tablet";
+      const known = [[/Windows/, "Windows PC"], [/Macintosh/, "Mac"], [/CrOS/, "Chromebook"], [/Linux/, "Linux PC"]].find(([mark]) => mark.test(ua));
+      return known ? known[1] : navigator.platform || "Device";
+    }
+
+    // "123 456", as the headset shows it. The sixth digit sends it, once: a wrong code is not sent again by itself.
+    field.addEventListener("input", (event) => {
+      const code = digits();
+      if (!event.inputType || !event.inputType.startsWith("delete")) field.value = code.replace(/^(\d{3})(\d)/, "$1 $2");
+      if (code.length === 6 && code !== last) document.getElementById("pair-form").requestSubmit();
+    });
+
     document.getElementById("pair-form").addEventListener("submit", async (event) => {
       event.preventDefault();
+      if (sending) return;
       const error = document.getElementById("pair-error");
       const button = document.getElementById("pair-submit");
       error.textContent = "";
-      button.disabled = true;
+      button.disabled = sending = true;
+      last = digits();
       try {
         const res = await fetch("/api/pair", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code: document.getElementById("pairing-code").value.trim(), label: navigator.platform || "Device" })
+          body: JSON.stringify({ code: last, label: deviceName() })
         });
         if (res.ok) {
           location.replace("/");
@@ -54,10 +73,11 @@
         }
         const data = await res.json().catch(() => ({}));
         error.textContent = data.error || "Could not connect.";
+        field.select();  // the next digit begins the new code
       } catch (e) {
-        error.textContent = "Could not reach the headset.";
+        error.textContent = "Could not reach the headset. Press Connect to try again.";
       } finally {
-        button.disabled = false;
+        button.disabled = sending = false;
       }
     });
   </script>

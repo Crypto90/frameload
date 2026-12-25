@@ -509,12 +509,12 @@ class TestAccess(TempCase):
         for _ in range(access.MAX_ATTEMPTS + 60):
             self.assertIsNone(access.redeem(wrong, address="192.168.1.66"))
         self.assertIsNone(access.redeem(code, address="192.168.1.66"))
-        self.assertEqual(access.code_state(), {"active": True, "withdrawn": "", "refused": ["192.168.1.66"]})
+        self.assertEqual(access.code_state(), {"active": True, "withdrawn": "", "used": "", "refused": ["192.168.1.66"]})
         self.assertTrue(access.redeem(code, "Phone", "192.168.1.20"))
         self.assertFalse(access.code_state()["active"])  # used
 
         code = access.new_code()["code"]
-        self.assertEqual(access.code_state(), {"active": True, "withdrawn": "", "refused": []})
+        self.assertEqual(access.code_state(), {"active": True, "withdrawn": "", "used": "", "refused": []})
         wrong = "000000" if code != "000000" else "111111"
         for n in range(access.MAX_ATTEMPTS_ALL):  # from everywhere: guessing
             self.assertTrue(access.code_state()["active"])

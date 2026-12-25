@@ -1173,6 +1173,53 @@ const checks = {
     assert.equal(queued, 0);
     assert.match((await toasts(page)).map((t) => t[1]).join(), /Not enough free space for Test Title 000\. It needs about .* free/);
   },
+  async "the pairing page sends the code with its sixth digit"(open) {
+    const page = await open({ look: "a" });
+    const sent = [];
+    let gone = false;
+    await page.route("**/api/pair", (route) => {
+      const { code, label } = route.request().postDataJSON();
+      sent.push(code);
+      assert.equal(label, "Linux PC");
+      if (gone) return route.abort();
+      return code === "123456" ? route.fulfill({ json: { success: true } }) : route.fulfill({ status: 403, json: { error: "That code is wrong." } });
+    });
+    const html = require("fs").readFileSync(require("path").join(__dirname, "../frameload/web/templates/pair.html"), "utf8");
+    await page.route(url, (route) => route.fulfill({ contentType: "text/html", body: html }));
+    await page.goto(url);
+    const said = (text) => page.waitForFunction((t) => document.getElementById("pair-error").textContent.includes(t), text);
+    await page.focus("#pairing-code");
+    await page.keyboard.type("99999");
+    assert.deepEqual(sent, []);
+    await page.keyboard.type("9");
+    await said("wrong");
+    assert.equal(await page.inputValue("#pairing-code"), "999 999");
+    gone = true;
+    await page.keyboard.type("123456");  // over the wrong one
+    await said("Press Connect");
+    gone = false;
+    await Promise.all([page.waitForNavigation(), page.click("#pair-submit")]);
+    await page.fill("#pairing-code", "123 456");  // pasted as the headset shows it
+    await page.waitForNavigation();
+    assert.deepEqual(sent, ["999999", "123456", "123456", "123456"]);
+  },
+  async "the headset shows the code in two halves and who came in with it"(open) {
+    const page = await open({ look: "a", tab: "system", clock: true });
+    let used = "";
+    await page.route("**/api/access/code", (route) => route.fulfill({ json: route.request().method() === "GET"
+      ? { active: !used, withdrawn: "", used, refused: [] } : { code: "012345", expires_in: 300 } }));
+    await change(page, "/api/access/devices", (d) => {
+      Object.assign(d, { addresses: [{ ip: "192.0.2.7", url: "http://192.0.2.7:5050" }], name_url: "http://frame.local:5050" });
+    });
+    await page.evaluate(() => loadAccess());
+    assert.match(await page.innerText("#access-address"), /most devices find it too: http:\/\/frame\.local:5050\./);
+    await page.evaluate(() => showPairingCode());
+    assert.equal(await page.textContent("#access-code"), "012 345");
+    used = "Tom's <b>phone</b>";
+    await page.clock.runFor(4000);
+    await until(page, () => /Connected: Tom's <b>phone<\/b>\./.test(document.getElementById("toast-container").textContent));
+    assert.equal(await page.isVisible("#access-code-box"), false);
+  },
   async "a second pairing code outlives the first one's end"(open) {
     const page = await open({ look: "a", tab: "system", clock: true });
     let n = 0;

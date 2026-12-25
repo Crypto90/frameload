@@ -35,8 +35,10 @@ SESSION_DAYS = 90
 SEEN_EVERY = 3600      # a device's last use is written at most this often (seconds)
 
 _lock = threading.Lock()
-# "wrong": address -> its wrong tries for this code; "withdrawn": the address of the last one when that ended the code
-_code: Dict[str, Any] = {"value": "", "expires": 0.0, "wrong": {}, "withdrawn": ""}
+# "wrong": address -> its wrong tries for this code; "withdrawn": the address of the last one when that ended the code;
+# "used": what the device that was let in with it is called
+_code: Dict[str, Any] = {"value": "", "expires": 0.0, "wrong": {}, "withdrawn": "", "used": ""}
+MDNS_SOCKET = "/run/avahi-daemon/socket"  # there while avahi answers for <this machine>.local
 
 
 def is_loopback(address: str) -> bool:
@@ -71,14 +73,15 @@ def _save(devices: List[Dict[str, Any]]) -> None:
 def new_code() -> Dict[str, Any]:
     """A fresh pairing code, shown on the headset. Replaces any earlier one."""
     with _lock:
-        _code.update(value=f"{secrets.randbelow(1000000):06d}", expires=time.time() + CODE_TTL, wrong={}, withdrawn="")
+        _code.update(value=f"{secrets.randbelow(1000000):06d}", expires=time.time() + CODE_TTL, wrong={}, withdrawn="", used="")
         return {"code": _code["value"], "expires_in": CODE_TTL}
 
 
 def code_state() -> Dict[str, Any]:
-    """What the headset shows beside the code: whether it still works, and which devices entered wrong ones."""
+    """What the headset shows beside the code: whether it still works, which device used it, and which entered wrong ones."""
     with _lock:
         return {"active": bool(_code["value"]) and time.time() <= _code["expires"], "withdrawn": _code["withdrawn"],
+                "used": _code["used"],
                 "refused": [address for address, tries in _code["wrong"].items() if tries >= MAX_ATTEMPTS]}
 
 
@@ -97,10 +100,11 @@ def redeem(code: str, label: str = "", address: str = "") -> Optional[str]:
         token = secrets.token_urlsafe(32)
         now = time.time()
         devices = [d for d in _load() if not _expired(d)]
-        devices.append({"id": secrets.token_hex(6), "token_sha256": _digest(token), "label": (label or "Device")[:60],
+        label = " ".join(label.split())[:60] or "Device"
+        devices.append({"id": secrets.token_hex(6), "token_sha256": _digest(token), "label": label,
                         "created": now, "last_seen": now, "address": address})
         _save(devices[-MAX_DEVICES:])
-        _code.update(value="", expires=0.0)
+        _code.update(value="", expires=0.0, used=label)
         return token
 
 
@@ -202,6 +206,12 @@ def lan_addresses() -> List[Dict[str, str]]:
             pass
     found.sort(key=lambda a: 0 if a["interface"].startswith(("wl", "wifi")) else 1)
     return found
+
+
+def easy_name() -> str:
+    """<this machine>.local, which is easier to type than an address; '' when nothing here answers for that name."""
+    name = host_name(socket.gethostname().split(".")[0])
+    return f"{name}.local" if name and name != "localhost" and os.path.exists(MDNS_SOCKET) else ""
 
 
 def revoke(device_id: str = "") -> int:

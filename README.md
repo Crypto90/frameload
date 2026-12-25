@@ -443,7 +443,7 @@ Some apps verify their own signing certificate when they start. Porting has to r
 ### Opening the dashboard from another device
 
 Requests from the headset itself are trusted. Every other device must be paired once:
-- The six-digit code is shown in the headset under **System → Phone & PC Access**.
+- Open the address that **System → Phone & PC Access** shows in the headset, or `http://<name of the headset>.local:5050` where it shows that too. Press **Show Pairing Code** in the headset and type the six digits on the device: it connects with the last one. The headset then says which device came in.
 - A code is valid for five minutes and works once. A device that enters five wrong codes has to wait for the next one, while other devices can still use it; after 50 wrong codes from all devices together the code is withdrawn. The headset shows which addresses they came from.
 - **Pair only devices you trust:** a paired device has full control of FrameLoad, installing and starting programs included. Only someone at the headset can create codes, remove paired devices, change app sources, allow host names, and turn on the VR game mirror or give it a config (every paired device can turn it off).
 - The connection is not encrypted (plain http). Use it only on a network you trust, such as your Wi-Fi at home.

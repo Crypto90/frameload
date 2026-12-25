@@ -215,6 +215,25 @@ class TestErrors(ServerCase):
                 self.assertEqual(self.request("POST", "/api/pair", body={"code": code}, address=f"127.0.1.{len(str(code)) + 1}")[0],
                                  403, repr(code))
 
+    def test_the_headset_hears_which_device_used_the_code(self):
+        code = access.new_code()["code"]
+        self.assertEqual(json.loads(self.request("GET", "/api/access/code")[2])["used"], "")
+        body = {"code": code, "label": "  Marlene's\n<b>phone</b> "}
+        self.assertEqual(self.request("POST", "/api/pair", body=body, address="127.0.0.2")[0], 200)
+        state = json.loads(self.request("GET", "/api/access/code")[2])
+        self.assertEqual((state["active"], state["used"]), (False, "Marlene's <b>phone</b>"))
+        access.new_code()
+        self.assertEqual(json.loads(self.request("GET", "/api/access/code")[2])["used"], "")
+
+    def test_the_name_is_offered_only_where_something_answers_for_it(self):
+        there = os.path.join(self.tmp, "socket")
+        open(there, "w").close()
+        for host, socket_file, wanted in (("SteamFrame", there, "http://steamframe.local:"), ("frame.lan", there, "http://frame.local:"),
+                                          ("SteamFrame", there + "-not", ""), ("localhost", there, ""), ("bad name", there, "")):
+            with patch.object(access, "MDNS_SOCKET", socket_file), patch.object(access.socket, "gethostname", return_value=host):
+                url = json.loads(self.request("GET", "/api/access/devices")[2])["name_url"]
+            self.assertTrue(url.startswith(wanted) if wanted else url == "", (host, url))
+
     def test_a_full_drive_does_not_use_up_the_code(self):
         code = access.new_code()["code"]
         with patch.object(access, "write_json", side_effect=OSError(28, "No space left on device")):

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Changed
+- **Connecting a phone or PC takes less typing.** The page on the device has the field for the code at the top and connects with the sixth digit. The headset shows the code in two halves (123 456) and says which device came in. The list names it as iPhone, Android phone or Windows PC instead of "Linux armv81". Where your headset answers to its name, System > Phone & PC Access also shows an address like `http://steamframe.local:5050`.
+
+---
+
 ## [v1.6.2] - 2026-12-23
 
 ### Security

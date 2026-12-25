@@ -5123,6 +5123,7 @@ async function loadAccess() {
         ? "You are connected from another device. New devices are approved on the headset."
         : urls.length
           ? `On your phone or PC, open <strong class="access-url">${urls.map(escapeHtml).join("</strong> or <strong class=\"access-url\">")}</strong> in a browser on the same network.`
+            + (data.name_url ? ` Easier to type, and most devices find it too: <strong class="access-url">${escapeHtml(data.name_url)}</strong>.` : "")
           : "This headset is not connected to a network right now. Connect it to Wi-Fi to open FrameLoad from another device.";
     }
     list.innerHTML = (data.devices || []).length
@@ -5142,7 +5143,7 @@ async function showPairingCode() {
   try {
     const res = await apiPost("/api/access/code");
     const until = Date.now() + res.expires_in * 1000;
-    document.getElementById("access-code").textContent = res.code;
+    document.getElementById("access-code").textContent = res.code.replace(/^(\d{3})(\d{3})$/, "$1 $2");  // easier to keep in mind
     document.getElementById("access-code-note").textContent = "Enter this code on the other device. It works once.";
     document.getElementById("access-code-box").style.display = "block";
     clearInterval(state.accessTimer);  // the code before this one: its end must not hide the new one
@@ -5186,6 +5187,7 @@ async function watchPairingCode() {
     note.textContent = `Too many wrong codes were entered, the last one from ${code.withdrawn}, so this code no longer works. If that was not you, someone on your network is trying to get in. Press Show Pairing Code for a new one.`;
   } else {
     document.getElementById("access-code-box").style.display = "none";
+    if (code.used) showToast(`Connected: ${code.used}. It is in the list now.`, "success");
   }
   loadAccess();
 }

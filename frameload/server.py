@@ -472,8 +472,9 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 return
             self.send_json(access.code_state())
         elif path == "/api/access/devices":
-            port = self.server.server_address[1]
+            port, name = self.server.server_address[1], access.easy_name()
             self.send_json({"devices": access.devices(), "local": self.client_is_local(), "port": port,
+                            "name_url": f"http://{name}:{port}" if name else "",
                             "addresses": [dict(a, url=f"http://{a['ip']}:{port}") for a in access.lan_addresses()]})
         elif path == "/api/files":
             try:
