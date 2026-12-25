@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **Connecting a phone or PC takes less typing.** The page on the device has the field for the code at the top and connects with the sixth digit. The headset shows the code in two halves (123 456) and says which device came in. The list names it as iPhone, Android phone or Windows PC instead of "Linux armv81". Where your headset answers to its name, System > Phone & PC Access also shows an address like `http://steamframe.local:5050`.
 
+### Fixed
+- **Send to GitHub** works again when the repository was renamed or moved, and no longer adds a report to a different issue when the one about your problem was moved away.
+- When the connection breaks while a report is sent to GitHub, FrameLoad says that the report may be there all the same, and sending it again does not post it twice. It also says when GitHub was asked too often, instead of blaming your token.
+- The headset's name works as an address (`http://steamframe.local:5050`) also when your router adds a domain to it, and right after you renamed the headset.
+
 ---
 
 ## [v1.6.2] - 2026-12-23

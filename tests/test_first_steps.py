@@ -90,12 +90,12 @@ class FirstStepsCase(unittest.TestCase):
         except FileNotFoundError:
             return None
 
-    def step(self, name, local=True):
-        return next(s for s in first_steps.look(local)["steps"] if s["id"] == name)
+    def step(self, name):
+        return next(s for s in first_steps.look()["steps"] if s["id"] == name)
 
     def tools_known(self):
         """Until FramePort has answered beside the request."""
-        first_steps.look(True)
+        first_steps.look()
         for _ in range(200):
             if not first_steps._tools["asking"]:
                 return
@@ -110,11 +110,11 @@ class FirstStepsCase(unittest.TestCase):
 class TestWhoSeesThem(FirstStepsCase):
     def test_somebody_new_does_until_they_are_done(self):
         self.assertFalse(first_steps.is_done())
-        self.assertTrue(first_steps.look(True)["shown"])
+        self.assertTrue(first_steps.look()["shown"])
         self.assertEqual(self.saved(), "open")
         self.game()  # installing something does not make it go
         self.restart()
-        self.assertTrue(first_steps.look(True)["shown"])
+        self.assertTrue(first_steps.look()["shown"])
 
     def test_nobody_who_was_here_before(self):
         away = "/run/media/deck/card/quest-frame/com.studio.alpha/launch.sh"
@@ -134,7 +134,7 @@ class TestWhoSeesThem(FirstStepsCase):
             with self.subTest(what):
                 self.setUp()
                 leave()
-                self.assertEqual(first_steps.look(True), {"shown": False})
+                self.assertEqual(first_steps.look(), {"shown": False})
                 self.assertEqual(self.saved(), "done")
                 self.assertTrue(first_steps.is_done())
                 self.doCleanups()
@@ -144,7 +144,7 @@ class TestWhoSeesThem(FirstStepsCase):
         self.write("data/locks/(backups)")
         self.write("steam_shortcuts.json", json.dumps({"/home/deck/frameload/run.sh": {"title": "FrameLoad"}}))
         self.tiles.add("/home/deck/frameload/run.sh")
-        self.assertTrue(first_steps.look(True)["shown"])
+        self.assertTrue(first_steps.look()["shown"])
 
     def test_a_library_that_cannot_be_read_decides_nothing(self):
         real = os.listdir
@@ -154,16 +154,16 @@ class TestWhoSeesThem(FirstStepsCase):
                 raise PermissionError(errno.EACCES, "Permission denied", path)
             return real(path)
         with patch.object(first_steps.os, "listdir", listdir):
-            self.assertEqual(first_steps.look(True), {"shown": False})
+            self.assertEqual(first_steps.look(), {"shown": False})
             self.assertIsNone(self.saved())
             self.assertFalse(first_steps.is_done())  # asked again at the next visit
-        self.assertTrue(first_steps.look(True)["shown"])
+        self.assertTrue(first_steps.look()["shown"])
 
     def test_a_library_moved_to_a_card_that_is_out_decides_nothing(self):
         Config.get()
         os.rmdir(self.games)
         os.symlink("/run/media/deck/not-there", self.games)
-        self.assertEqual(first_steps.look(True), {"shown": False})
+        self.assertEqual(first_steps.look(), {"shown": False})
         self.assertIsNone(self.saved())
 
     def test_podman_is_never_waited_for(self):
@@ -172,23 +172,23 @@ class TestWhoSeesThem(FirstStepsCase):
         def run(cmd, **kwargs):
             raise AssertionError(f"{cmd} was started")
         with patch.object(subprocess, "run", run), patch.object(subprocess, "Popen", run):
-            self.assertEqual(first_steps.look(True), {"shown": False})
+            self.assertEqual(first_steps.look(), {"shown": False})
             first_steps.show(True)
-            self.assertTrue(first_steps.look(True)["shown"])
+            self.assertTrue(first_steps.look()["shown"])
 
     def test_hidden_stays_hidden_and_can_be_brought_back(self):
-        first_steps.look(True)
+        first_steps.look()
         first_steps.show(False)
         self.restart()
-        self.assertEqual(first_steps.look(True), {"shown": False})
+        self.assertEqual(first_steps.look(), {"shown": False})
         first_steps.show(True)
-        self.assertTrue(first_steps.look(True)["shown"])
+        self.assertTrue(first_steps.look()["shown"])
 
     def test_on_a_full_drive_hide_holds_and_is_saved_later(self):
-        first_steps.look(True)
+        first_steps.look()
         with self.full_drive():
             first_steps.show(False)
-            self.assertEqual(first_steps.look(True), {"shown": False})
+            self.assertEqual(first_steps.look(), {"shown": False})
             Config.get().load()  # as the server does for a host name it does not know
             self.assertTrue(first_steps.is_done())
         self.assertEqual(self.saved(), "open")
@@ -198,20 +198,20 @@ class TestWhoSeesThem(FirstStepsCase):
     def test_a_full_drive_at_the_first_look_does_not_ask_twice(self):
         self.game()
         with self.full_drive():
-            self.assertEqual(first_steps.look(True), {"shown": False})
+            self.assertEqual(first_steps.look(), {"shown": False})
             shutil.rmtree(os.path.join(self.games, "org.apps.notes"))
-            self.assertEqual(first_steps.look(True), {"shown": False})
+            self.assertEqual(first_steps.look(), {"shown": False})
 
     def test_when_all_is_done_it_says_so_once(self):
-        first_steps.look(True)
+        first_steps.look()
         self.game(played=5)
         self.cli = ["frameport"]
         self.tools_known()
-        last = first_steps.look(True)
+        last = first_steps.look()
         self.assertTrue(last["finished"])
         self.assertEqual({s["id"]: s["state"] for s in last["steps"]},
                          {"headset": "done", "install": "done", "tools": "done", "steam": "done", "start": "done", "devices": "optional"})
-        self.assertEqual(first_steps.look(True), {"shown": False})
+        self.assertEqual(first_steps.look(), {"shown": False})
         self.assertEqual(self.saved(), "done")
 
 
@@ -265,21 +265,18 @@ class TestTheSteps(FirstStepsCase):
         self.assertEqual(self.step("tools")["state"], "todo")
         self.assertEqual(len(self.asked), 1)  # a no is good for a while
         self.job, self.tools = {"kind": "setup", "progress": 99}, {"installed": True, "tools_ready": True}
-        first_steps.look(True)
+        first_steps.look()
         self.job = None
         self.tools_known()
         self.assertEqual(self.step("tools")["state"], "done")
 
     def test_a_game_that_waits_for_steam(self):
-        first_steps.look(True)
+        first_steps.look()
         self.game()
         self.steam = dict(STEAM, pending=["Notes"], can_restart=True)
         step = self.step("steam")
         self.assertEqual((step["state"], step["restart"], step["whole"]), ("todo", True, True))
         self.assertTrue(step["text"].startswith("Notes is not in your Steam library yet."))
-        step = self.step("steam", local=False)  # Steam is restarted at the headset
-        self.assertFalse(step["restart"])
-        self.assertIn("at the headset", step["text"])
         self.steam = dict(STEAM, pending=["Notes", "Radio", "Alpha"], removed=["Beta"])
         step = self.step("steam")
         self.assertEqual((step["restart"], step["whole"]), (False, False))
@@ -341,7 +338,7 @@ class TestTheServer(FirstStepsCase):
             self.assertEqual(self.ask("/api/first-steps")[0], 401)
             with patch.object(FrameLoadApiHandler, "authorized", lambda handler: True):
                 steps = {s["id"]: s for s in self.ask("/api/first-steps")[1]["steps"]}
-        self.assertFalse(steps["steam"]["restart"])
+        self.assertTrue(steps["steam"]["restart"])  # as the banner has it there
 
 
 if __name__ == "__main__":

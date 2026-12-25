@@ -528,7 +528,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 print(f"[FrameLoad] Error listing installed games: {e}")
                 self.send_json({"games": [], "error": str(e)})
         elif path == "/api/first-steps":
-            self.send_json(first_steps.look(self.client_is_local()))
+            self.send_json(first_steps.look())
         elif path.startswith("/api/installed/artwork/"):
             raw_pkg = path.replace("/api/installed/artwork/", "").strip()
             if "?" in raw_pkg:
@@ -1075,7 +1075,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 self.send_json({"error": "show must be true or false"}, status=HTTPStatus.BAD_REQUEST)
                 return
             first_steps.show(body["show"])
-            self.send_json(first_steps.look(self.client_is_local()))
+            self.send_json(first_steps.look())
         elif path == "/api/artwork/settings":
             with Config.lock:
                 cfg = Config.get()

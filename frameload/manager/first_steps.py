@@ -91,12 +91,12 @@ def _is_open() -> bool:
     return choice == "open"
 
 
-def look(local: bool) -> Dict[str, Any]:
-    """What the card shows. local: at the headset itself, where Steam is restarted and devices are paired."""
+def look() -> Dict[str, Any]:
+    """What the card shows."""
     if not _is_open():
         return {"shown": False}
     games = installed_games()
-    steps = [_headset(), _install(games), _porting_tools(), _steam(games, local), _start(games), _devices()]
+    steps = [_headset(), _install(games), _porting_tools(), _steam(games), _start(games), _devices()]
     finished = all(step["state"] in ("done", "optional") for step in steps)
     if finished:
         _keep("done")  # the page that asked says so once
@@ -170,7 +170,7 @@ def _ask_frameport() -> None:
             _tools.update(ready=ready, asked=time.monotonic(), asking=False)
 
 
-def _steam(games: List[Dict[str, Any]], local: bool) -> Dict[str, Any]:
+def _steam(games: List[Dict[str, Any]]) -> Dict[str, Any]:
     if not games:
         return _step("steam", "todo", "After an install, Steam shows the new game only when it was restarted.")
     status = steam_session.status()
@@ -178,13 +178,10 @@ def _steam(games: List[Dict[str, Any]], local: bool) -> Dict[str, Any]:
     if not new:
         return _step("steam", "done", "No new game is waiting for Steam to restart.")
     names = new[0] if len(new) == 1 else f"{new[0]} and {len(new) - 1} more"
-    if not local:
-        how = "Restart Steam at the headset."
-    else:
-        how = "Steam shows new games after a restart." if status["can_restart"] else "Quit Steam and start it again."
+    how = "Steam shows new games after a restart." if status["can_restart"] else "Quit Steam and start it again."
     return _step("steam", "todo", f"{names} {'is' if len(new) == 1 else 'are'} not in your Steam library yet. {how} "
                                   "FrameLoad can start games without it.",
-                 restart=local and status["can_restart"],
+                 restart=status["can_restart"],
                  # The banner above the page has nothing to add to this.
                  whole=not status["removed"] and not status["damaged_accounts"])
 
