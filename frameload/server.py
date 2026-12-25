@@ -130,7 +130,7 @@ def is_trusted_host(host_header: str) -> bool:
     if _local_names is None:
         node = socket.gethostname().lower()
         _local_names = frozenset({"localhost", node, f"{node}.local", socket.getfqdn().lower()})
-    if host in _local_names:
+    if host in _local_names or host == access.local_name():
         return True
     # Names the owner added with `frameload allow-host`. That command writes the file itself when it cannot reach this
     # server, so the file is read again here (only for names that are not this machine's own).

@@ -100,7 +100,7 @@ def redeem(code: str, label: str = "", address: str = "") -> Optional[str]:
         token = secrets.token_urlsafe(32)
         now = time.time()
         devices = [d for d in _load() if not _expired(d)]
-        label = " ".join(label.split())[:60] or "Device"
+        label = " ".join("".join(c if c.isprintable() else " " for c in label).split())[:60] or "Device"
         devices.append({"id": secrets.token_hex(6), "token_sha256": _digest(token), "label": label,
                         "created": now, "last_seen": now, "address": address})
         _save(devices[-MAX_DEVICES:])
@@ -208,10 +208,15 @@ def lan_addresses() -> List[Dict[str, str]]:
     return found
 
 
-def easy_name() -> str:
-    """<this machine>.local, which is easier to type than an address; '' when nothing here answers for that name."""
+def local_name() -> str:
+    """<this machine>.local as avahi answers for it: without the network's domain, and with the name it has now."""
     name = host_name(socket.gethostname().split(".")[0])
-    return f"{name}.local" if name and name != "localhost" and os.path.exists(MDNS_SOCKET) else ""
+    return f"{name}.local" if name and name != "localhost" else ""
+
+
+def easy_name() -> str:
+    """local_name(), which is easier to type than an address; '' when nothing here answers for it."""
+    return local_name() if os.path.exists(MDNS_SOCKET) else ""
 
 
 def revoke(device_id: str = "") -> int:

@@ -4285,7 +4285,8 @@ function openSystemCard(id) {
   goToTab("system");
   const control = document.getElementById(id);
   if (!control) return;
-  const show = () => control.closest(".sys-card").scrollIntoView({ block: "center" });
+  const card = control.closest(".sys-card");  // one that is too long for the window (the self-test's list) from its beginning
+  const show = () => card.scrollIntoView({ block: card.offsetHeight > innerHeight * 0.75 ? "start" : "center" });
   show();
   const loading = new ResizeObserver(show);  // the cards above it still load and push it down
   loading.observe(document.getElementById("tab-system"));

@@ -12,6 +12,7 @@
     .pair-card h1 { font-size: 1.3rem; margin-bottom: 8px; }
     .pair-card p { color: var(--text-muted); font-size: 0.9rem; line-height: 1.5; margin-bottom: 14px; }
     .pair-card label { display: block; line-height: 1.5; margin-bottom: 10px; }
+    .pair-card .pair-warning { font-size: 0.82rem; margin-bottom: 10px; }
     #pairing-code { width: 100%; font-size: 1.9rem; letter-spacing: 0.25em; text-align: center; padding: 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); background: rgba(0, 0, 0, 0.4); color: #fff; font-family: ui-monospace, Menlo, Consolas, monospace; }
     #pairing-code:focus { outline: 2px solid var(--accent-cyan); }
     #pair-error { color: var(--danger-text); font-size: 0.85rem; min-height: 1.3em; margin: 10px 0; }
@@ -24,6 +25,7 @@
     <form class="pair-card" id="pair-form" autocomplete="off">
       <h1>Connect this device to FrameLoad</h1>
       <label for="pairing-code">In the headset, open FrameLoad &rarr; <strong>System</strong> &rarr; <strong>Phone &amp; PC Access</strong> and press <strong>Show Pairing Code</strong>. Type the six digits here:</label>
+      <p class="pair-warning">This device then has full control of FrameLoad. The connection is not encrypted: connect only on a network you trust.</p>
       <input id="pairing-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{3} ?[0-9]{3}" maxlength="7" required autofocus>
       <div id="pair-error" role="alert"></div>
       <button type="submit" class="btn-primary" id="pair-submit">Connect</button>
@@ -46,11 +48,24 @@
       return known ? known[1] : navigator.platform || "Device";
     }
 
-    // "123 456", as the headset shows it. The sixth digit sends it, once: a wrong code is not sent again by itself.
+    // The sixth digit sends the code, once: a wrong one is not sent again by itself.
+    function sendWhenComplete() {
+      if (digits().length === 6 && digits() !== last) document.getElementById("pair-form").requestSubmit();
+    }
+
+    // "123 456", as the headset shows it. Not while a keyboard composes its text: it would type the digits twice.
     field.addEventListener("input", (event) => {
-      const code = digits();
-      if (!event.inputType || !event.inputType.startsWith("delete")) field.value = code.replace(/^(\d{3})(\d)/, "$1 $2");
-      if (code.length === 6 && code !== last) document.getElementById("pair-form").requestSubmit();
+      if (!event.isComposing && !(event.inputType || "").startsWith("delete")) field.value = digits().replace(/^(\d{3})(\d)/, "$1 $2");
+      sendWhenComplete();
+    });
+
+    // From a whole message only the code: the field takes no more than its first seven characters.
+    field.addEventListener("paste", (event) => {
+      const code = event.clipboardData.getData("text").match(/(?:^|[^\d.])(\d{3})[ -]?(\d{3})(?![\d.]*\d)/);
+      if (!code) return;
+      event.preventDefault();
+      field.value = `${code[1]} ${code[2]}`;
+      sendWhenComplete();
     });
 
     document.getElementById("pair-form").addEventListener("submit", async (event) => {
@@ -73,12 +88,14 @@
         }
         const data = await res.json().catch(() => ({}));
         error.textContent = data.error || "Could not connect.";
-        field.select();  // the next digit begins the new code
+        if (digits() === last) field.select();  // the next digit begins the new code
       } catch (e) {
         error.textContent = "Could not reach the headset. Press Connect to try again.";
       } finally {
         button.disabled = sending = false;
       }
+      error.scrollIntoView({ block: "nearest" });  // from behind a phone's keyboard
+      sendWhenComplete();  // corrected while the wrong one was looked at
     });
   </script>
 </body>

@@ -7,7 +7,7 @@ The whole text of items 12, 41 and 44 of section 4a in [AGENTS.md](../../AGENTS.
 
 **Only loopback is trusted.** Any other client must hold a paired session (`system/access.py`). New API routes inherit this from `do_GET`/`do_POST`; do not add routes that bypass `authorized()`. A paired device has full control (both pairing screens say so), but only the headset (`client_is_local()`) changes app sources and trusted host names, lets devices in and out, and turns the VR game mirror on or gives it a config.
 
-Wrong pairing codes count per address (`MAX_ATTEMPTS`; `MAX_ATTEMPTS_ALL` withdraws the code), a session ends after `SESSION_DAYS` without use, and a record without `last_seen` (paired up to v1.6.1) starts its time at the next write. Both pairing screens say that the connection is plain http.
+Wrong pairing codes count per address (`MAX_ATTEMPTS`; `MAX_ATTEMPTS_ALL` withdraws the code), a session ends after `SESSION_DAYS` without use, and a record without `last_seen` (paired up to v1.6.1) starts its time at the next write. Both pairing screens say that the connection is plain http. On the device that stands above the field for the code, because the sixth digit connects it. A name that is offered as an address (`access.easy_name`) has to be one `is_trusted_host` takes: both ask `access.local_name()`, which is the name the headset has now, without the network's domain.
 
 There is no route that writes config.json as a whole, and `porting.frameport_command` is only set by hand in the file: never add either. A POST body that cannot be read answers 400, never counts as `{}`; a POST that acts on one game belongs under `/api/installed/` or in `ONE_GAME_ROUTES`, so `require_package()` refuses it without a package.
 
