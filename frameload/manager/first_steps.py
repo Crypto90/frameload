@@ -15,6 +15,7 @@ from .. import config
 from ..config import Config, SettingsNotSaved
 from ..installer import porting
 from ..system import access, steam_session
+from ..system.fsutil import is_valid_package
 from ..system.shortcuts import get_steam_users, tiles_there
 from ..system.steamos import lepton_status
 from . import sessions
@@ -72,6 +73,9 @@ def _was_here_before() -> bool:
         return True  # whatever is there, also a game whose record cannot be read
     if any("/quest-frame/" in path for path in {*tiles_there(), *steam_session.known_launchers()}):
         return True
+    # What fsutil.game_change (since v1.6.1) leaves of every game that was installed, moved or uninstalled, with a tile or not.
+    if any(is_valid_package(name) for name in _names(os.path.join(config.DATA_DIR, "locks"))):
+        return True
     return bool(_names(sessions.SESSION_DIR)) or any(name.endswith(".tar.gz") for name in _names(config.BACKUP_DIR))
 
 
@@ -126,7 +130,7 @@ def _install(games: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 def _porting_tools() -> Dict[str, Any]:
-    needed_for = "Only Quest games need them, 2D apps do not."
+    needed_for = "Quest games need them, most 2D apps do not."
     job = porting.PortingJobs.active()
     if job and job["kind"] != "port":
         with _lock:
