@@ -108,6 +108,7 @@ FrameLoad/
 │   │   ├── quality.py        # Automatic quality: resolution and refresh rate from how the last sessions went
 │   │   ├── migrate.py        # One-time upgrade of installs made by older versions (layout_version)
 │   │   ├── files.py          # File browser roots and uploads from paired devices
+│   │   ├── first_steps.py    # The checklist for somebody new at the top of the Library: who sees it, its steps
 │   │   ├── launchlog.py      # Reads launch.log (+ dashboard.log, .last_launch) and names known failures
 │   │   ├── launcher.py       # Play, Stop, Show; running containers
 │   │   ├── mods.py           # Beat Saber custom songs & mod manager, auto-folder & permissions

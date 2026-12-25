@@ -64,6 +64,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     # The dashboard's look (System > Appearance): a..f, and Daylight's light or dark version.
     # Also "close_on_vr_start" (System > Starting Games, off unless set): a VR game's launcher closes
     # FrameLoad's window when the game shows its first picture (system/steam_ui.py).
+    # And "first_steps" (not there until the dashboard was opened once): "open" while the Library shows its
+    # checklist for somebody new, then "done" (manager/first_steps.py).
     "ui": {"skin": "a", "daylight": "light"},
     # Where 2D apps come from (Browse > Sources): sources hidden from Browse, repositories the player
     # added ({id, name, url, fingerprint, added}) and the order of the source list.

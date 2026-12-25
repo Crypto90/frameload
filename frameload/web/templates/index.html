@@ -256,6 +256,9 @@
 
     <!-- 2. Installed Library Tab -->
     <section id="tab-library" class="tab-panel active">
+      <!-- The checklist for somebody new (renderFirstSteps in app.js) -->
+      <div id="first-steps" class="sys-card first-steps" hidden></div>
+
       <!-- 1-Click Game Updates Banner -->
       <div id="library-updates-banner" class="updates-banner" style="display:none;">
         <div class="updates-banner-info">
@@ -387,10 +390,11 @@
           </p>
           <div id="doctor-results"></div>
           <div style="display:flex; flex-wrap:wrap; gap:10px;">
-            <button class="btn-secondary compact" onclick="runDoctor()">Run Self-Test</button>
+            <button id="btn-run-doctor" class="btn-secondary compact" onclick="runDoctor()">Run Self-Test</button>
             <button class="btn-secondary compact" onclick="openAppLog()" title="What FrameLoad printed, and why it last stopped or restarted">FrameLoad Log</button>
             <a class="btn-secondary compact" href="/api/system/screenshot?take=1&amp;width=1280" target="_blank" rel="noopener" style="display:inline-flex; align-items:center; text-decoration:none;" title="A picture of what the headset shows right now">Headset Screenshot</a>
             <a class="btn-secondary compact" href="/live" target="_blank" rel="noopener" style="display:inline-flex; align-items:center; text-decoration:none;" title="Watch and hear what the headset shows, on a paired PC or phone">Live View</a>
+            <button class="btn-secondary compact" onclick="showFirstSteps()" title="The checklist for a new headset, at the top of the Library">Show First Steps</button>
           </div>
         </div>
 

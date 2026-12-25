@@ -3733,6 +3733,64 @@ html[data-remote="1"] .headset-only { display: none !important; }
 #play-live { display: inline-flex; align-items: center; text-decoration: none; }
 @media (prefers-reduced-motion: reduce) { .telemetry-chip.live-chip i { animation: none; } }
 
+/* First steps: the checklist for somebody new above the library (renderFirstSteps in app.js). A card like the ones under
+   System, so every look has its colours for it already. */
+.first-steps { margin-bottom: 24px; }
+.first-steps[hidden] { display: none; }
+.first-steps-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.first-steps-head h3 { font-size: 1.05rem; color: var(--accent-cyan); }
+.first-steps-head p { margin-top: 4px; font-size: 0.9rem; color: var(--text-muted); }
+.first-steps ol { list-style: none; counter-reset: first-step; margin-top: 10px; }
+.first-step {
+  counter-increment: first-step;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 14px;
+  min-height: 60px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border-subtle);
+}
+.first-step-mark {
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid rgb(var(--fg-rgb) / 0.3);
+  border-radius: 50%;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text);
+}
+.first-step-mark::before { content: counter(first-step); }
+.first-step.done .first-step-mark { border-color: var(--ok); color: var(--ok); }
+.first-step.done .first-step-mark::before { content: "\2713"; }
+.first-step.problem .first-step-mark { border-color: var(--danger); color: var(--danger-text); }
+.first-step.problem .first-step-mark::before { content: "!"; }
+.first-step.working .first-step-mark { border-color: rgb(var(--accent-rgb) / 0.25); border-top-color: var(--accent); animation: spin 0.9s linear infinite; }
+.first-step.working .first-step-mark::before { content: none; }
+.first-step-text { min-width: 0; line-height: 1.45; overflow-wrap: anywhere; }
+.first-step-text strong { font-weight: 600; color: var(--text-strong); }
+.first-step-text em { font-size: 0.8rem; font-style: normal; color: var(--text-muted); }
+.first-step-text p { font-size: 0.88rem; color: var(--text-muted); }
+.first-step.done { min-height: 44px; padding: 6px 0; }
+.first-step.done strong { margin-right: 6px; color: var(--text-muted); }
+.first-step.done p { display: inline; }
+.first-step-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
+.first-step-buttons button { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The list's own bar has nothing to sort while the card stands in for an empty library */
+.first-steps:not([hidden]) ~ .control-bar:has(+ #library-view:empty) { display: none; }
+.main-content:has(#tab-library.active > .says-steam) > #steam-banner { display: none !important; }
+@media (prefers-reduced-motion: reduce) { .first-step.working .first-step-mark { animation-duration: 3s; } }
+@media (max-width: 760px) {
+  .first-step { grid-template-columns: 28px minmax(0, 1fr); align-items: start; }
+  .first-step.done { padding: 10px 0; }
+  .first-step.done p { display: block; }
+  .first-step-buttons { grid-column: 2; justify-content: flex-start; }
+  .first-step-buttons:empty { display: none; }
+}
+
 /* ==========================================================================
    A phone, in every look
    ========================================================================== */

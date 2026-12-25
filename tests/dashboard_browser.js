@@ -81,12 +81,28 @@ async function mixedLibrary(page, newFrameLoad = true) {
   await answer(page, "/api/access/devices", { local: true, addresses: [], devices: [{ id: "a", label: "A phone", created: 5 }] });
 }
 
+// First steps (manager/first_steps.py): the server's answer with one step in every state, or changed by hand.
+const firstSteps = (states = {}, more = {}) => ({ shown: true, finished: false, ...more, steps: Object.entries({ headset: "problem", install: "done",
+  tools: "working", steam: "todo", start: "todo", devices: "optional", ...states }).map(([id, state]) => ({ id, state, text: `What ${id} says: ${state}.`,
+  ...(id === "steam" ? { restart: true, whole: true } : {}) })) });
+// A page that may have the card (server.serve_index marks it), on an empty library or this one.
+const newPlayer = async (page, steps, empty = true) => {
+  await page.route((u) => u.pathname === "/", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: (await response.text()).replace('id="first-steps"', 'id="first-steps" data-ask="1"') });
+  });
+  await answer(page, "/api/first-steps", steps);
+  if (empty) await answer(page, "/api/installed", { games: [] });
+};
+
 // Every tab and every dialog; what each function leaves open is closed before the next one.
 const later = (ms = 0) => `await new Promise((r) => setTimeout(r, ${ms}));`;
 const PLACES = {
   "a running game": `goToTab("library"); state.installed.find((g) => g.package === "${ALPHA}").is_running = true; state.play.dismissed.add("${ALPHA}");
     renderPortingJob({ id: "p", kind: "port", package: "${BETA}", status: "running", step: 0, progress: 43, steps: ["One"] }); renderInstalledGrid(); renderStopChip();`,
-  library: 'await loadInstalled(); goToTab("library")', catalog: 'goToTab("catalog")', sideload: 'goToTab("sideload")', downloads: 'goToTab("downloads")',
+  "first steps": `goToTab("library"); takeFirstSteps(${JSON.stringify(firstSteps())});`,
+  "first steps, all done": `goToTab("library"); takeFirstSteps(${JSON.stringify(firstSteps({}, { finished: true }))});`,
+  library: 'takeFirstSteps({}); await loadInstalled(); goToTab("library")', catalog: 'goToTab("catalog")', sideload: 'goToTab("sideload")', downloads: 'goToTab("downloads")',
   storage: `goToTab("storage"); document.querySelector('#storage-games-list [aria-checked="false"]').click(); toggleStorageMenu();`,
   system: 'goToTab("system"); await runDoctor(); await showPairingCode();',
   "game page": `openGameModal("${ALPHA}", "installed"); openModalMods();`, "page of a game that cannot run": `openGameModal("${GAMMA}", "installed")`,
@@ -135,7 +151,7 @@ const controlFaults = () => {
 async function contrastFaults(page) {
   await page.evaluate(() => scrollTo(0, 0));
   const measure = () => page.evaluate(() => Array.from(document.querySelectorAll(".badge, .download-state, .doctor-state, .temp-chip, .a-flag, .a-compat, .sp-pip, .c-row i, .e-chip, .f-pill, "
-    + ".tuning-micro-note, .storage-game-breakdown, .btn-danger, .btn-secondary, .btn-primary, .btn-kofi, .card-btn, .storage-backup-note, .storage-backup-text span, .storage-backup-text em, .storage-task-text span:not(.storage-task-bar), #inspect-meta, .job-result span, #access-code-note")).filter((el) => {
+    + ".tuning-micro-note, .storage-game-breakdown, .btn-danger, .btn-secondary, .btn-primary, .btn-kofi, .card-btn, .storage-backup-note, .storage-backup-text span, .storage-backup-text em, .storage-task-text span:not(.storage-task-bar), #inspect-meta, .job-result span, #access-code-note, .first-steps strong, .first-steps em, .first-steps p")).filter((el) => {
     const r = el.getBoundingClientRect(), top = gamepadNav.getActiveModal(), hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
     return el.innerText.trim() && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && !el.disabled && (!top || top.contains(el))
       && hit && (el.contains(hit) || hit.contains(el));  // on the screen, under nothing
@@ -458,7 +474,7 @@ const checks = {
     await page.addStyleTag({ content: atOnce });
     for (const mode of look === "f" ? ["light", "dark"] : ["light"]) {
       await page.evaluate(([l, m]) => applySkin(l, m), [look, mode]);
-      for (const name of ["library", "downloads", "storage", "system", "game page", "question", "sources"]) {
+      for (const name of ["first steps", "library", "downloads", "storage", "system", "game page", "question", "sources"]) {
         await page.setViewportSize({ width: 1280, height: 800 });
         await goTo(page, PLACES[name]);
         const height = await page.evaluate(() => Math.max(1500, document.documentElement.scrollHeight + 300));
@@ -938,6 +954,144 @@ const checks = {
     assert.match(await page.innerText("#library-view"), /Loading your library/);
     await until(page, () => state.storage.data && state.updates.app);
     assert.deepEqual(early.filter((p) => /storage|updates|doctor/.test(p)), []);
+  },
+  // --- first steps -----------------------------------------------------------------------------
+  async "first steps take the place of the empty library, in every look, until they are hidden"(open) {
+    let asked = 0, hidden = false;
+    const steps = firstSteps({ install: "todo", tools: "todo" });
+    const page = await open({ look: "a", before: (p) => newPlayer(p, (request) => {
+      if (request.method() === "POST") hidden = request.postDataJSON().show === false;
+      else asked++;
+      return hidden ? { shown: false } : steps;
+    }) });
+    const empty = () => page.evaluate(() => /library is empty/i.test(document.getElementById("tab-library").innerText));
+    for (const look of LOOKS) {
+      await wear(page, look);
+      assert.ok(await page.isVisible("#first-steps"), `look ${look}`);
+      assert.equal(await empty(), false, `look ${look}: said twice`);
+    }
+    await page.click("#first-steps >> text=Hide");
+    await page.waitForSelector("#first-steps", { state: "hidden" });
+    const before = asked;
+    for (const look of LOOKS) {
+      await wear(page, look);
+      assert.ok(await empty(), `look ${look}: nothing says what to do`);
+    }
+    await page.evaluate(async () => { pollNow(); await loadInstalled(); goToTab("storage"); goToTab("library"); });
+    await sleep(200);
+    assert.equal(asked, before);
+  },
+  async "first steps: an empty library is not called one before it is known"(open) {
+    let go, broken = false;
+    const known = new Promise((r) => { go = r; });
+    const before = async (p) => {
+      await newPlayer(p, {});
+      await p.route("**/api/first-steps", async (route) => { await known; await (broken ? route.fulfill({ status: 500, body: "x" }) : route.fulfill({ json: { shown: false } })); });
+    };
+    const page = await open({ look: "a", before });
+    await until(page, () => state.system);
+    assert.match(await page.innerText("#library-view"), /Loading your library/);
+    go();
+    await until(page, () => /library is empty/i.test(document.getElementById("library-view").innerText));
+    broken = true;
+    const other = await open({ look: "b", before });
+    await until(other, () => /library is empty/i.test(document.getElementById("library-view").innerText));
+  },
+  async "first steps are asked for only where the server marked the page"(open) {
+    const asked = [];
+    const watch = (p) => p.on("request", (r) => { if (r.url().endsWith("/api/first-steps")) asked.push(r.method()); });
+    await (await fetch(`${url}api/first-steps`)).json();  // the made-up library is played: nobody new
+    const page = await open({ look: "a", before: watch });
+    await page.evaluate(async () => { pollNow(); await loadInstalled(); });
+    assert.deepEqual(asked, []);
+    const none = await open({ look: "a", before: async (p) => { watch(p); await newPlayer(p, { shown: false }, false); } });
+    await until(none, () => !state.firstSteps.asking && !state.firstSteps.poll);
+    await none.evaluate(async () => { pollNow(); await loadInstalled(); });
+    assert.deepEqual(asked, ["GET"]);
+    assert.equal(await none.isVisible("#first-steps"), false);
+  },
+  async "first steps: a controller starts at what is to do and stays there"(open) {
+    let steps = firstSteps({ headset: "done", install: "todo", tools: "working" });
+    const page = await open({ look: "a", before: (p) => newPlayer(p, () => steps) });
+    const again = () => page.evaluate(() => runPoll(state.firstSteps.poll));
+    const pressed = () => page.evaluate(() => [gamepadNav.focusedElement.textContent, document.activeElement === gamepadNav.focusedElement]);
+    await until(page, () => state.firstSteps.data);
+    assert.match(await page.innerText("#first-steps"), /1 of 5 done/);
+    for (const look of LOOKS) {
+      await wear(page, look);
+      await page.evaluate(() => gamepadNav.mark(null));
+      await page.evaluate(() => pad.press(13));
+      assert.deepEqual(await pressed(), ["Install File", true], `look ${look}`);
+    }
+    await page.evaluate(() => { window.button = gamepadNav.focusedElement; });
+    steps = firstSteps({ headset: "done", install: "todo", tools: "problem" });  // another line has changed
+    await again();
+    assert.ok(await page.evaluate(() => window.button === gamepadNav.focusedElement && button.isConnected));
+    assert.equal(await page.evaluate(() => document.querySelectorAll('[data-nav-key="step:tools"] button').length), 1);
+    steps = firstSteps({ headset: "done", install: "done", tools: "problem" });  // this one is done: on to the next
+    await again();
+    assert.deepEqual(await pressed(), ["Set Up Now", true]);
+    await page.evaluate(() => { gamepadNav.setFocus(document.querySelector('[data-nav-key="tool-steps:hide"]')); });
+    steps = firstSteps({ headset: "done", install: "done", tools: "done" });
+    await again();
+    assert.deepEqual(await pressed(), ["Hide", true]);
+  },
+  async "first steps lead to where they are done"(open) {
+    const page = await open({ look: "d", before: async (p) => {
+      await mixedLibrary(p, false);
+      await newPlayer(p, firstSteps({ install: "todo" }), false);
+      await answer(p, "/api/steam/status", { restart_needed: true, can_restart: true, pending: ["Alpha Arena"] });
+    } });
+    await until(page, () => state.firstSteps.data);
+    const press = async (label) => {
+      await page.evaluate(() => goToTab("library"));
+      await page.click(`#first-steps >> text="${label}"`);
+    };
+    assert.equal(await page.isVisible("#steam-banner"), false, "the same twice");
+    await press("Install File");
+    assert.equal(await page.evaluate(() => state.activeTab), "sideload");
+    assert.equal(await page.isVisible("#steam-banner"), true);
+    await press("Browse 2D Apps");
+    assert.deepEqual(await page.evaluate(() => [state.activeTab, state.catalog.kind]), ["catalog", "flat"]);
+    await press("Open Self-Test");
+    await focusIs(page, "#btn-run-doctor", "the self-test");
+    await press("Pair a Device");
+    await focusIs(page, "#btn-access-code", "the pairing card");
+    await sleep(300);
+    const seen = await page.evaluate(() => { const box = document.getElementById("btn-access-code").getBoundingClientRect(); return box.top >= 0 && box.bottom <= innerHeight; });
+    assert.ok(seen, "the pairing card is on the screen");
+    await press("Restart Steam Now");
+    await focusIs(page, "#confirm-yes", "Steam is not restarted unasked");
+    await page.click("#confirm-no");
+    await page.evaluate(() => { window.started = []; window.launchGame = (pkg) => started.push(pkg); });
+    await press("Play Alpha Arena");  // the newest game that can run and needs nothing first
+    assert.deepEqual(await page.evaluate(() => window.started), [ALPHA]);
+  },
+  async "first steps, all done: one line, once, and the whole list when it is asked for"(open) {
+    let asked = 0;
+    const done = firstSteps({ headset: "done", tools: "done", steam: "done", start: "done" }, { finished: true });
+    const page = await open({ look: "d", before: (p) => newPlayer(p, (request) => {
+      asked++;
+      return request.method() === "POST" && !request.postDataJSON().show ? { shown: false } : done;
+    }, false) });
+    await until(page, () => /You are all set/.test(document.getElementById("first-steps").innerText));
+    assert.equal(await page.evaluate(() => document.querySelectorAll(".first-step").length), 0);
+    await page.evaluate(async () => { pollNow(); await loadInstalled(); });
+    assert.equal(asked, 1);
+    assert.match(await page.evaluate(() => {  // everything uninstalled since
+      const games = state.installed;
+      state.installed = [];
+      renderInstalledGrid();
+      const text = document.getElementById("library-view").innerText;
+      state.installed = games;
+      return text;
+    }), /library is empty/i);
+    await page.evaluate(() => goToTab("system"));
+    await page.click("text=Show First Steps");
+    await until(page, () => state.activeTab === "library" && document.querySelectorAll(".first-step.done").length === 5);
+    await page.click("#first-steps >> text=Close");
+    await page.waitForSelector("#first-steps", { state: "hidden" });
+    assert.deepEqual(await toasts(page), []);
   },
   async "missing pictures are drawn, however long the library takes"(open) {
     let drawn = null;
