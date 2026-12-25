@@ -124,6 +124,7 @@ class TestWhoSeesThem(FirstStepsCase):
             "a tile in Steam of a game on a card that is out": lambda: self.tiles.add(away),
             "a game FrameLoad gave a tile, its card is out": lambda: self.write("steam_shortcuts.json", json.dumps({away: {"title": "Alpha"}})),
             "a game that was uninstalled": lambda: self.write("steam_shortcuts.json", json.dumps({steam_session.GONE: {away: {"to": ""}}})),
+            "a game without a tile, its card is out, or uninstalled long ago": lambda: self.write("data/locks/com.studio.alpha"),
             "a session of a game": lambda: self.write("data/sessions/com.studio.alpha.json"),
             "a backup of its saves": lambda: self.write("backups/com.studio.alpha_save_1.tar.gz"),
             "games go to a card": lambda: Config.get().raw["storage"].update(default_device_id="ext_card"),
@@ -140,6 +141,7 @@ class TestWhoSeesThem(FirstStepsCase):
 
     def test_what_a_new_frameload_makes_itself_is_no_sign(self):
         self.write("data/sessions/.created")
+        self.write("data/locks/(backups)")
         self.write("steam_shortcuts.json", json.dumps({"/home/deck/frameload/run.sh": {"title": "FrameLoad"}}))
         self.tiles.add("/home/deck/frameload/run.sh")
         self.assertTrue(first_steps.look(True)["shown"])

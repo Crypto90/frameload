@@ -5175,8 +5175,11 @@ function renderFirstSteps() {
   }
   box.drawn = parts;
   box.hidden = !data;
-  // The banner above the page would say the same about new games.
-  box.classList.toggle("says-steam", steps.some(s => s.id === "steam" && s.state === "todo" && s.whole));
+  // The banner above the page would say the same about new games. Before it comes back it is asked for again: what it
+  // says is from before Steam was restarted, or before another device installed something.
+  state.firstSteps.saysSteam = steps.some(s => s.id === "steam" && s.state === "todo" && s.whole);
+  if (state.firstSteps.saysSteam) box.classList.add("says-steam");
+  else if (box.classList.contains("says-steam")) loadSteamStatus().then(() => box.classList.toggle("says-steam", state.firstSteps.saysSteam));
   if (window.gamepadNav) window.gamepadNav.updateFocusables();
 }
 

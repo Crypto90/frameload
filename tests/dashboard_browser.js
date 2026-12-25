@@ -1211,6 +1211,32 @@ const checks = {
     await press("Play Alpha Arena");  // the newest game that can run and needs nothing first
     assert.deepEqual(await page.evaluate(() => window.started), [ALPHA]);
   },
+  async "first steps: the banner about Steam says what is true when it comes back"(open) {
+    let steps = firstSteps(), steam = { restart_needed: true, can_restart: true, pending: ["Alpha Arena"] };
+    const page = await open({ look: "a", before: async (p) => {
+      await newPlayer(p, (request) => (request.method() === "POST" ? { shown: false } : steps), false);
+      await answer(p, "/api/steam/status", () => steam);
+    } });
+    await until(page, () => state.firstSteps.data);
+    await page.evaluate(() => { window.said = []; const banner = document.getElementById("steam-banner");
+      (function look() { if (banner.checkVisibility()) said.push(document.getElementById("steam-banner-text").textContent); requestAnimationFrame(look); })(); });
+    const says = (waits) => until(page, (w) => document.getElementById("first-steps").classList.contains("says-steam") === w, waits);
+    const again = () => page.evaluate(() => runPoll(state.firstSteps.poll));
+    await says(true);
+    steps = firstSteps({ steam: "done" });  // Steam was restarted, and this page stayed open
+    steam = { restart_needed: false, can_restart: false, pending: [] };
+    await again();
+    await says(false);
+    await sleep(100);
+    assert.deepEqual(await page.evaluate(() => said), []);
+    steps = firstSteps();  // installed from a phone: the banner of this page does not know of it yet
+    steam = { restart_needed: true, can_restart: true, pending: ["Notes"] };
+    await again();
+    await says(true);
+    await page.click("#first-steps >> text=Hide");
+    await until(page, () => said.length);
+    assert.match(await page.evaluate(() => said[0]), /^Notes\./);
+  },
   async "first steps, all done: one line, once, and the whole list when it is asked for"(open) {
     let asked = 0;
     const done = firstSteps({ headset: "done", tools: "done", steam: "done", start: "done" }, { finished: true });
