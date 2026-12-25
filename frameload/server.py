@@ -57,7 +57,7 @@ from .installer.lepton_quest import LeptonInstaller, find_release_obb
 from .installer.package_loader import PackageLoader, clean_stale_staging
 from .installer.programs import SameName
 from .manager import files as file_manager
-from .manager import compat_reports, github_reports, launchlog
+from .manager import compat_reports, first_steps, github_reports, launchlog
 from .manager import sessions
 from .manager.backup import SaveBackupManager
 from .manager.guard import FreezeGuard
@@ -526,6 +526,8 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             except Exception as e:
                 print(f"[FrameLoad] Error listing installed games: {e}")
                 self.send_json({"games": [], "error": str(e)})
+        elif path == "/api/first-steps":
+            self.send_json(first_steps.look(self.client_is_local()))
         elif path.startswith("/api/installed/artwork/"):
             raw_pkg = path.replace("/api/installed/artwork/", "").strip()
             if "?" in raw_pkg:
@@ -1066,6 +1068,13 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 cfg.raw.setdefault("ui", {})["close_on_vr_start"] = body.get("close_on_vr_start") is True
                 cfg.save()
             self.send_json({"success": True, "close_on_vr_start": cfg.raw["ui"]["close_on_vr_start"]})
+        elif path == "/api/first-steps":
+            # Hide on the card, or Show First Steps under System.
+            if not isinstance(body.get("show"), bool):
+                self.send_json({"error": "show must be true or false"}, status=HTTPStatus.BAD_REQUEST)
+                return
+            first_steps.show(body["show"])
+            self.send_json(first_steps.look(self.client_is_local()))
         elif path == "/api/artwork/settings":
             with Config.lock:
                 cfg = Config.get()
@@ -1483,6 +1492,8 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             page = f.read()
         page = page.replace('data-skin="a" data-mode="light"', f'data-skin="{skin}" data-mode="{daylight}"', 1)
         page = page.replace('href="/static/css/skins/a.css"', f'href="/static/css/skins/{skin}.css"', 1)
+        if template == "index.html" and not first_steps.is_done():  # else the page does not ask for them at all
+            page = page.replace('id="first-steps"', 'id="first-steps" data-ask="1"', 1)
         headers = {}
         if not self.client_is_local():  # a paired PC or phone: it gets what only makes sense away from the headset
             page = page.replace('<html lang="en"', '<html lang="en" data-remote="1"', 1)

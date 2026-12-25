@@ -368,6 +368,7 @@ async function loadLibraryFirst() {
   await loadInstalled();
   libraryPoll = startPolling(readLibraryAgain, () => pace(10, 30));
   movesPoll = startPolling(askMoves, () => (movingGames.size ? pace(2, 5, 10) : 600000));
+  if (state.firstSteps.asking) followFirstSteps();
   await loadStorageOverview();
   await checkForUpdates(false);
   await checkHealthOnce();
@@ -1487,6 +1488,7 @@ function showLibrary(games, redraw) {
   // Something was updated, installed or uninstalled: its Update button and the banner's count go or come.
   const versions = state.installed.map(g => `${g.package} ${g.version_code}`).sort().join();
   if (state.updates.app && versions !== state.libraryVersions) checkForUpdates(false);
+  if (state.firstSteps.poll && (redraw || versions !== state.libraryVersions)) runPoll(state.firstSteps.poll);
   state.libraryVersions = versions;
   renderStopChip();
   offerPlayOverlay();
@@ -1526,11 +1528,13 @@ window.loadCatalog = loadCatalog;
 window.loadMoreCatalog = loadMoreCatalog;
 window.loadInstalled = loadInstalled;
 
+const LIBRARY_LOADING = '<div class="loading-state">Loading your library...</div>';
+
 function renderInstalledGrid() {
   const view = document.getElementById("library-view");
   if (!view) return;
   if (!state.installedLoaded) {  // not known yet, which is not the same as empty
-    if (!view.querySelector(".error-state")) view.innerHTML = '<div class="loading-state">Loading your library...</div>';
+    if (!view.querySelector(".error-state")) view.innerHTML = LIBRARY_LOADING;
     return;
   }
   state.libraryDrawn = librarySignature();
@@ -1551,7 +1555,7 @@ function renderInstalledGrid() {
   const skin = SKIN_VIEWS[currentSkin()];
 
   if (state.installed.length === 0) {
-    view.innerHTML = skin && skin.empty ? skin.empty(ctx) : `
+    const nothing = skin && skin.empty ? skin.empty(ctx) : `
       <div class="empty-state">
         <h3>Your library is empty</h3>
         <p>Install something from Browse, or a file you already have. Everything you install appears here and in your Steam library.</p>
@@ -1560,6 +1564,8 @@ function renderInstalledGrid() {
           <button class="btn-secondary" onclick="goToTab('sideload')">Install a File</button>
         </div>
       </div>`;
+    const { data, asking } = state.firstSteps;  // the checklist above says what to do, or whether it is there is not known yet
+    view.innerHTML = data && !data.finished ? "" : asking ? LIBRARY_LOADING : nothing;
   } else if (games.length === 0) {
     view.innerHTML = skin && skin.noMatch ? skin.noMatch(ctx) : `
       <div class="empty-state">
@@ -4271,19 +4277,25 @@ async function mirrorChanged() {
 }
 
 function showMirrorManager() {
+  openSystemCard("mirror-enabled-check");
+}
+
+// Opens System at the card a control is in, with the focus on that control.
+function openSystemCard(id) {
   goToTab("system");
-  const check = document.getElementById("mirror-enabled-check");
-  if (!check) return;
-  const show = () => check.closest(".sys-card").scrollIntoView({ block: "center" });
+  const control = document.getElementById(id);
+  if (!control) return;
+  const show = () => control.closest(".sys-card").scrollIntoView({ block: "center" });
   show();
   const loading = new ResizeObserver(show);  // the cards above it still load and push it down
   loading.observe(document.getElementById("tab-system"));
   const settled = () => loading.disconnect();
   setTimeout(settled, 1500);
   ["wheel", "pointerdown", "keydown"].forEach(e => window.addEventListener(e, settled, { once: true, passive: true }));
-  check.focus({ preventScroll: true });
-  if (window.gamepadNav && window.gamepadNav.setFocus) window.gamepadNav.setFocus(check);  // A presses the switch
+  control.focus({ preventScroll: true });
+  if (window.gamepadNav && window.gamepadNav.setFocus) window.gamepadNav.setFocus(control);  // A presses it
 }
+window.openSystemCard = openSystemCard;
 
 function browseFlatApps() {
   const select = document.getElementById("catalog-kind-select");
@@ -5107,6 +5119,122 @@ async function restartSteam() {
   }
 }
 window.restartSteam = restartSteam;
+
+// === First steps: the checklist for somebody new, above the library (manager/first_steps.py) ===
+// The server marks its place in the page (data-ask) while there may be one: without that nothing asks for it.
+// data: the last answer, while the card is there. asking: not known yet, so an empty library is not called one.
+// full: asked for under System, so its steps are listed even when all of them are done.
+state.firstSteps = { data: null, asking: !!document.querySelector("#first-steps[data-ask]"), full: false, poll: null };
+const FIRST_STEPS = {
+  headset: ["Check the headset", () => stepButton("Open Self-Test", "openSystemCard('btn-run-doctor'); runDoctor()")],
+  install: ["Install a first game or app", () => stepButton("Install File", "goToTab('sideload')", "btn-primary")
+    + stepButton("Browse 2D Apps", "goToTab('catalog'); browseFlatApps()")],
+  tools: ["Get the porting tools", () => stepButton("Set Up Now", "startPortingSetup()")],
+  steam: ["Restart Steam", (step) => (step.restart ? stepButton("Restart Steam Now", "restartSteam()") : "")],
+  start: ["Start it", () => firstStartButton()],
+  devices: ["Send files from a phone or PC", () => stepButton("Pair a Device", "openSystemCard('btn-access-code')")],
+};
+const STEP_STATES = { done: "Done", todo: "To do", working: "Working", problem: "Problem", optional: "Optional" };
+
+function stepButton(label, press, look = "btn-secondary") {
+  return `<button type="button" class="${look} compact" onclick="${press}">${escapeHtml(label)}</button>`;
+}
+
+// Starts the newest game that can run.
+function firstStartButton() {
+  const game = [...state.installed].sort((a, b) => (b.installed_time || 0) - (a.installed_time || 0)).find(g => !startAction(g).blocked);
+  if (!game || game.is_running) return "";
+  const start = startAction(game);
+  return stepButton(`${start.label} ${game.title || game.package}`, start.press, "btn-primary");
+}
+
+function firstStepHtml(step) {
+  const [title, buttons] = FIRST_STEPS[step.id];
+  return `<li class="first-step ${step.state}" data-nav-key="step:${step.id}">
+      <span class="first-step-mark" role="img" aria-label="${STEP_STATES[step.state]}"></span>
+      <div class="first-step-text"><strong>${title}</strong>${step.state === "optional" ? " <em>Optional</em>" : ""}<p>${escapeHtml(step.text)}</p></div>
+      <div class="first-step-buttons">${["done", "working"].includes(step.state) ? "" : buttons(step)}</div>
+    </li>`;
+}
+
+function renderFirstSteps() {
+  const box = document.getElementById("first-steps"), { data, full } = state.firstSteps;
+  if (!box) return;
+  const steps = data && (full || !data.finished) ? data.steps : [];
+  const needed = steps.filter(s => s.state !== "optional" && s.id !== "devices");
+  const [title, text, away] = data && data.finished ? ["You are all set", "That was all of it. Have fun!", "Close"]
+    : ["First Steps", `${needed.filter(s => s.state === "done").length} of ${needed.length} done. This goes away when you are through.`, "Hide"];
+  const parts = data ? [`<div class="first-steps-head">
+      <div><h3>${title}</h3><p>${text}</p></div>
+      <button type="button" class="btn-secondary compact" data-nav-key="tool-steps:hide" onclick="hideFirstSteps()">${away}</button>
+    </div>`, ...steps.map(firstStepHtml)] : [];
+  if (box.children.length && box.drawn.length === parts.length) {  // only what changed: the button under the laser stays
+    box.querySelectorAll(".first-steps-head, .first-step").forEach((el, i) => { if (box.drawn[i] !== parts[i]) el.outerHTML = parts[i]; });
+  } else {
+    box.innerHTML = (parts[0] || "") + (steps.length ? `<ol>${parts.slice(1).join("")}</ol>` : "");
+  }
+  box.drawn = parts;
+  box.hidden = !data;
+  // The banner above the page would say the same about new games.
+  box.classList.toggle("says-steam", steps.some(s => s.id === "steam" && s.state === "todo" && s.whole));
+  if (window.gamepadNav) window.gamepadNav.updateFocusables();
+}
+
+function takeFirstSteps(answer) {
+  const steps = state.firstSteps, before = steps.asking ? null : !!steps.data;
+  steps.data = answer.shown ? answer : null;
+  steps.asking = false;
+  renderFirstSteps();
+  if (before !== !!steps.data && state.installedLoaded && !state.installed.length) renderInstalledGrid();
+  if (steps.poll && (!steps.data || steps.data.finished)) {  // nothing more to ask for
+    polls.splice(polls.indexOf(steps.poll), 1);
+    clearTimeout(steps.poll.timer);
+    steps.poll = null;
+  }
+}
+
+function followFirstSteps() {
+  const steps = state.firstSteps;
+  steps.poll = startPolling(async () => {
+    if (state.activeTab !== "library" && !steps.asking) return;  // opening the Library asks at once
+    let answer;
+    try {
+      answer = await apiPoll("/api/first-steps");
+    } catch (e) {
+      if (steps.asking) {
+        steps.asking = false;
+        renderInstalledGrid();
+      }
+      throw e;
+    }
+    if (steps.poll) takeFirstSteps(answer);  // else it was hidden meanwhile
+  }, () => pace(steps.data && steps.data.steps.some(s => s.state === "working") ? 3 : 10, 30, 60));
+}
+
+async function hideFirstSteps() {
+  const finished = state.firstSteps.data && state.firstSteps.data.finished;
+  try {
+    takeFirstSteps(await apiPost("/api/first-steps", { show: false }));
+    if (!finished) showToast("First Steps are hidden. Show First Steps under System brings them back.", "info");
+  } catch (e) {
+    showToast(e.message, "error");
+  }
+}
+
+async function showFirstSteps() {
+  try {
+    const answer = await apiPost("/api/first-steps", { show: true });
+    state.firstSteps.full = true;
+    takeFirstSteps(answer);
+    if (!answer.finished && !state.firstSteps.poll) followFirstSteps();
+    goToTab("library");
+  } catch (e) {
+    showToast(e.message, "error");
+  }
+}
+
+window.hideFirstSteps = hideFirstSteps;
+window.showFirstSteps = showFirstSteps;
 
 // === Phone & PC access ===
 async function loadAccess() {

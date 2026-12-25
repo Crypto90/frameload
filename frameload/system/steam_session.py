@@ -154,6 +154,12 @@ def out_of_reach() -> Dict[str, str]:
     return found
 
 
+def known_launchers() -> List[str]:
+    """The launcher of every game FrameLoad gave a tile, also when its drive is out or it was moved or removed."""
+    data = _load()
+    return [*(path for path in data if path != GONE), *_gone(data)]
+
+
 def apply_changes(launch_script: str = "") -> bool:
     """Moves and removes the tiles that a Steam which was running at the time wrote back, of one game (its launcher now)
     or of all. Lasting only while Steam is stopped, or until it exits. True when there were any."""
