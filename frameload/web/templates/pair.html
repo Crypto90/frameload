@@ -94,6 +94,7 @@
       } finally {
         button.disabled = sending = false;
       }
+      error.scrollIntoView({ block: "nearest" });  // from behind a phone's keyboard
       sendWhenComplete();  // corrected while the wrong one was looked at
     });
   </script>

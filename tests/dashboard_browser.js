@@ -1520,9 +1520,12 @@ const checks = {
     const arrived = (n) => page.waitForEvent("load").then(() => assert.equal(sent.length, n, sent.join()));
 
     await again();
-    for (const about of [".pair-warning", "#pairing-code"]) {
-      assert.ok(await page.evaluate((what) => { const box = document.querySelector(what).getBoundingClientRect(); return box.top >= 0 && box.bottom <= innerHeight; }, about), about);
-    }
+    const seen = (...all) => page.evaluate((all) => all.every((what) => { const box = document.querySelector(what).getBoundingClientRect(); return box.top >= 0 && box.bottom <= innerHeight; }), all);
+    assert.ok(await seen(".pair-warning", "#pairing-code"));
+    await page.keyboard.type("999999");
+    await page.waitForFunction(() => /wrong/.test(document.getElementById("pair-error").textContent));
+    assert.ok(await seen("#pairing-code", "#pair-error"), "why nothing happened");
+    sent.length = 0;
     let tell;
     answered = new Promise((done) => { tell = done; });
     await page.keyboard.type("123457");
