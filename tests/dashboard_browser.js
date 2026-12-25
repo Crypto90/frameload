@@ -482,6 +482,7 @@ const checks = {
       assert.match(await page.innerText("#github-modal"), /Asking GitHub[^]*Don't Send$/);
       await page.evaluate(() => pad.press(1));  // closed before the answer: it must not come back
       await focusIs(page, `#${from}-github`, `${from}: closed while GitHub is asked`);
+      for (let i = 0; i < 3; i++) await page.evaluate(async () => { await pad.press(0); await pad.press(1); });  // the same question: `prepared` below
       go();
       await sleep(150);
       assert.equal(await top(), `${from}-modal`);
