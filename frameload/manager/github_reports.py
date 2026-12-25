@@ -18,12 +18,14 @@ send() posts the text of that id as it was shown, or nothing.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import re
 import secrets
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
@@ -53,7 +55,18 @@ NOT_SHOWN = "FrameLoad now shows a report before it sends it. Reload this page, 
 
 _lock = threading.Lock()
 _prepared: Dict[str, Dict[str, Any]] = {}  # id -> what prepare() handed out; only in memory
-_urlopen = urllib.request.urlopen  # tests replace it
+
+
+class _OnlyGitHub(urllib.request.HTTPRedirectHandler):
+    """GitHub leads on from the old name of a repository, and the token goes along: only to its API."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        if not newurl.startswith(API + "/"):
+            raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_urlopen = urllib.request.build_opener(_OnlyGitHub).open  # tests replace it
 
 
 class GitHubError(Exception):
@@ -135,28 +148,30 @@ def _request(method: str, path: str, data: Optional[Dict[str, Any]] = None, toke
     if data is not None:
         req.add_header("Content-Type", "application/json")
     try:
-        with _urlopen(req, timeout=TIMEOUT) as resp:
-            raw = resp.read()
-            return resp.status, json.loads(raw) if raw else None
-    except urllib.error.HTTPError as e:
         try:
-            payload = json.loads(e.read() or b"{}")
-        except ValueError:
-            payload = {}
-        return e.code, payload
-    except (urllib.error.URLError, OSError) as e:
+            with _urlopen(req, timeout=TIMEOUT) as resp:
+                status, raw = resp.status, resp.read()
+        except urllib.error.HTTPError as e:
+            status, raw = e.code, e.read()
+        return status, json.loads(raw) if raw else None
+    except (OSError, http.client.HTTPException, ValueError) as e:  # also an answer that broke off
+        if method == "POST":
+            raise GitHubError(f"GitHub's answer did not arrive ({getattr(e, 'reason', e)}), so it may have the report all "
+                              "the same. Send it again: FrameLoad looks for it first.") from None
         raise GitHubError(f"GitHub cannot be reached: {getattr(e, 'reason', e)}") from None
 
 
-def _explain(status: int, payload: Any, what: str) -> GitHubError:
-    message = (payload or {}).get("message", "") if isinstance(payload, dict) else ""
+def _explain(status: int, payload: Any, what: str, to: str) -> GitHubError:
+    message = str(payload.get("message") or "") if isinstance(payload, dict) else ""
     if status == 401:
         return GitHubError("GitHub refused the token (wrong, expired or revoked). Create a new one.")
+    if status == 429 or "rate limit" in message.lower():
+        return GitHubError("GitHub was asked too often and takes nothing for now. Try again later.")
     if status in (403, 404):
-        return GitHubError(f"The token cannot {what} in {repo()}. Give it access to that repository "
+        return GitHubError(f"The token cannot {what} in {to}. Give it access to that repository "
                            "with the permission Issues: read and write." + (f" GitHub says: {message}" if message else ""))
     if status == 410:
-        return GitHubError(f"Issues are turned off in {repo()}.")
+        return GitHubError(f"Issues are turned off in {to}.")
     return GitHubError(f"GitHub answered {status}" + (f": {message}" if message else "."))
 
 
@@ -166,7 +181,7 @@ def check() -> Dict[str, Any]:
     try:
         status, payload = _request("GET", f"/repos/{repo()}")
         if status != 200:
-            raise _explain(status, payload, "see issues")
+            raise _explain(status, payload, "see issues", repo())
         if not payload.get("has_issues", True):
             raise GitHubError(f"Issues are turned off in {repo()}.")
     except GitHubError as e:
@@ -218,6 +233,13 @@ def signature(pkg: str, dep: Dict[str, Any], record: Optional[Dict[str, Any]], f
     return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:12]
 
 
+def _visible(text: str) -> str:
+    """What a screen does not show, and what turns the text around it, written out (<U+202E>): the player looks at the
+    text, so there must be nothing in it that cannot be seen."""
+    return "".join(c if c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Zl", "Zp") else f"<U+{ord(c):04X}>"
+                   for c in text)
+
+
 def _fence(text: str) -> str:
     longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
     return "`" * max(4, longest + 1)
@@ -240,7 +262,7 @@ def _compose(pkg: str, dep: Dict[str, Any], record: Optional[Dict[str, Any]], fi
         what = record.get("headline") or record.get("outcome") or "Session report"
     else:
         what = f"{title_name}: {_main_finding(None, findings) or 'launch log'}"
-    title = f"{what} - {pkg} {version}".strip()[:TITLE_MAX]
+    title = " ".join(_visible(redact(f"{what} - {pkg} {version}", keep=version)).split())[:TITLE_MAX]
 
     lines = []
     if comment:
@@ -262,35 +284,38 @@ def _compose(pkg: str, dep: Dict[str, Any], record: Optional[Dict[str, Any]], fi
     note = redact(note.strip())[:NOTE_MAX]
     if note:
         lines += ["", "**Note from the player:**", "> " + note.replace("\n", "\n> ")]
-    head = redact("\n".join(lines), keep=version) + "\n\n"  # a cause can name a file, a title anything
+    head = _visible(redact("\n".join(lines), keep=version)) + "\n\n"  # a cause can name a file, a title anything
+    report = _visible(report)
     tail = f"\n\n<sub>Sent from FrameLoad. frameload-signature: {sig}</sub>\n"
     fence = _fence(report)
     room = BODY_MAX - len(head) - len(tail) - 2 * len(fence) - 80
     report = _fit(report, room)
     body = (head + f"<details><summary>Report ({max(1, round(len(report) / 1024))} KB)</summary>\n\n"
             f"{fence}text\n{report.rstrip()}\n{fence}\n\n</details>" + tail)
-    return redact(title, keep=version), body[:BODY_MAX]
+    return title, body[:BODY_MAX]
 
 
-def _anybody_can_read() -> Optional[bool]:
-    """Whether the repository is public; None when GitHub does not say."""
-    status, payload = _request("GET", f"/repos/{repo()}")
+def _look_at(name: str) -> Tuple[str, Optional[bool]]:
+    """What the repository is called now, because GitHub takes no report under an old name; and whether it is public,
+    None when GitHub does not say."""
+    status, payload = _request("GET", f"/repos/{name}")
     if status == 401:
-        raise _explain(status, payload, "read issues")
+        raise _explain(status, payload, "read issues", name)
     if status != 200 or not isinstance(payload, dict):
-        return None
+        return name, None
     if payload.get("has_issues") is False:
-        raise GitHubError(f"Issues are turned off in {repo()}.")
-    return not payload["private"] if isinstance(payload.get("private"), bool) else None
+        raise GitHubError(f"Issues are turned off in {name}.")
+    now, private = str(payload.get("full_name") or ""), payload.get("private")
+    return (now if REPO_RE.match(now) else name), (not private if isinstance(private, bool) else None)
 
 
-def _find_open_issue(sig: str) -> Optional[Dict[str, Any]]:
+def _find_open_issue(sig: str, to: str) -> Optional[Dict[str, Any]]:
     """An open issue (not a pull request) whose body carries the signature."""
     marker = f"frameload-signature: {sig}"
     for page in range(1, SEARCH_PAGES + 1):
-        status, payload = _request("GET", f"/repos/{repo()}/issues?state=open&per_page=100&page={page}")
+        status, payload = _request("GET", f"/repos/{to}/issues?state=open&per_page=100&page={page}")
         if status != 200:
-            raise _explain(status, payload, "read issues")
+            raise _explain(status, payload, "read issues", to)
         if not isinstance(payload, list):
             return None
         for issue in payload:
@@ -301,18 +326,20 @@ def _find_open_issue(sig: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _where_to(sig: str) -> Tuple[Optional[Dict[str, Any]], Optional[int]]:
+def _where_to(sig: str, to: str) -> Tuple[Optional[Dict[str, Any]], Optional[int]]:
     """The open issue about the same problem, which gets a comment, or None for a new issue; and the number of the
     closed one that a new issue names."""
     again_of = None
-    known = _state()["signatures"].get(f"{repo()}#{sig}")
+    known = _state()["signatures"].get(f"{to}#{sig}")
     if known:
-        status, payload = _request("GET", f"/repos/{repo()}/issues/{known['number']}")
-        if status == 200 and payload.get("state") == "open":
+        status, payload = _request("GET", f"/repos/{to}/issues/{known['number']}")
+        # One that was moved to another repository is answered from there: its number means another issue here.
+        here = status == 200 and str(payload.get("html_url")).lower() == f"https://github.com/{to}/issues/{known['number']}".lower()
+        if here and payload.get("state") == "open":
             return payload, None
-        if status == 200:
+        if here:
             again_of = known["number"]
-    issue = _find_open_issue(sig)  # also after a closed one: somebody may have opened the next one meanwhile
+    issue = _find_open_issue(sig, to)  # also after a closed one: somebody may have opened the next one meanwhile
     return issue, None if issue else again_of
 
 
@@ -332,6 +359,33 @@ def _already(done: Dict[str, Any]) -> Dict[str, Any]:
 def _forget_old() -> None:
     for key in [k for k, shown in _prepared.items() if time.monotonic() - shown["time"] > PREPARED_SECONDS]:
         del _prepared[key]
+
+
+def _note_sent(shown: Dict[str, Any], number: int, url: Any, issue_url: Any) -> Dict[str, Any]:
+    state, now = _state(), int(time.time())
+    done = {"number": number, "url": url, "comment": shown["number"] is not None, "time": now}
+    state["signatures"][f"{shown['repo']}#{shown['signature']}"] = {"number": number, "url": issue_url, "time": now}
+    shown["sent"] = state["sent"][shown["key"]] = done
+    try:
+        _save_state(state)
+    except OSError:
+        pass
+    return done
+
+
+def _arrived(key: str, issue: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """GitHub took this session's text at an earlier try and only its answer was lost: noted now, not sent twice."""
+    for shown in list(_prepared.values()):
+        if not issue or shown["key"] != key or not shown.get("tried"):
+            continue
+        texts: Any = [issue]
+        if shown["number"]:  # the last page of its comments
+            page = max(1, -(-int(issue.get("comments") or 0) // 100))
+            _, texts = _request("GET", f"/repos/{shown['repo']}/issues/{issue['number']}/comments?per_page=100&page={page}")
+        for text in texts if isinstance(texts, list) else []:
+            if str(text.get("body")).split() == shown["post"]["body"].split():
+                return _note_sent(shown, issue["number"], text.get("html_url"), issue.get("html_url"))
+    return None
 
 
 def prepare(pkg: str, source: str = "session", note: str = "") -> Dict[str, Any]:
@@ -362,17 +416,21 @@ def prepare(pkg: str, source: str = "session", note: str = "") -> Dict[str, Any]
         key = f"{pkg}:live:{sessions.current_start(dep) or _log_time(dep)}:{sig}"
         if key in sent:
             return _already(sent[key])
-    to = repo()
+    setting = to = repo()
     try:
-        public = _anybody_can_read()
-        issue, again_of = _where_to(sig)
+        to, public = _look_at(setting)
+        issue, again_of = _where_to(sig, to)
+        with _lock:
+            done = _arrived(key, issue)
+        if done:
+            return _already(done)
     except GitHubError as e:
         return {"success": False, "error": str(e), "repo": to}
     title, body = _compose(pkg, dep, record, findings, report, note, sig, again_of=again_of, comment=issue is not None)
     labels = [LABEL] + ([OUTCOME_LABELS[record["outcome"]]] if record and record.get("outcome") in OUTCOME_LABELS else [])
     # What is posted, and shown. A comment has neither a title nor labels.
     post = {"body": body} if issue else {"title": title, "body": body, "labels": labels}
-    shown = {"repo": to, "number": issue["number"] if issue else None, "post": post, "key": key, "signature": sig,
+    shown = {"setting": setting, "repo": to, "number": issue["number"] if issue else None, "post": post, "key": key, "signature": sig,
              "package": pkg, "time": time.monotonic()}
     report_id = secrets.token_urlsafe(16)
     with _lock:
@@ -400,39 +458,36 @@ def send(report_id: str) -> Dict[str, Any]:
         if not shown:
             return _look_again("FrameLoad keeps a text it showed for 15 minutes, and not over a restart.")
         to, sig, number, post = shown["repo"], shown["signature"], shown["number"], shown["post"]
-        state = _state()
-        done = shown.get("sent") or state["sent"].get(shown["key"])
+        done = shown.get("sent") or _state()["sent"].get(shown["key"])
         if done:
             return _already(done)
-        if to != repo():
+        if shown["setting"] != repo():
             return _look_again(f"Reports go to {repo()} now.")
         try:
-            issue, _ = _where_to(sig)
+            issue, _ = _where_to(sig, to)
+            done = _arrived(shown["key"], issue)
+            if done:
+                return _already(done)
             if number and (not issue or issue["number"] != number):
                 return _look_again(f"Issue #{number} is not open any more.")
             if issue and not number:
                 return _look_again(f"Issue #{issue['number']} about the same problem is open by now.")
+            shown["tried"] = True
             if issue:
                 status, payload = _request("POST", f"/repos/{to}/issues/{number}/comments", post)
                 if status != 201:
-                    raise _explain(status, payload, "comment on issues")
+                    raise _explain(status, payload, "comment on issues", to)
                 url, issue_url = payload.get("html_url") or issue.get("html_url"), issue.get("html_url")
             else:
                 status, payload = _request("POST", f"/repos/{to}/issues", post)
                 if status == 422:  # a label GitHub would not take: the report matters more
                     status, payload = _request("POST", f"/repos/{to}/issues", {"title": post["title"], "body": post["body"]})
                 if status != 201:
-                    raise _explain(status, payload, "create issues")
+                    raise _explain(status, payload, "create issues", to)
                 number = payload["number"]
                 url = issue_url = payload.get("html_url")
         except GitHubError as e:
             return {"success": False, "error": str(e), "repo": to}
-        comment, now = issue is not None, int(time.time())
-        state["signatures"][f"{to}#{sig}"] = {"number": number, "url": issue_url, "time": now}
-        shown["sent"] = state["sent"][shown["key"]] = {"number": number, "url": url, "comment": comment, "time": now}
-        try:
-            _save_state(state)
-        except OSError:
-            pass
+        comment = _note_sent(shown, number, url, issue_url)["comment"]
     print(f"[FrameLoad] Report of {shown['package']} sent to {to} #{number}{' (comment)' if comment else ''}")
     return {"success": True, "number": number, "url": url, "comment": comment, "repo": to, "signature": sig}

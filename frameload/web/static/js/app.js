@@ -5879,13 +5879,24 @@ async function removeGithubToken() {
 // be posted. Closing the dialog while GitHub is asked sends nothing.
 state.githubReport = null;  // the one in the dialog: { pkg, source, local } and what FrameLoad answered
 
+// Closed and opened again while GitHub is slow, the dialog waits for the same answer. A question for every press would
+// soon take all the connections the browser has for this page, and nothing in it would answer any more.
+const githubAsked = new Map();
+function askGithub(pkg, source) {
+  const key = `${pkg} ${source}`;
+  if (!githubAsked.has(key)) {
+    githubAsked.set(key, apiPost("/api/reports/github/prepare", { package: pkg, source }).finally(() => githubAsked.delete(key)));
+  }
+  return githubAsked.get(key);
+}
+
 async function sendToGithub(pkg, source, local, changed = "") {
   if (!pkg) return;
   const report = state.githubReport = { pkg, source, local };
   drawGithubDialog([{ title: "Asking GitHub...", advice: "FrameLoad looks for an open issue about the same problem. Nothing is sent yet." }], report);
   let facts;
   try {
-    Object.assign(report, await apiPost("/api/reports/github/prepare", { package: pkg, source }));
+    Object.assign(report, await askGithub(pkg, source));
     facts = githubFacts(report);
   } catch (e) {
     facts = [{ severity: "error", title: "The report cannot be sent", advice: e.message }];

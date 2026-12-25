@@ -14,7 +14,7 @@ import threading
 import time
 import unittest
 import urllib.error
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -27,6 +27,7 @@ from frameload.server import FrameLoadApiHandler  # noqa: E402
 from frameload.system import privacy  # noqa: E402
 
 TOKEN = "github_pat_" + "A1b2C3d4" * 6
+REAL_URLOPEN = github_reports._urlopen  # GitHubCase puts FakeGitHub in its place
 
 
 class Response(io.BytesIO):
@@ -51,6 +52,8 @@ class FakeGitHub:
         self.refuse_labels = False
         self.status = None  # answer every request with this status
         self.repo = {"private": False}  # what it says about the repository
+        self.old_name = ""  # it was called that before: GET is led on, a POST is not
+        self.lose_answers = False  # it takes what is posted, and the connection breaks
 
     def __call__(self, req, timeout=None):
         method, url = req.get_method(), req.full_url
@@ -58,12 +61,18 @@ class FakeGitHub:
         self.requests.append((method, url, body, dict(req.header_items())))
         assert url.startswith("https://api.github.com/"), url
         path = url[len("https://api.github.com"):]
+        if self.old_name and path.startswith(f"/repos/{self.old_name}"):
+            if method == "POST":
+                raise urllib.error.HTTPError(url, 307, "no", {}, io.BytesIO(b'{"message": "Moved Permanently"}'))
+            path = path.replace(self.old_name, "Crypto90/frameload", 1)
         if self.status:
             raise urllib.error.HTTPError(url, self.status, "no", {}, io.BytesIO(b'{"message": "Bad credentials"}'))
         if method == "GET" and path == "/repos/Crypto90/frameload":
             return Response(200, {"full_name": "Crypto90/frameload", "has_issues": True, **self.repo})
         if method == "GET" and path.startswith("/repos/Crypto90/frameload/issues?"):
             return Response(200, [i for i in self.issues.values() if i["state"] == "open"])
+        if method == "GET" and "/comments?" in path:
+            return Response(200, [{"body": body, "html_url": f"c{n}"} for n, body in self.comments if f"/issues/{n}/" in path])
         if method == "GET" and path.startswith("/repos/Crypto90/frameload/issues/"):
             return Response(200, self.issues[int(path.rsplit("/", 1)[1])])
         if method == "POST" and path == "/repos/Crypto90/frameload/issues":
@@ -73,10 +82,14 @@ class FakeGitHub:
             self.issues[number] = {"number": number, "state": "open", "body": body["body"], "title": body["title"],
                                    "labels": body.get("labels", []),
                                    "html_url": f"https://github.com/Crypto90/frameload/issues/{number}"}
+            if self.lose_answers:
+                raise TimeoutError("timed out")
             return Response(201, self.issues[number])
         if method == "POST" and path.endswith("/comments"):
             number = int(path.split("/")[-2])
             self.comments.append((number, body["body"]))
+            if self.lose_answers:
+                raise http.client.IncompleteRead(b"{")
             return Response(201, {"html_url": f"https://github.com/Crypto90/frameload/issues/{number}#c{len(self.comments)}"})
         raise AssertionError(f"unexpected {method} {path}")
 
@@ -145,6 +158,34 @@ class TestToken(GitHubCase):
         res = github_reports.check()
         self.assertFalse(res["success"])
         self.assertIn("refused the token", res["error"])
+
+
+    def test_a_redirect_takes_the_token_to_github_only(self):
+        github_reports.save_settings({"token": TOKEN})
+        seen, leads_to = [], {}
+
+        class Stand(BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append((self.server.server_address[1], self.path, self.headers.get("Authorization")))
+                self.send_response(301 if self.path in leads_to else 200)
+                self.send_header("Location", leads_to.get(self.path, ""))
+                self.end_headers()
+                self.wfile.write(b'{"full_name": "a/b"}')
+
+            def log_message(self, *args):
+                pass
+        servers = [ThreadingHTTPServer(("127.0.0.1", 0), Stand) for _ in range(2)]
+        for server in servers:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+        github, other = (server.server_address[1] for server in servers)
+        with patch.object(github_reports, "API", f"http://127.0.0.1:{github}"), patch.object(github_reports, "_urlopen", REAL_URLOPEN):
+            leads_to["/old"] = f"http://127.0.0.1:{github}/new"  # a renamed repository
+            self.assertEqual(github_reports._request("GET", "/old"), (200, {"full_name": "a/b"}))
+            leads_to["/old"] = f"http://127.0.0.1:{other}/new"
+            self.assertEqual(github_reports._request("GET", "/old")[0], 301)
+        self.assertEqual(seen, [(github, path, f"Bearer {TOKEN}") for path in ("/old", "/new", "/old")])
 
 
 class TestSend(GitHubCase):
@@ -434,6 +475,77 @@ class TestLookFirst(GitHubCase):
         self.github.status = None
         self.assertEqual(github_reports.send(shown["id"])["number"], 1)
         self.assertEqual(self.github.posted()[-1]["body"], shown["body"])
+
+    def test_what_cannot_be_seen_is_written_out(self):
+        rlo, tag = "\u202e", "\U000e0068"  # turns the text around; nothing on any screen
+        self.dep["title"] = f"Test{rlo} \n  Game\u200b \u4e16\U0001f600"
+        self.write("launch.log", "\n".join([START_PROC, PACING, f"a{tag}b\x00c\ud800d\u00ade\tf"]).encode("utf-8", "surrogatepass").decode("utf-8", "replace") + "\n")
+        shown = github_reports.prepare(PKG, source="live")
+        self.assertIn("a<U+E0068>b<U+0000>c", shown["body"])
+        self.assertIn("d<U+00AD>e\tf", shown["body"])
+        self.assertIn("**Game:** Test<U+202E>", shown["body"])
+        self.assertTrue(shown["title"].startswith("Test<U+202E> Game<U+200B> \u4e16\U0001f600: "), shown["title"])  # on one line, as it is shown
+        for text in (shown["title"], shown["body"]):
+            self.assertEqual([c for c in text if not c.isprintable() and c not in "\n\t"], [])
+        self.write("launch.log", f"{START_PROC}\n" + "\x01" * 60000)  # longer when it is written out
+        body = github_reports.prepare(PKG, source="live")["body"]
+        self.assertLessEqual(len(body), github_reports.BODY_MAX)
+        self.assertTrue(body.rstrip().endswith("</sub>"))
+
+    def test_a_renamed_repository_is_shown_and_gets_the_report(self):
+        self.github.old_name = "someone/before"
+        github_reports.save_settings({"repo": "someone/before"})
+        self.crash(ago=30)
+        shown = github_reports.prepare(PKG)
+        self.assertEqual((shown["repo"], shown["public"]), ("Crypto90/frameload", True))  # where it goes, not where it went once
+        res = github_reports.send(shown["id"])
+        self.assertEqual((res["success"], res.get("number"), res["repo"]), (True, 1, "Crypto90/frameload"), res)
+        self.github.issues[1]["state"] = "closed"
+        self.crash(ago=10)
+        self.assertEqual(github_reports.prepare(PKG)["again_of"], 1)
+
+    def test_an_issue_that_moved_away_is_not_the_one_with_its_number_here(self):
+        self.crash(ago=30)
+        self.send(PKG)
+        # GitHub answers for #1 from the repository it is in now. There it is #2, which is another issue here.
+        there = "https://github.com/someone/else/issues/2"
+        self.github.issues = {1: dict(self.github.issues[1], number=2, html_url=there, body="listed there, not here"),
+                              2: {"number": 2, "state": "open", "body": "Something else", "html_url": "https://github.com/Crypto90/frameload/issues/2"}}
+        self.crash(ago=10)
+        shown = github_reports.prepare(PKG)
+        self.assertEqual((shown["comment"], shown["number"]), (False, None))
+
+    def test_an_answer_that_is_lost_does_not_send_it_twice(self):
+        self.crash(ago=30)
+        for again in (False, True):  # a new issue, then a comment on it
+            shown = github_reports.prepare(PKG)
+            self.assertEqual(shown["comment"], again)
+            self.github.lose_answers = True
+            res = github_reports.send(shown["id"])
+            self.assertFalse(res["success"])
+            self.assertIn("may have the report", res["error"])
+            self.github.lose_answers = False
+            if again:  # the dialog was closed and opened again
+                res = github_reports.prepare(PKG)
+            else:
+                res = github_reports.send(shown["id"])
+            self.assertEqual((res["success"], res.get("already"), res["number"], res["comment"]), (True, True, 1, again), res)
+            self.assertEqual(len(self.github.posted()), 1 + again)
+            self.assertTrue(github_reports.prepare(PKG)["already"])
+            self.crash(ago=10)
+
+    def test_a_broken_answer_and_a_limit_are_explained(self):
+        self.crash()
+        for broken in (http.client.IncompleteRead(b"[{"), http.client.BadStatusLine("x"), ConnectionResetError("reset")):
+            with patch.object(github_reports, "_urlopen", side_effect=broken):
+                self.assertIn("GitHub cannot be reached", github_reports.prepare(PKG)["error"])
+
+        def too_often(req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 403, "no", {}, io.BytesIO(b'{"message": "API rate limit exceeded for user ID 1."}'))
+        with patch.object(github_reports, "_urlopen", too_often):
+            error = github_reports.prepare(PKG)["error"]
+        self.assertIn("Try again later", error)
+        self.assertNotIn("Give it access", error)
 
     def test_no_answer_is_explained(self):
         self.crash()
