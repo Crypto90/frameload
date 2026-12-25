@@ -1199,6 +1199,8 @@ const checks = {
     assert.deepEqual(await page.evaluate(() => [state.activeTab, state.catalog.kind]), ["catalog", "flat"]);
     await press("Open Self-Test");
     await focusIs(page, "#btn-run-doctor", "the self-test");
+    await until(page, () => document.querySelectorAll("#doctor-results .doctor-row").length > 8);  // longer than the window
+    await until(page, () => { const top = document.getElementById("doctor-badge").getBoundingClientRect().top; return top > 0 && top < innerHeight / 2; });
     await press("Pair a Device");
     await focusIs(page, "#btn-access-code", "the pairing card");
     await sleep(300);
@@ -1500,6 +1502,55 @@ const checks = {
     await page.fill("#pairing-code", "123 456");  // pasted as the headset shows it
     await page.waitForNavigation();
     assert.deepEqual(sent, ["999999", "123456", "123456", "123456"]);
+  },
+  async "the pairing page sends the code that was meant"(open) {
+    const sent = [];
+    let answered = null;
+    const page = await open({ look: "a", size: { width: 375, height: 290 }, wait: false, before: async (p) => {  // a small phone, its keyboard open
+      await p.route("**/api/pair", async (route) => {
+        const { code } = route.request().postDataJSON();
+        sent.push(code);
+        await answered;
+        return route.fulfill(code === "123456" ? { json: { success: true } } : { status: 403, json: { error: "That code is wrong." } });
+      });
+      const html = require("fs").readFileSync(require("path").join(__dirname, "../frameload/web/templates/pair.html"), "utf8");
+      await p.route((u) => u.pathname === "/", (route) => route.fulfill({ contentType: "text/html", body: html }));
+    } });
+    const again = async () => { await page.goto(url); sent.length = 0; await page.focus("#pairing-code"); };
+    const arrived = (n) => page.waitForEvent("load").then(() => assert.equal(sent.length, n, sent.join()));
+
+    await again();
+    for (const about of [".pair-warning", "#pairing-code"]) {
+      assert.ok(await page.evaluate((what) => { const box = document.querySelector(what).getBoundingClientRect(); return box.top >= 0 && box.bottom <= innerHeight; }, about), about);
+    }
+    let tell;
+    answered = new Promise((done) => { tell = done; });
+    await page.keyboard.type("123457");
+    await page.keyboard.press("Backspace");  // seen before the headset has answered
+    await page.keyboard.type("6");
+    let connected = arrived(2);
+    tell();
+    await connected;
+    assert.deepEqual(sent, ["123457", "123456"]);
+
+    await again();
+    const keyboard = await page.context().newCDPSession(page);  // one that shows its digits before it hands them over
+    connected = arrived(1);
+    for (let n = 1; n <= 6; n++) await keyboard.send("Input.imeSetComposition", { text: "123456".slice(0, n), selectionStart: n, selectionEnd: n });
+    await connected;
+    assert.deepEqual(sent, ["123456"]);
+
+    for (const text of [" 123 456 ", "Its address is http://192.168.178.20:5050 and the code 123 456.", "123-456"]) {
+      await again();
+      connected = arrived(1);
+      await page.evaluate((words) => {
+        const data = new DataTransfer();
+        data.setData("text/plain", words);
+        document.getElementById("pairing-code").dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+      }, text);
+      await connected;
+      assert.deepEqual(sent, ["123456"], text);
+    }
   },
   async "the headset shows the code in two halves and who came in with it"(open) {
     const page = await open({ look: "a", tab: "system", clock: true });
