@@ -58,6 +58,11 @@ const change = (page, path, edit) => page.route((u) => u.pathname === path, asyn
   await route.fulfill({ response, json: edit(data) || data });
 });
 
+// What FrameLoad hands out before a report is sent to GitHub: as long as it can be, with lines that have no space.
+const REPORT = { success: true, id: "r1", repo: "Crypto90/frameload", public: true, comment: false, number: null, again_of: null, labels: ["crash-report", "crash"],
+  title: `Alpha Arena crashed - com.studio.alpha ${"x".repeat(60)}`,
+  body: Array.from({ length: 700 }, (_, n) => (n % 9 ? `**${n}** <b>a line</b> &amp; \t"more" of the log ${"word ".repeat(12)}` : "x".repeat(300))).join("\n").slice(0, 65000) };
+
 // A library with something of everything: BETA has to be ported and that failed, GAMMA cannot run, ALPHA has an update.
 const [ALPHA, BETA] = ["com.studio.alpha", "com.studio.beta"];
 async function mixedLibrary(page, newFrameLoad = true) {
@@ -76,6 +81,7 @@ async function mixedLibrary(page, newFrameLoad = true) {
     tasks: ["downloading", "queued", "paused", "waiting", "waiting_for_game", "installing", "completed", "canceled", "error"].map((status) => task(status)) });
   await page.route((u) => u.pathname.startsWith("/api/sessions/"), (route) => route.fulfill({ json: { exists: true, client_local: true, copy_text: "x", excerpt: ["a line"], lines: ["a line"],
     findings: [{ severity: "error", title: "It crashed", advice: "Try again." }], record: { package: ALPHA, title: "Alpha Arena", headline: "It crashed", outcome: "crashed", end: 5, cause: "It crashed" } } }));
+  await answer(page, "/api/reports/github/prepare", REPORT);
   await answer(page, "/api/installed/backups", { total_bytes: 3, skipped: [{ package: BETA, title: "Beta Beats", size_bytes: 5 }], backups: [{ filename: "a", package: ALPHA, title: "Alpha Arena", modified: 5, size_bytes: 1, kind: "update", complete: false, installed: true }] });
   await answer(page, "/api/storage/moves", { moves: [{ id: "m", packages: [BETA], package: BETA, title: "Beta Beats", target_name: "a card", step: "copying", running: true, percent: 40, written: 1, total: 2, written_formatted: "1 GB", total_formatted: "2 GB" }] });
   await answer(page, "/api/access/devices", { local: true, addresses: [], devices: [{ id: "a", label: "A phone", created: 5 }] });
@@ -93,6 +99,7 @@ const PLACES = {
   "page in Browse": 'openGameModal(state.catalog.items[0].id, "catalog")', "now playing": `openPlayOverlay("${ALPHA}")`,
   settings: `await openTuningModal("${ALPHA}")`, defaults: "await openGlobalTuningModal(); await openTuningModal('__global__');",
   files: "await openFileBrowser()", "what happened": `await openSessionDialog("${ALPHA}")`, "launch log": `await openLogModal("${ALPHA}")`,
+  "send to GitHub": `await openSessionDialog("${ALPHA}"); await openLogModal("${ALPHA}"); await sendLogToGithub()`,
   porting: "openPortingModal()", "install drive": `chooseInstallDrive("A game", 5); ${later(150)}`, sources: "openAppSourcesModal()",
   question: 'confirmDialog("Uninstall it?", "Its saves stay.", { yes: "Uninstall", danger: true }); 0', mirror: "openMirrorModal()", update: "openUpdateModal()",
   "uninstall FrameLoad": "openUninstallAppModal()", "clean cache": "openCleanCacheModal()", "uninstall games": "openBatchUninstallModal()",
@@ -135,7 +142,7 @@ const controlFaults = () => {
 async function contrastFaults(page) {
   await page.evaluate(() => scrollTo(0, 0));
   const measure = () => page.evaluate(() => Array.from(document.querySelectorAll(".badge, .download-state, .doctor-state, .temp-chip, .a-flag, .a-compat, .sp-pip, .c-row i, .e-chip, .f-pill, "
-    + ".tuning-micro-note, .storage-game-breakdown, .btn-danger, .btn-secondary, .btn-primary, .btn-kofi, .card-btn, .storage-backup-note, .storage-backup-text span, .storage-backup-text em, .storage-task-text span:not(.storage-task-bar), #inspect-meta, .job-result span, #access-code-note")).filter((el) => {
+    + ".tuning-micro-note, .storage-game-breakdown, .btn-danger, .btn-secondary, .btn-primary, .btn-kofi, .card-btn, .storage-backup-note, .storage-backup-text span, .storage-backup-text em, .storage-task-text span:not(.storage-task-bar), #inspect-meta, .job-result span, #access-code-note, #github-modal :is(p, h3, strong, span, pre)")).filter((el) => {
     const r = el.getBoundingClientRect(), top = gamepadNav.getActiveModal(), hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
     return el.innerText.trim() && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && !el.disabled && (!top || top.contains(el))
       && hit && (el.contains(hit) || hit.contains(el));  // on the screen, under nothing
@@ -437,6 +444,143 @@ const checks = {
       assert.deepEqual([now, answer], ["confirm-no", false], `look ${look}`);
     }
   },
+  // --- Send to GitHub: the text first ------------------------------------------------------------
+  async "Send to GitHub shows the text first, and Don't Send posts nothing"(open) {
+    let prepared = 0, hold = null;
+    const sent = [];
+    const page = await open({ look: "a", before: async (p) => {
+      await mixedLibrary(p);
+      await answer(p, "/api/reports/github", { configured: true, repo: REPORT.repo, hint: "...abcd" });
+      await p.route((u) => u.pathname === "/api/reports/github/prepare", async (route) => { prepared++; await hold; return route.fulfill({ json: REPORT }); });
+      await answer(p, "/api/reports/github/send", (request) => { sent.push(request.postDataJSON()); return { success: true, number: 7, repo: REPORT.repo, comment: false }; });
+    } });
+    await until(page, () => state.github.configured);
+    const top = () => page.evaluate(() => gamepadNav.getActiveModal().id);
+    const press = (id) => page.evaluate((i) => { gamepadNav.setFocus(document.querySelector(i)); return pad.press(0); }, id);
+    for (const [from, code] of [["session", `openSessionDialog("${ALPHA}")`], ["log", `openLogModal("${ALPHA}")`]]) {
+      let go;
+      hold = new Promise((r) => { go = r; });
+      await page.evaluate(code);
+      await press(`#${from}-github`);
+      await focusIs(page, "#github-cancel", `${from}: while GitHub is asked`);
+      assert.match(await page.innerText("#github-modal"), /Asking GitHub[^]*Don't Send$/);
+      await page.evaluate(() => pad.press(1));  // closed before the answer: it must not come back
+      await focusIs(page, `#${from}-github`, `${from}: closed while GitHub is asked`);
+      go();
+      await sleep(150);
+      assert.equal(await top(), `${from}-modal`);
+
+      await page.evaluate(() => pad.press(0));
+      await until(page, () => document.getElementById("github-post").checkVisibility());
+      await focusIs(page, "#github-cancel", `${from}: the text is there`);
+      const shown = await page.evaluate(() => [document.getElementById("github-report-title").textContent, document.getElementById("github-report-text").textContent]);
+      assert.deepEqual(shown, [REPORT.title, REPORT.body]);
+      assert.match(await page.innerText("#github-facts"), /Crypto90\/frameload[^]*anybody can read[^]*new issue[^]*crash-report, crash/);
+      await page.evaluate(() => pad.press(0));  // Don't Send, where the focus is
+      await focusIs(page, `#${from}-github`, `${from}: not sent`);
+      assert.equal(await top(), `${from}-modal`);  // only the one on top is closed
+      await page.evaluate(() => pad.press(1));
+    }
+    assert.deepEqual([sent, prepared], [[], 4]);
+    // Send: what FrameLoad keeps under the id of the text that was shown, and nothing else.
+    await page.evaluate(`openSessionDialog("${ALPHA}")`);
+    await press("#session-github");
+    await until(page, () => document.getElementById("github-post").checkVisibility());
+    await page.evaluate(() => pad.press(15));
+    await focusIs(page, "#github-post", "D-pad right");
+    await page.evaluate(() => { const post = document.getElementById("github-post"); post.click(); post.click(); });
+    await focusIs(page, "#session-github", "sent");
+    assert.deepEqual(sent, [{ id: "r1" }]);
+    assert.ok((await toasts(page)).some(([type, text]) => type === "success" && /issue #7/.test(text)));
+  },
+  async "Send to GitHub says what is wrong, and shows a changed text again"(open) {
+    let first = REPORT, send = { success: false, look_again: true, error: "Issue #3 is not open any more. Nothing was sent." };
+    const page = await open({ look: "a", before: async (p) => {
+      await mixedLibrary(p);
+      await answer(p, "/api/reports/github/prepare", () => first);
+      await answer(p, "/api/reports/github/send", () => send);
+    } });
+    const facts = () => page.innerText("#github-facts");
+    const show = () => page.evaluate((pkg) => sendToGithub(pkg, "session", true), ALPHA);
+    first = { ...REPORT, title: undefined, labels: undefined, comment: true, number: 3, public: false };
+    await show();
+    assert.match(await facts(), /only people with access[^]*comment on issue #3/);
+    assert.equal(await page.isVisible("#github-report-named"), false);  // a comment has no title
+    first = { ...REPORT, id: "r2", body: "the new text", again_of: 3, public: null };
+    await page.click("#github-post");
+    await until(page, () => document.getElementById("github-report-text").textContent === "the new text");
+    assert.match(await facts(), /#3 is not open any more[^]*Look through it again[^]*may be public[^]*new issue[^]*#3 about the same problem is closed/);
+    await focusIs(page, "#github-cancel", "the new text");
+    send = { success: false, error: "The token cannot create issues in Crypto90/frameload." };
+    await page.click("#github-post");
+    await until(page, () => /cannot create issues/.test(document.getElementById("github-facts").textContent));
+    assert.deepEqual([await page.isEnabled("#github-post"), await page.innerText("#github-post")], [true, "Send"]);  // it can be tried again
+    first = { success: false, error: "GitHub refused the token." };
+    await show();
+    assert.match(await facts(), /cannot be sent[^]*refused the token/);
+    assert.equal(await page.innerText("#github-modal .github-actions"), "Close");
+    first = { success: true, already: true, number: 9, repo: REPORT.repo, comment: true };
+    await show();
+    assert.match(await facts(), /already sent as a comment on issue #9[^]*nothing to send/);
+    assert.equal(await page.innerText("#github-modal .github-actions"), "Close");
+  },
+  async "the text for GitHub scrolls with the arrows, the stick and a finger, and its buttons stay"(open) {
+    for (const phone of [false, true]) {
+      const page = await open({ look: "a", phone, before: mixedLibrary });
+      await page.addStyleTag({ content: atOnce });
+      const at = () => page.evaluate(() => document.querySelector("#github-modal .modal-content").scrollTop);
+      for (const look of LOOKS) {
+        await wear(page, look);
+        await page.evaluate((pkg) => sendToGithub(pkg, "session", false), ALPHA);
+        for (const how of ["top", "middle", "end"]) {
+          const faults = await page.evaluate((h) => {
+            const box = document.querySelector("#github-modal .modal-content");
+            box.scrollTop = { top: 0, middle: box.scrollHeight / 2, end: box.scrollHeight }[h];
+            const faults = box.scrollWidth > box.clientWidth ? ["sideways"] : [];
+            for (const id of ["github-cancel", "github-post"]) {
+              const el = document.getElementById(id), r = el.getBoundingClientRect(), hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+              if (r.bottom > innerHeight || !el.contains(hit)) faults.push(id);
+            }
+            if (h === "end" && document.getElementById("github-report-text").getBoundingClientRect().bottom > document.querySelector(".github-actions").getBoundingClientRect().top) faults.push("the last lines are covered");
+            return faults;
+          }, how);
+          assert.deepEqual(faults, [], `look ${look}, ${phone ? "phone" : "headset"}, ${how}`);
+        }
+        await page.evaluate(() => closeGithubDialog());
+      }
+      await page.evaluate((pkg) => sendToGithub(pkg, "session", false), ALPHA);
+      if (phone) {
+        const finger = await page.context().newCDPSession(page);
+        await finger.send("Input.synthesizeScrollGesture", { x: 190, y: 500, yDistance: -250, gestureSourceType: "touch", speed: 1500 });
+        assert.ok(await at() > 100, "a finger");
+        continue;
+      }
+      await until(page, () => document.querySelector(".scroll-rail.visible.in-dialog"));
+      await page.click('.scroll-rail [data-scroll="down"]');
+      await sleep(400);
+      const arrows = await at();
+      assert.ok(arrows > 50, "the arrows");
+      await page.evaluate(async () => {
+        const [stick] = navigator.getGamepads();
+        stick.axes = [0, 0, 0, 1];
+        for (let i = 0; i < 15; i++) await new Promise(requestAnimationFrame);
+        stick.axes = [0, 0, 0, 0];
+      });
+      assert.ok(await at() > arrows + 100, "the right stick");
+      // The mouse of a PC selects in the text; on the headset, where the laser is a mouse, it scrolls.
+      for (const headset of [false, true]) {
+        await page.evaluate(([pkg, local]) => { getSelection().removeAllRanges(); return sendToGithub(pkg, "session", local); }, [ALPHA, headset]);
+        const box = await page.evaluate(() => { const r = document.getElementById("github-report-text").getBoundingClientRect(); return [r.x, r.y]; });
+        await page.mouse.move(box[0] + 40, box[1] + 90);
+        await page.mouse.down();
+        await page.mouse.move(box[0] + 300, box[1] + 60, { steps: 6 });
+        await page.mouse.move(box[0] + 300, box[1] + 30, { steps: 6 });
+        await page.mouse.up();
+        const [chars, moved] = [await page.evaluate(() => String(getSelection()).length), await at()];
+        assert.deepEqual([chars > 20, moved > 20], [!headset, headset], `headset ${headset}: ${chars} characters, ${moved} px`);
+      }
+    }
+  },
   // --- what the looks show ---------------------------------------------------------------------
   ...Object.fromEntries(LOOKS.map((look) => [`look ${look}: every control can be pressed, has a name and is on the page`, async (open) => {
     for (const phone of [false, true]) {
@@ -458,7 +602,7 @@ const checks = {
     await page.addStyleTag({ content: atOnce });
     for (const mode of look === "f" ? ["light", "dark"] : ["light"]) {
       await page.evaluate(([l, m]) => applySkin(l, m), [look, mode]);
-      for (const name of ["library", "downloads", "storage", "system", "game page", "question", "sources"]) {
+      for (const name of ["library", "downloads", "storage", "system", "game page", "question", "sources", "send to GitHub"]) {
         await page.setViewportSize({ width: 1280, height: 800 });
         await goTo(page, PLACES[name]);
         const height = await page.evaluate(() => Math.max(1500, document.documentElement.scrollHeight + 300));

@@ -5597,7 +5597,7 @@ function openSessionLog() {
 }
 
 // === Send to GitHub (System > Crash Reports to GitHub) ===
-// One press sends the report as an issue; the same problem of the same game version becomes a
+// The report becomes an issue; the same problem of the same game version becomes a
 // comment on its open issue. The buttons only show once a token is set.
 state.github = { configured: false, repo: "" };
 
@@ -5744,42 +5744,109 @@ async function removeGithubToken() {
   }
 }
 
-async function sendToGithub(button, pkg, source) {
-  if (!pkg || (button && button.disabled)) return;
-  const label = button ? (button.dataset.label || button.textContent) : "";
-  if (button) {
-    button.dataset.label = label;
-    button.disabled = true;
-    button.textContent = "Sending...";
+// Send to GitHub shows first what would be sent, and where: anybody may be able to read it there, and no pattern knows
+// everything that is personal. FrameLoad keeps the text it handed out, and Send names it by its id, so nothing else can
+// be posted. Closing the dialog while GitHub is asked sends nothing.
+state.githubReport = null;  // the one in the dialog: { pkg, source, local } and what FrameLoad answered
+
+async function sendToGithub(pkg, source, local, changed = "") {
+  if (!pkg) return;
+  const report = state.githubReport = { pkg, source, local };
+  drawGithubDialog([{ title: "Asking GitHub...", advice: "FrameLoad looks for an open issue about the same problem. Nothing is sent yet." }], report);
+  let facts;
+  try {
+    Object.assign(report, await apiPost("/api/reports/github/prepare", { package: pkg, source }));
+    facts = githubFacts(report);
+  } catch (e) {
+    facts = [{ severity: "error", title: "The report cannot be sent", advice: e.message }];
   }
+  if (state.githubReport !== report) return;  // closed meanwhile
+  report.asked = true;
+  if (changed) facts.unshift({ severity: "warn", title: changed, advice: report.id ? "Below is what would be sent now. Look through it again." : "" });
+  drawGithubDialog(facts, report);
+}
+
+function githubFacts(report) {
+  const issue = `issue #${report.number}`;
+  if (report.already) {
+    return [{ severity: "ok", title: "Already sent",
+      advice: `This session was already sent as ${report.comment ? `a comment on ${issue}` : issue} in ${report.repo}. There is nothing to send.` }];
+  }
+  return [{
+    severity: report.public === false ? "ok" : "warn", title: `It goes to ${report.repo}`,
+    advice: report.public ? "This repository is public: anybody can read what you send."
+      : report.public === false ? "This repository is private: only people with access to it can read what you send."
+      : "FrameLoad could not find out who can read this repository. It may be public, and then anybody can read what you send.",
+  }, report.comment ? {
+    title: `It becomes a comment on ${issue}`, advice: "That issue is open and about the same problem.",
+  } : {
+    title: "It becomes a new issue",
+    advice: `${report.again_of ? `Issue #${report.again_of} about the same problem is closed.` : "FrameLoad found no open issue about the same problem."} Labels: ${report.labels.join(", ")}.`,
+  }];
+}
+
+function drawGithubDialog(facts, report) {
+  document.getElementById("github-facts").innerHTML = facts.map(f =>
+    `<div class="log-finding ${f.severity || ""}"><strong>${escapeHtml(f.title)}</strong>${f.advice ? `<span>${escapeHtml(f.advice)}</span>` : ""}</div>`).join("");
+  document.getElementById("github-report").hidden = !report.id;
+  document.getElementById("github-report-named").hidden = !report.title;  // a comment has none
+  document.getElementById("github-report-title").textContent = report.title || "";
+  const text = document.getElementById("github-report-text");
+  text.textContent = report.body || "";
+  text.toggleAttribute("data-drag-selects", !report.local);
+  const post = document.getElementById("github-post");
+  post.hidden = !report.id;
+  post.disabled = false;
+  post.textContent = "Send";
+  document.getElementById("github-cancel").textContent = report.id || !report.asked ? "Don't Send" : "Close";
+  openDialog("github-modal", "#github-cancel");  // Send publishes something: never where the focus is
+  document.querySelector("#github-modal .modal-content").scrollTop = 0;
+}
+
+function closeGithubDialog() {
+  state.githubReport = null;
+  closeDialog("github-modal");
+}
+
+async function postGithubReport() {
+  const report = state.githubReport;
+  const post = document.getElementById("github-post");
+  if (!report || !report.id || post.disabled) return;
+  const cancel = document.getElementById("github-cancel");
+  openDialog("github-modal", cancel);  // Send is switched off now
+  post.disabled = true;
+  post.textContent = "Sending...";
+  cancel.textContent = "Close";
   let res;
   try {
-    res = await apiPost("/api/reports/github/send", { package: pkg, source });
+    res = await apiPost("/api/reports/github/send", { id: report.id });
   } catch (e) {
-    res = { success: false, error: e.message };
+    res = { success: false, look_again: e.data.look_again, error: e.message };
   }
-  if (button) {
-    button.disabled = false;
-    button.textContent = res.success ? `Sent #${res.number}` : label;
-    if (res.success) setTimeout(() => { button.textContent = label; }, 6000);
-  }
-  if (!res.success) {
-    showToast(res.error || "The report could not be sent.", "error");
-  } else if (res.already) {
-    showToast(`This session was already sent: issue #${res.number} in ${res.repo}.`, "info");
+  const open = state.githubReport === report;  // closed meanwhile: a message says how it went
+  if (res.success) {
+    if (open) closeGithubDialog();
+    if (res.already) showToast(`This session was already sent: issue #${res.number} in ${res.repo}.`, "info");
+    else showToast(res.comment ? `Added to issue #${res.number} in ${res.repo}.` : `Sent as issue #${res.number} in ${res.repo}.`, "success");
+  } else if (!open) {
+    showToast(res.error, "error");
+  } else if (res.look_again) {
+    sendToGithub(report.pkg, report.source, report.local, res.error);
   } else {
-    showToast(res.comment ? `Added to issue #${res.number} (the same problem was reported before).` : `Sent as issue #${res.number} in ${res.repo}.`, "success");
+    drawGithubDialog([{ severity: "error", title: "Sending did not work", advice: res.error }, ...githubFacts(report)], report);
   }
 }
 
-function sendSessionToGithub(button) {
+function sendSessionToGithub() {
   const rec = state.sessions.current;
-  return sendToGithub(button, rec && rec.package, "session");
+  return sendToGithub(rec && rec.package, "session", state.sessions.local);
 }
 
-function sendLogToGithub(button) {
-  return sendToGithub(button, state.logView.pkg, state.logView.source);
+function sendLogToGithub() {
+  return sendToGithub(state.logView.pkg, state.logView.source, state.logView.local);
 }
+window.closeGithubDialog = closeGithubDialog;
+window.postGithubReport = postGithubReport;
 window.saveGithubReports = saveGithubReports;
 window.checkGithubReports = checkGithubReports;
 window.removeGithubToken = removeGithubToken;

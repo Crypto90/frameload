@@ -90,7 +90,7 @@ LIVE_RECHECK = 5  # seconds after which Live View looks again whether its viewer
 # POSTs that act on one game and need its package, besides everything under /api/installed/ (see require_package).
 ONE_GAME_ROUTES = frozenset({
     "/api/updates/game", "/api/storage/move", "/api/porting/port", "/api/sessions/seen", "/api/sessions/save",
-    "/api/reports/github/send",
+    "/api/reports/github/prepare",
 })
 
 # What a POST may only give as text. A number would be taken for one of this program's open files and closed after use:
@@ -1103,10 +1103,16 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 self.send_json({"success": False, "error": str(e)}, status=HTTPStatus.BAD_REQUEST)
         elif path == "/api/reports/github/check":
             self.send_json(github_reports.check())
+        elif path == "/api/reports/github/prepare":
+            self.send_json(github_reports.prepare(body["package"], "live" if body.get("source") == "live" else "session",
+                                                  str(body.get("note") or "")))
         elif path == "/api/reports/github/send":
-            pkg = body.get("package", "")
-            self.send_json(github_reports.send(pkg, "live" if body.get("source") == "live" else "session",
-                                               str(body.get("note") or "")))
+            # Only a text the player was shown. A page of an older FrameLoad still names a game instead.
+            report_id = body.get("id")
+            if isinstance(report_id, str) and report_id:
+                self.send_json(github_reports.send(report_id))
+            else:
+                self.send_json({"success": False, "error": github_reports.NOT_SHOWN}, status=HTTPStatus.BAD_REQUEST)
         elif path == "/api/guard/settings":
             with Config.lock:
                 saved = FreezeGuard.save_settings(body)

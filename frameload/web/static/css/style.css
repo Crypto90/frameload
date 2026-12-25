@@ -3518,6 +3518,13 @@ button.dropdown-item { width: 100%; border: 0; background: none; font: inherit; 
 #github-reports-status[data-kind="ok"] { color: var(--accent-emerald); }
 #github-reports-status[data-kind="error"] { color: var(--danger-text); }
 
+/* Send to GitHub: the text moves with the dialog, as the logs do; the buttons stay in view below it. */
+#github-modal .modal-content { padding-bottom: 0; }
+.github-look { margin: 14px 0; font-size: 0.92rem; line-height: 1.55; color: var(--text); }
+#github-report-title { font-weight: 600; color: var(--text-strong); -webkit-user-select: text; user-select: text; }
+#github-report-text { font-size: 0.8rem; color: var(--text); -webkit-user-select: text; user-select: text; }
+.github-actions { position: sticky; bottom: 0; padding: 14px 0 20px; background: var(--modal-bg); border-top: 1px solid var(--line); }
+
 /* Now Playing: the running game's screen (openPlayOverlay in app.js). It is a dialog, so the
    controller's focus and B stay inside it, but it fills the page over the game's own art. */
 .telemetry-chip.playing-chip {
