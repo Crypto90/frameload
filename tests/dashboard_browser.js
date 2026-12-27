@@ -58,6 +58,11 @@ const change = (page, path, edit) => page.route((u) => u.pathname === path, asyn
   await route.fulfill({ response, json: edit(data) || data });
 });
 
+// What FrameLoad hands out before a report is sent to GitHub: as long as it can be, with lines that have no space.
+const REPORT = { success: true, id: "r1", repo: "Crypto90/frameload", public: true, comment: false, number: null, again_of: null, labels: ["crash-report", "crash"],
+  title: `Alpha Arena crashed - com.studio.alpha ${"x".repeat(60)}`,
+  body: Array.from({ length: 700 }, (_, n) => (n % 9 ? `**${n}** <b>a line</b> &amp; \t"more" of the log ${"word ".repeat(12)}` : "x".repeat(300))).join("\n").slice(0, 65000) };
+
 // A library with something of everything: BETA has to be ported and that failed, GAMMA cannot run, ALPHA has an update.
 const [ALPHA, BETA] = ["com.studio.alpha", "com.studio.beta"];
 async function mixedLibrary(page, newFrameLoad = true) {
@@ -76,23 +81,41 @@ async function mixedLibrary(page, newFrameLoad = true) {
     tasks: ["downloading", "queued", "paused", "waiting", "waiting_for_game", "installing", "completed", "canceled", "error"].map((status) => task(status)) });
   await page.route((u) => u.pathname.startsWith("/api/sessions/"), (route) => route.fulfill({ json: { exists: true, client_local: true, copy_text: "x", excerpt: ["a line"], lines: ["a line"],
     findings: [{ severity: "error", title: "It crashed", advice: "Try again." }], record: { package: ALPHA, title: "Alpha Arena", headline: "It crashed", outcome: "crashed", end: 5, cause: "It crashed" } } }));
+  await answer(page, "/api/reports/github/prepare", REPORT);
   await answer(page, "/api/installed/backups", { total_bytes: 3, skipped: [{ package: BETA, title: "Beta Beats", size_bytes: 5 }], backups: [{ filename: "a", package: ALPHA, title: "Alpha Arena", modified: 5, size_bytes: 1, kind: "update", complete: false, installed: true }] });
   await answer(page, "/api/storage/moves", { moves: [{ id: "m", packages: [BETA], package: BETA, title: "Beta Beats", target_name: "a card", step: "copying", running: true, percent: 40, written: 1, total: 2, written_formatted: "1 GB", total_formatted: "2 GB" }] });
   await answer(page, "/api/access/devices", { local: true, addresses: [], devices: [{ id: "a", label: "A phone", created: 5 }] });
 }
+
+// First steps (manager/first_steps.py): the server's answer with one step in every state, or changed by hand.
+const firstSteps = (states = {}, more = {}) => ({ shown: true, finished: false, ...more, steps: Object.entries({ headset: "problem", install: "done",
+  tools: "working", steam: "todo", start: "todo", devices: "optional", ...states }).map(([id, state]) => ({ id, state, text: `What ${id} says: ${state}.`,
+  ...(id === "steam" ? { restart: true, whole: true } : {}) })) });
+// A page that may have the card (server.serve_index marks it), on an empty library or this one.
+const newPlayer = async (page, steps, empty = true) => {
+  await page.route((u) => u.pathname === "/", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: (await response.text()).replace('id="first-steps"', 'id="first-steps" data-ask="1"') });
+  });
+  await answer(page, "/api/first-steps", steps);
+  if (empty) await answer(page, "/api/installed", { games: [] });
+};
 
 // Every tab and every dialog; what each function leaves open is closed before the next one.
 const later = (ms = 0) => `await new Promise((r) => setTimeout(r, ${ms}));`;
 const PLACES = {
   "a running game": `goToTab("library"); state.installed.find((g) => g.package === "${ALPHA}").is_running = true; state.play.dismissed.add("${ALPHA}");
     renderPortingJob({ id: "p", kind: "port", package: "${BETA}", status: "running", step: 0, progress: 43, steps: ["One"] }); renderInstalledGrid(); renderStopChip();`,
-  library: 'await loadInstalled(); goToTab("library")', catalog: 'goToTab("catalog")', sideload: 'goToTab("sideload")', downloads: 'goToTab("downloads")',
+  "first steps": `goToTab("library"); takeFirstSteps(${JSON.stringify(firstSteps())});`,
+  "first steps, all done": `goToTab("library"); takeFirstSteps(${JSON.stringify(firstSteps({}, { finished: true }))});`,
+  library: 'takeFirstSteps({}); await loadInstalled(); goToTab("library")', catalog: 'goToTab("catalog")', sideload: 'goToTab("sideload")', downloads: 'goToTab("downloads")',
   storage: `goToTab("storage"); document.querySelector('#storage-games-list [aria-checked="false"]').click(); toggleStorageMenu();`,
   system: 'goToTab("system"); await runDoctor(); await showPairingCode();',
   "game page": `openGameModal("${ALPHA}", "installed"); openModalMods();`, "page of a game that cannot run": `openGameModal("${GAMMA}", "installed")`,
   "page in Browse": 'openGameModal(state.catalog.items[0].id, "catalog")', "now playing": `openPlayOverlay("${ALPHA}")`,
   settings: `await openTuningModal("${ALPHA}")`, defaults: "await openGlobalTuningModal(); await openTuningModal('__global__');",
   files: "await openFileBrowser()", "what happened": `await openSessionDialog("${ALPHA}")`, "launch log": `await openLogModal("${ALPHA}")`,
+  "send to GitHub": `await openSessionDialog("${ALPHA}"); await openLogModal("${ALPHA}"); await sendLogToGithub()`,
   porting: "openPortingModal()", "install drive": `chooseInstallDrive("A game", 5); ${later(150)}`, sources: "openAppSourcesModal()",
   question: 'confirmDialog("Uninstall it?", "Its saves stay.", { yes: "Uninstall", danger: true }); 0', mirror: "openMirrorModal()", update: "openUpdateModal()",
   "uninstall FrameLoad": "openUninstallAppModal()", "clean cache": "openCleanCacheModal()", "uninstall games": "openBatchUninstallModal()",
@@ -135,7 +158,7 @@ const controlFaults = () => {
 async function contrastFaults(page) {
   await page.evaluate(() => scrollTo(0, 0));
   const measure = () => page.evaluate(() => Array.from(document.querySelectorAll(".badge, .download-state, .doctor-state, .temp-chip, .a-flag, .a-compat, .sp-pip, .c-row i, .e-chip, .f-pill, "
-    + ".tuning-micro-note, .storage-game-breakdown, .btn-danger, .btn-secondary, .btn-primary, .btn-kofi, .card-btn, .storage-backup-note, .storage-backup-text span, .storage-backup-text em, .storage-task-text span:not(.storage-task-bar), #inspect-meta, .job-result span, #access-code-note")).filter((el) => {
+    + ".tuning-micro-note, .storage-game-breakdown, .btn-danger, .btn-secondary, .btn-primary, .btn-kofi, .card-btn, .storage-backup-note, .storage-backup-text span, .storage-backup-text em, .storage-task-text span:not(.storage-task-bar), #inspect-meta, .job-result span, #access-code-note, .first-steps strong, .first-steps em, .first-steps p, #github-modal :is(p, h3, strong, span, pre)")).filter((el) => {
     const r = el.getBoundingClientRect(), top = gamepadNav.getActiveModal(), hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
     return el.innerText.trim() && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && !el.disabled && (!top || top.contains(el))
       && hit && (el.contains(hit) || hit.contains(el));  // on the screen, under nothing
@@ -437,6 +460,144 @@ const checks = {
       assert.deepEqual([now, answer], ["confirm-no", false], `look ${look}`);
     }
   },
+  // --- Send to GitHub: the text first ------------------------------------------------------------
+  async "Send to GitHub shows the text first, and Don't Send posts nothing"(open) {
+    let prepared = 0, hold = null;
+    const sent = [];
+    const page = await open({ look: "a", before: async (p) => {
+      await mixedLibrary(p);
+      await answer(p, "/api/reports/github", { configured: true, repo: REPORT.repo, hint: "...abcd" });
+      await p.route((u) => u.pathname === "/api/reports/github/prepare", async (route) => { prepared++; await hold; return route.fulfill({ json: REPORT }); });
+      await answer(p, "/api/reports/github/send", (request) => { sent.push(request.postDataJSON()); return { success: true, number: 7, repo: REPORT.repo, comment: false }; });
+    } });
+    await until(page, () => state.github.configured);
+    const top = () => page.evaluate(() => gamepadNav.getActiveModal().id);
+    const press = (id) => page.evaluate((i) => { gamepadNav.setFocus(document.querySelector(i)); return pad.press(0); }, id);
+    for (const [from, code] of [["session", `openSessionDialog("${ALPHA}")`], ["log", `openLogModal("${ALPHA}")`]]) {
+      let go;
+      hold = new Promise((r) => { go = r; });
+      await page.evaluate(code);
+      await press(`#${from}-github`);
+      await focusIs(page, "#github-cancel", `${from}: while GitHub is asked`);
+      assert.match(await page.innerText("#github-modal"), /Asking GitHub[^]*Don't Send$/);
+      await page.evaluate(() => pad.press(1));  // closed before the answer: it must not come back
+      await focusIs(page, `#${from}-github`, `${from}: closed while GitHub is asked`);
+      for (let i = 0; i < 3; i++) await page.evaluate(async () => { await pad.press(0); await pad.press(1); });  // the same question: `prepared` below
+      go();
+      await sleep(150);
+      assert.equal(await top(), `${from}-modal`);
+
+      await page.evaluate(() => pad.press(0));
+      await until(page, () => document.getElementById("github-post").checkVisibility());
+      await focusIs(page, "#github-cancel", `${from}: the text is there`);
+      const shown = await page.evaluate(() => [document.getElementById("github-report-title").textContent, document.getElementById("github-report-text").textContent]);
+      assert.deepEqual(shown, [REPORT.title, REPORT.body]);
+      assert.match(await page.innerText("#github-facts"), /Crypto90\/frameload[^]*anybody can read[^]*new issue[^]*crash-report, crash/);
+      await page.evaluate(() => pad.press(0));  // Don't Send, where the focus is
+      await focusIs(page, `#${from}-github`, `${from}: not sent`);
+      assert.equal(await top(), `${from}-modal`);  // only the one on top is closed
+      await page.evaluate(() => pad.press(1));
+    }
+    assert.deepEqual([sent, prepared], [[], 4]);
+    // Send: what FrameLoad keeps under the id of the text that was shown, and nothing else.
+    await page.evaluate(`openSessionDialog("${ALPHA}")`);
+    await press("#session-github");
+    await until(page, () => document.getElementById("github-post").checkVisibility());
+    await page.evaluate(() => pad.press(15));
+    await focusIs(page, "#github-post", "D-pad right");
+    await page.evaluate(() => { const post = document.getElementById("github-post"); post.click(); post.click(); });
+    await focusIs(page, "#session-github", "sent");
+    assert.deepEqual(sent, [{ id: "r1" }]);
+    assert.ok((await toasts(page)).some(([type, text]) => type === "success" && /issue #7/.test(text)));
+  },
+  async "Send to GitHub says what is wrong, and shows a changed text again"(open) {
+    let first = REPORT, send = { success: false, look_again: true, error: "Issue #3 is not open any more. Nothing was sent." };
+    const page = await open({ look: "a", before: async (p) => {
+      await mixedLibrary(p);
+      await answer(p, "/api/reports/github/prepare", () => first);
+      await answer(p, "/api/reports/github/send", () => send);
+    } });
+    const facts = () => page.innerText("#github-facts");
+    const show = () => page.evaluate((pkg) => sendToGithub(pkg, "session", true), ALPHA);
+    first = { ...REPORT, title: undefined, labels: undefined, comment: true, number: 3, public: false };
+    await show();
+    assert.match(await facts(), /only people with access[^]*comment on issue #3/);
+    assert.equal(await page.isVisible("#github-report-named"), false);  // a comment has no title
+    first = { ...REPORT, id: "r2", body: "the new text", again_of: 3, public: null };
+    await page.click("#github-post");
+    await until(page, () => document.getElementById("github-report-text").textContent === "the new text");
+    assert.match(await facts(), /#3 is not open any more[^]*Look through it again[^]*may be public[^]*new issue[^]*#3 about the same problem is closed/);
+    await focusIs(page, "#github-cancel", "the new text");
+    send = { success: false, error: "The token cannot create issues in Crypto90/frameload." };
+    await page.click("#github-post");
+    await until(page, () => /cannot create issues/.test(document.getElementById("github-facts").textContent));
+    assert.deepEqual([await page.isEnabled("#github-post"), await page.innerText("#github-post")], [true, "Send"]);  // it can be tried again
+    first = { success: false, error: "GitHub refused the token." };
+    await show();
+    assert.match(await facts(), /cannot be sent[^]*refused the token/);
+    assert.equal(await page.innerText("#github-modal .github-actions"), "Close");
+    first = { success: true, already: true, number: 9, repo: REPORT.repo, comment: true };
+    await show();
+    assert.match(await facts(), /already sent as a comment on issue #9[^]*nothing to send/);
+    assert.equal(await page.innerText("#github-modal .github-actions"), "Close");
+  },
+  async "the text for GitHub scrolls with the arrows, the stick and a finger, and its buttons stay"(open) {
+    for (const phone of [false, true]) {
+      const page = await open({ look: "a", phone, before: mixedLibrary });
+      await page.addStyleTag({ content: atOnce });
+      const at = () => page.evaluate(() => document.querySelector("#github-modal .modal-content").scrollTop);
+      for (const look of LOOKS) {
+        await wear(page, look);
+        await page.evaluate((pkg) => sendToGithub(pkg, "session", false), ALPHA);
+        for (const how of ["top", "middle", "end"]) {
+          const faults = await page.evaluate((h) => {
+            const box = document.querySelector("#github-modal .modal-content");
+            box.scrollTop = { top: 0, middle: box.scrollHeight / 2, end: box.scrollHeight }[h];
+            const faults = box.scrollWidth > box.clientWidth ? ["sideways"] : [];
+            for (const id of ["github-cancel", "github-post"]) {
+              const el = document.getElementById(id), r = el.getBoundingClientRect(), hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+              if (r.bottom > innerHeight || !el.contains(hit)) faults.push(id);
+            }
+            if (h === "end" && document.getElementById("github-report-text").getBoundingClientRect().bottom > document.querySelector(".github-actions").getBoundingClientRect().top) faults.push("the last lines are covered");
+            return faults;
+          }, how);
+          assert.deepEqual(faults, [], `look ${look}, ${phone ? "phone" : "headset"}, ${how}`);
+        }
+        await page.evaluate(() => closeGithubDialog());
+      }
+      await page.evaluate((pkg) => sendToGithub(pkg, "session", false), ALPHA);
+      if (phone) {
+        const finger = await page.context().newCDPSession(page);
+        await finger.send("Input.synthesizeScrollGesture", { x: 190, y: 500, yDistance: -250, gestureSourceType: "touch", speed: 1500 });
+        assert.ok(await at() > 100, "a finger");
+        continue;
+      }
+      await until(page, () => document.querySelector(".scroll-rail.visible.in-dialog"));
+      await page.click('.scroll-rail [data-scroll="down"]');
+      await sleep(400);
+      const arrows = await at();
+      assert.ok(arrows > 50, "the arrows");
+      await page.evaluate(async () => {
+        const [stick] = navigator.getGamepads();
+        stick.axes = [0, 0, 0, 1];
+        for (let i = 0; i < 15; i++) await new Promise(requestAnimationFrame);
+        stick.axes = [0, 0, 0, 0];
+      });
+      assert.ok(await at() > arrows + 100, "the right stick");
+      // The mouse of a PC selects in the text; on the headset, where the laser is a mouse, it scrolls.
+      for (const headset of [false, true]) {
+        await page.evaluate(([pkg, local]) => { getSelection().removeAllRanges(); return sendToGithub(pkg, "session", local); }, [ALPHA, headset]);
+        const box = await page.evaluate(() => { const r = document.getElementById("github-report-text").getBoundingClientRect(); return [r.x, r.y]; });
+        await page.mouse.move(box[0] + 40, box[1] + 90);
+        await page.mouse.down();
+        await page.mouse.move(box[0] + 300, box[1] + 60, { steps: 6 });
+        await page.mouse.move(box[0] + 300, box[1] + 30, { steps: 6 });
+        await page.mouse.up();
+        const [chars, moved] = [await page.evaluate(() => String(getSelection()).length), await at()];
+        assert.deepEqual([chars > 20, moved > 20], [!headset, headset], `headset ${headset}: ${chars} characters, ${moved} px`);
+      }
+    }
+  },
   // --- what the looks show ---------------------------------------------------------------------
   ...Object.fromEntries(LOOKS.map((look) => [`look ${look}: every control can be pressed, has a name and is on the page`, async (open) => {
     for (const phone of [false, true]) {
@@ -458,7 +619,7 @@ const checks = {
     await page.addStyleTag({ content: atOnce });
     for (const mode of look === "f" ? ["light", "dark"] : ["light"]) {
       await page.evaluate(([l, m]) => applySkin(l, m), [look, mode]);
-      for (const name of ["library", "downloads", "storage", "system", "game page", "question", "sources"]) {
+      for (const name of ["first steps", "library", "downloads", "storage", "system", "game page", "question", "sources", "send to GitHub"]) {
         await page.setViewportSize({ width: 1280, height: 800 });
         await goTo(page, PLACES[name]);
         const height = await page.evaluate(() => Math.max(1500, document.documentElement.scrollHeight + 300));
@@ -939,6 +1100,172 @@ const checks = {
     await until(page, () => state.storage.data && state.updates.app);
     assert.deepEqual(early.filter((p) => /storage|updates|doctor/.test(p)), []);
   },
+  // --- first steps -----------------------------------------------------------------------------
+  async "first steps take the place of the empty library, in every look, until they are hidden"(open) {
+    let asked = 0, hidden = false;
+    const steps = firstSteps({ install: "todo", tools: "todo" });
+    const page = await open({ look: "a", before: (p) => newPlayer(p, (request) => {
+      if (request.method() === "POST") hidden = request.postDataJSON().show === false;
+      else asked++;
+      return hidden ? { shown: false } : steps;
+    }) });
+    const empty = () => page.evaluate(() => /library is empty/i.test(document.getElementById("tab-library").innerText));
+    for (const look of LOOKS) {
+      await wear(page, look);
+      assert.ok(await page.isVisible("#first-steps"), `look ${look}`);
+      assert.equal(await empty(), false, `look ${look}: said twice`);
+    }
+    await page.click("#first-steps >> text=Hide");
+    await page.waitForSelector("#first-steps", { state: "hidden" });
+    const before = asked;
+    for (const look of LOOKS) {
+      await wear(page, look);
+      assert.ok(await empty(), `look ${look}: nothing says what to do`);
+    }
+    await page.evaluate(async () => { pollNow(); await loadInstalled(); goToTab("storage"); goToTab("library"); });
+    await sleep(200);
+    assert.equal(asked, before);
+  },
+  async "first steps: an empty library is not called one before it is known"(open) {
+    let go, broken = false;
+    const known = new Promise((r) => { go = r; });
+    const before = async (p) => {
+      await newPlayer(p, {});
+      await p.route("**/api/first-steps", async (route) => { await known; await (broken ? route.fulfill({ status: 500, body: "x" }) : route.fulfill({ json: { shown: false } })); });
+    };
+    const page = await open({ look: "a", before });
+    await until(page, () => state.system);
+    assert.match(await page.innerText("#library-view"), /Loading your library/);
+    go();
+    await until(page, () => /library is empty/i.test(document.getElementById("library-view").innerText));
+    broken = true;
+    const other = await open({ look: "b", before });
+    await until(other, () => /library is empty/i.test(document.getElementById("library-view").innerText));
+  },
+  async "first steps are asked for only where the server marked the page"(open) {
+    const asked = [];
+    const watch = (p) => p.on("request", (r) => { if (r.url().endsWith("/api/first-steps")) asked.push(r.method()); });
+    await (await fetch(`${url}api/first-steps`)).json();  // the made-up library is played: nobody new
+    const page = await open({ look: "a", before: watch });
+    await page.evaluate(async () => { pollNow(); await loadInstalled(); });
+    assert.deepEqual(asked, []);
+    const none = await open({ look: "a", before: async (p) => { watch(p); await newPlayer(p, { shown: false }, false); } });
+    await until(none, () => !state.firstSteps.asking && !state.firstSteps.poll);
+    await none.evaluate(async () => { pollNow(); await loadInstalled(); });
+    assert.deepEqual(asked, ["GET"]);
+    assert.equal(await none.isVisible("#first-steps"), false);
+  },
+  async "first steps: a controller starts at what is to do and stays there"(open) {
+    let steps = firstSteps({ headset: "done", install: "todo", tools: "working" });
+    const page = await open({ look: "a", before: (p) => newPlayer(p, () => steps) });
+    const again = () => page.evaluate(() => runPoll(state.firstSteps.poll));
+    const pressed = () => page.evaluate(() => [gamepadNav.focusedElement.textContent, document.activeElement === gamepadNav.focusedElement]);
+    await until(page, () => state.firstSteps.data);
+    assert.match(await page.innerText("#first-steps"), /1 of 5 done/);
+    for (const look of LOOKS) {
+      await wear(page, look);
+      await page.evaluate(() => gamepadNav.mark(null));
+      await page.evaluate(() => pad.press(13));
+      assert.deepEqual(await pressed(), ["Install File", true], `look ${look}`);
+    }
+    await page.evaluate(() => { window.button = gamepadNav.focusedElement; });
+    steps = firstSteps({ headset: "done", install: "todo", tools: "problem" });  // another line has changed
+    await again();
+    assert.ok(await page.evaluate(() => window.button === gamepadNav.focusedElement && button.isConnected));
+    assert.equal(await page.evaluate(() => document.querySelectorAll('[data-nav-key="step:tools"] button').length), 1);
+    steps = firstSteps({ headset: "done", install: "done", tools: "problem" });  // this one is done: on to the next
+    await again();
+    assert.deepEqual(await pressed(), ["Set Up Now", true]);
+    await page.evaluate(() => { gamepadNav.setFocus(document.querySelector('[data-nav-key="tool-steps:hide"]')); });
+    steps = firstSteps({ headset: "done", install: "done", tools: "done" });
+    await again();
+    assert.deepEqual(await pressed(), ["Hide", true]);
+  },
+  async "first steps lead to where they are done"(open) {
+    const page = await open({ look: "d", before: async (p) => {
+      await mixedLibrary(p, false);
+      await newPlayer(p, firstSteps({ install: "todo" }), false);
+      await answer(p, "/api/steam/status", { restart_needed: true, can_restart: true, pending: ["Alpha Arena"] });
+    } });
+    await until(page, () => state.firstSteps.data);
+    const press = async (label) => {
+      await page.evaluate(() => goToTab("library"));
+      await page.click(`#first-steps >> text="${label}"`);
+    };
+    assert.equal(await page.isVisible("#steam-banner"), false, "the same twice");
+    await press("Install File");
+    assert.equal(await page.evaluate(() => state.activeTab), "sideload");
+    assert.equal(await page.isVisible("#steam-banner"), true);
+    await press("Browse 2D Apps");
+    assert.deepEqual(await page.evaluate(() => [state.activeTab, state.catalog.kind]), ["catalog", "flat"]);
+    await press("Open Self-Test");
+    await focusIs(page, "#btn-run-doctor", "the self-test");
+    await until(page, () => document.querySelectorAll("#doctor-results .doctor-row").length > 8);  // longer than the window
+    await until(page, () => { const top = document.getElementById("doctor-badge").getBoundingClientRect().top; return top > 0 && top < innerHeight / 2; });
+    await press("Pair a Device");
+    await focusIs(page, "#btn-access-code", "the pairing card");
+    await sleep(300);
+    const seen = await page.evaluate(() => { const box = document.getElementById("btn-access-code").getBoundingClientRect(); return box.top >= 0 && box.bottom <= innerHeight; });
+    assert.ok(seen, "the pairing card is on the screen");
+    await press("Restart Steam Now");
+    await focusIs(page, "#confirm-yes", "Steam is not restarted unasked");
+    await page.click("#confirm-no");
+    await page.evaluate(() => { window.started = []; window.launchGame = (pkg) => started.push(pkg); });
+    await press("Play Alpha Arena");  // the newest game that can run and needs nothing first
+    assert.deepEqual(await page.evaluate(() => window.started), [ALPHA]);
+  },
+  async "first steps: the banner about Steam says what is true when it comes back"(open) {
+    let steps = firstSteps(), steam = { restart_needed: true, can_restart: true, pending: ["Alpha Arena"] };
+    const page = await open({ look: "a", before: async (p) => {
+      await newPlayer(p, (request) => (request.method() === "POST" ? { shown: false } : steps), false);
+      await answer(p, "/api/steam/status", () => steam);
+    } });
+    await until(page, () => state.firstSteps.data);
+    await page.evaluate(() => { window.said = []; const banner = document.getElementById("steam-banner");
+      (function look() { if (banner.checkVisibility()) said.push(document.getElementById("steam-banner-text").textContent); requestAnimationFrame(look); })(); });
+    const says = (waits) => until(page, (w) => document.getElementById("first-steps").classList.contains("says-steam") === w, waits);
+    const again = () => page.evaluate(() => runPoll(state.firstSteps.poll));
+    await says(true);
+    steps = firstSteps({ steam: "done" });  // Steam was restarted, and this page stayed open
+    steam = { restart_needed: false, can_restart: false, pending: [] };
+    await again();
+    await says(false);
+    await sleep(100);
+    assert.deepEqual(await page.evaluate(() => said), []);
+    steps = firstSteps();  // installed from a phone: the banner of this page does not know of it yet
+    steam = { restart_needed: true, can_restart: true, pending: ["Notes"] };
+    await again();
+    await says(true);
+    await page.click("#first-steps >> text=Hide");
+    await until(page, () => said.length);
+    assert.match(await page.evaluate(() => said[0]), /^Notes\./);
+  },
+  async "first steps, all done: one line, once, and the whole list when it is asked for"(open) {
+    let asked = 0;
+    const done = firstSteps({ headset: "done", tools: "done", steam: "done", start: "done" }, { finished: true });
+    const page = await open({ look: "d", before: (p) => newPlayer(p, (request) => {
+      asked++;
+      return request.method() === "POST" && !request.postDataJSON().show ? { shown: false } : done;
+    }, false) });
+    await until(page, () => /You are all set/.test(document.getElementById("first-steps").innerText));
+    assert.equal(await page.evaluate(() => document.querySelectorAll(".first-step").length), 0);
+    await page.evaluate(async () => { pollNow(); await loadInstalled(); });
+    assert.equal(asked, 1);
+    assert.match(await page.evaluate(() => {  // everything uninstalled since
+      const games = state.installed;
+      state.installed = [];
+      renderInstalledGrid();
+      const text = document.getElementById("library-view").innerText;
+      state.installed = games;
+      return text;
+    }), /library is empty/i);
+    await page.evaluate(() => goToTab("system"));
+    await page.click("text=Show First Steps");
+    await until(page, () => state.activeTab === "library" && document.querySelectorAll(".first-step.done").length === 5);
+    await page.click("#first-steps >> text=Close");
+    await page.waitForSelector("#first-steps", { state: "hidden" });
+    assert.deepEqual(await toasts(page), []);
+  },
   async "missing pictures are drawn, however long the library takes"(open) {
     let drawn = null;
     const page = await open({ look: "a", wait: false, before: async (p) => {
@@ -1172,6 +1499,105 @@ const checks = {
     await page.evaluate(() => { state.catalog.items[0].size_bytes = 1e18; return queueDownload(state.catalog.items[0].id); });
     assert.equal(queued, 0);
     assert.match((await toasts(page)).map((t) => t[1]).join(), /Not enough free space for Test Title 000\. It needs about .* free/);
+  },
+  async "the pairing page sends the code with its sixth digit"(open) {
+    const page = await open({ look: "a" });
+    const sent = [];
+    let gone = false;
+    await page.route("**/api/pair", (route) => {
+      const { code, label } = route.request().postDataJSON();
+      sent.push(code);
+      assert.equal(label, "Linux PC");
+      if (gone) return route.abort();
+      return code === "123456" ? route.fulfill({ json: { success: true } }) : route.fulfill({ status: 403, json: { error: "That code is wrong." } });
+    });
+    const html = require("fs").readFileSync(require("path").join(__dirname, "../frameload/web/templates/pair.html"), "utf8");
+    await page.route(url, (route) => route.fulfill({ contentType: "text/html", body: html }));
+    await page.goto(url);
+    const said = (text) => page.waitForFunction((t) => document.getElementById("pair-error").textContent.includes(t), text);
+    await page.focus("#pairing-code");
+    await page.keyboard.type("99999");
+    assert.deepEqual(sent, []);
+    await page.keyboard.type("9");
+    await said("wrong");
+    assert.equal(await page.inputValue("#pairing-code"), "999 999");
+    gone = true;
+    await page.keyboard.type("123456");  // over the wrong one
+    await said("Press Connect");
+    gone = false;
+    await Promise.all([page.waitForNavigation(), page.click("#pair-submit")]);
+    await page.fill("#pairing-code", "123 456");  // pasted as the headset shows it
+    await page.waitForNavigation();
+    assert.deepEqual(sent, ["999999", "123456", "123456", "123456"]);
+  },
+  async "the pairing page sends the code that was meant"(open) {
+    const sent = [];
+    let answered = null;
+    const page = await open({ look: "a", size: { width: 375, height: 290 }, wait: false, before: async (p) => {  // a small phone, its keyboard open
+      await p.route("**/api/pair", async (route) => {
+        const { code } = route.request().postDataJSON();
+        sent.push(code);
+        await answered;
+        return route.fulfill(code === "123456" ? { json: { success: true } } : { status: 403, json: { error: "That code is wrong." } });
+      });
+      const html = require("fs").readFileSync(require("path").join(__dirname, "../frameload/web/templates/pair.html"), "utf8");
+      await p.route((u) => u.pathname === "/", (route) => route.fulfill({ contentType: "text/html", body: html }));
+    } });
+    const again = async () => { await page.goto(url); sent.length = 0; await page.focus("#pairing-code"); };
+    const arrived = (n) => page.waitForEvent("load").then(() => assert.equal(sent.length, n, sent.join()));
+
+    await again();
+    const seen = (...all) => page.evaluate((all) => all.every((what) => { const box = document.querySelector(what).getBoundingClientRect(); return box.top >= 0 && box.bottom <= innerHeight; }), all);
+    assert.ok(await seen(".pair-warning", "#pairing-code"));
+    await page.keyboard.type("999999");
+    await page.waitForFunction(() => /wrong/.test(document.getElementById("pair-error").textContent));
+    assert.ok(await seen("#pairing-code", "#pair-error"), "why nothing happened");
+    sent.length = 0;
+    let tell;
+    answered = new Promise((done) => { tell = done; });
+    await page.keyboard.type("123457");
+    await page.keyboard.press("Backspace");  // seen before the headset has answered
+    await page.keyboard.type("6");
+    let connected = arrived(2);
+    tell();
+    await connected;
+    assert.deepEqual(sent, ["123457", "123456"]);
+
+    await again();
+    const keyboard = await page.context().newCDPSession(page);  // one that shows its digits before it hands them over
+    connected = arrived(1);
+    for (let n = 1; n <= 6; n++) await keyboard.send("Input.imeSetComposition", { text: "123456".slice(0, n), selectionStart: n, selectionEnd: n });
+    await connected;
+    assert.deepEqual(sent, ["123456"]);
+
+    for (const text of [" 123 456 ", "Its address is http://192.168.178.20:5050 and the code 123 456.", "123-456"]) {
+      await again();
+      connected = arrived(1);
+      await page.evaluate((words) => {
+        const data = new DataTransfer();
+        data.setData("text/plain", words);
+        document.getElementById("pairing-code").dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+      }, text);
+      await connected;
+      assert.deepEqual(sent, ["123456"], text);
+    }
+  },
+  async "the headset shows the code in two halves and who came in with it"(open) {
+    const page = await open({ look: "a", tab: "system", clock: true });
+    let used = "";
+    await page.route("**/api/access/code", (route) => route.fulfill({ json: route.request().method() === "GET"
+      ? { active: !used, withdrawn: "", used, refused: [] } : { code: "012345", expires_in: 300 } }));
+    await change(page, "/api/access/devices", (d) => {
+      Object.assign(d, { addresses: [{ ip: "192.0.2.7", url: "http://192.0.2.7:5050" }], name_url: "http://frame.local:5050" });
+    });
+    await page.evaluate(() => loadAccess());
+    assert.match(await page.innerText("#access-address"), /most devices find it too: http:\/\/frame\.local:5050\./);
+    await page.evaluate(() => showPairingCode());
+    assert.equal(await page.textContent("#access-code"), "012 345");
+    used = "Tom's <b>phone</b>";
+    await page.clock.runFor(4000);
+    await until(page, () => /Connected: Tom's <b>phone<\/b>\./.test(document.getElementById("toast-container").textContent));
+    assert.equal(await page.isVisible("#access-code-box"), false);
   },
   async "a second pairing code outlives the first one's end"(open) {
     const page = await open({ look: "a", tab: "system", clock: true });

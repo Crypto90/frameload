@@ -292,6 +292,10 @@ body.page-scrolls .main-content:has(#tab-library.active .c-show) { padding-right
   padding-top: calc(var(--header-h, 76px) + 16px);
 }
 .main-content:has(#tab-library.active .c-show) > :is(#health-banner, #steam-banner, #app-update-top-banner, #host-refused-banner) { margin: 0 var(--c-pad) 12px !important; }
+/* The checklist for somebody new stands above the hero, which then starts below it */
+.main-content:has(#tab-library.active > .first-steps:not([hidden]) ~ * .c-show) { padding-top: calc(var(--header-h, 76px) + 16px); }
+#tab-library:has(.c-show) > .first-steps { margin: 0 var(--c-pad) 24px; }
+body.page-scrolls #tab-library:has(.c-show) > .first-steps { margin-right: calc(var(--c-pad) + 72px); }
 #tab-library { position: relative; padding-bottom: 0; }
 #tab-library:has(.c-show) > .control-bar { display: none; }
 #tab-library .updates-banner {
@@ -309,6 +313,7 @@ body.page-scrolls .main-content:has(#tab-library.active .c-show) { padding-right
   box-shadow: 0 12px 30px rgb(0 0 0 / 0.45);
 }
 #tab-library .updates-banner .btn-primary { min-height: 40px; }
+#tab-library > .first-steps:not([hidden]) ~ .updates-banner { position: static; margin: 0 var(--c-pad) 12px; }
 
 /* ---------------------------------------------------------------- Library: the showcase */
 .c-show {
@@ -801,6 +806,7 @@ input:checked + .slider { background-color: #ff86b0; }
   .telemetry-bar { flex: 0 1 auto; flex-wrap: wrap; }  /* a running game and a port need a second line */
   .main-content { padding-top: calc(var(--header-h, 128px) + 22px); }
   body.page-scrolls .main-content { padding-right: var(--c-pad); }
+  body.page-scrolls #tab-library:has(.c-show) > .first-steps { margin-right: var(--c-pad); }
   /* A phone has no width to spare for a column of arrows: they sit in a row bottom-left,
      beside the Stop pill, over the page's bottom padding when it is scrolled to the end. */
   .scroll-rail { top: auto; bottom: 14px; left: var(--c-pad); right: auto; flex-direction: row; transform: translateY(90px); }

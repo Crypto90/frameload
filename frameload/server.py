@@ -57,7 +57,7 @@ from .installer.lepton_quest import LeptonInstaller, find_release_obb
 from .installer.package_loader import PackageLoader, clean_stale_staging
 from .installer.programs import SameName
 from .manager import files as file_manager
-from .manager import compat_reports, github_reports, launchlog
+from .manager import compat_reports, first_steps, github_reports, launchlog
 from .manager import sessions
 from .manager.backup import SaveBackupManager
 from .manager.guard import FreezeGuard
@@ -90,7 +90,7 @@ LIVE_RECHECK = 5  # seconds after which Live View looks again whether its viewer
 # POSTs that act on one game and need its package, besides everything under /api/installed/ (see require_package).
 ONE_GAME_ROUTES = frozenset({
     "/api/updates/game", "/api/storage/move", "/api/porting/port", "/api/sessions/seen", "/api/sessions/save",
-    "/api/reports/github/send",
+    "/api/reports/github/prepare",
 })
 
 # What a POST may only give as text. A number would be taken for one of this program's open files and closed after use:
@@ -130,7 +130,7 @@ def is_trusted_host(host_header: str) -> bool:
     if _local_names is None:
         node = socket.gethostname().lower()
         _local_names = frozenset({"localhost", node, f"{node}.local", socket.getfqdn().lower()})
-    if host in _local_names:
+    if host in _local_names or host == access.local_name():
         return True
     # Names the owner added with `frameload allow-host`. That command writes the file itself when it cannot reach this
     # server, so the file is read again here (only for names that are not this machine's own).
@@ -472,8 +472,9 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 return
             self.send_json(access.code_state())
         elif path == "/api/access/devices":
-            port = self.server.server_address[1]
+            port, name = self.server.server_address[1], access.easy_name()
             self.send_json({"devices": access.devices(), "local": self.client_is_local(), "port": port,
+                            "name_url": f"http://{name}:{port}" if name else "",
                             "addresses": [dict(a, url=f"http://{a['ip']}:{port}") for a in access.lan_addresses()]})
         elif path == "/api/files":
             try:
@@ -526,6 +527,8 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             except Exception as e:
                 print(f"[FrameLoad] Error listing installed games: {e}")
                 self.send_json({"games": [], "error": str(e)})
+        elif path == "/api/first-steps":
+            self.send_json(first_steps.look())
         elif path.startswith("/api/installed/artwork/"):
             raw_pkg = path.replace("/api/installed/artwork/", "").strip()
             if "?" in raw_pkg:
@@ -1066,6 +1069,13 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 cfg.raw.setdefault("ui", {})["close_on_vr_start"] = body.get("close_on_vr_start") is True
                 cfg.save()
             self.send_json({"success": True, "close_on_vr_start": cfg.raw["ui"]["close_on_vr_start"]})
+        elif path == "/api/first-steps":
+            # Hide on the card, or Show First Steps under System.
+            if not isinstance(body.get("show"), bool):
+                self.send_json({"error": "show must be true or false"}, status=HTTPStatus.BAD_REQUEST)
+                return
+            first_steps.show(body["show"])
+            self.send_json(first_steps.look())
         elif path == "/api/artwork/settings":
             with Config.lock:
                 cfg = Config.get()
@@ -1103,10 +1113,16 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 self.send_json({"success": False, "error": str(e)}, status=HTTPStatus.BAD_REQUEST)
         elif path == "/api/reports/github/check":
             self.send_json(github_reports.check())
+        elif path == "/api/reports/github/prepare":
+            self.send_json(github_reports.prepare(body["package"], "live" if body.get("source") == "live" else "session",
+                                                  str(body.get("note") or "")))
         elif path == "/api/reports/github/send":
-            pkg = body.get("package", "")
-            self.send_json(github_reports.send(pkg, "live" if body.get("source") == "live" else "session",
-                                               str(body.get("note") or "")))
+            # Only a text the player was shown. A page of an older FrameLoad still names a game instead.
+            report_id = body.get("id")
+            if isinstance(report_id, str) and report_id:
+                self.send_json(github_reports.send(report_id))
+            else:
+                self.send_json({"success": False, "error": github_reports.NOT_SHOWN}, status=HTTPStatus.BAD_REQUEST)
         elif path == "/api/guard/settings":
             with Config.lock:
                 saved = FreezeGuard.save_settings(body)
@@ -1483,6 +1499,8 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             page = f.read()
         page = page.replace('data-skin="a" data-mode="light"', f'data-skin="{skin}" data-mode="{daylight}"', 1)
         page = page.replace('href="/static/css/skins/a.css"', f'href="/static/css/skins/{skin}.css"', 1)
+        if template == "index.html" and not first_steps.is_done():  # else the page does not ask for them at all
+            page = page.replace('id="first-steps"', 'id="first-steps" data-ask="1"', 1)
         headers = {}
         if not self.client_is_local():  # a paired PC or phone: it gets what only makes sense away from the headset
             page = page.replace('<html lang="en"', '<html lang="en" data-remote="1"', 1)

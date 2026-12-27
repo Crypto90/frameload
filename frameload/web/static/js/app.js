@@ -368,6 +368,7 @@ async function loadLibraryFirst() {
   await loadInstalled();
   libraryPoll = startPolling(readLibraryAgain, () => pace(10, 30));
   movesPoll = startPolling(askMoves, () => (movingGames.size ? pace(2, 5, 10) : 600000));
+  if (state.firstSteps.asking) followFirstSteps();
   await loadStorageOverview();
   await checkForUpdates(false);
   await checkHealthOnce();
@@ -1487,6 +1488,7 @@ function showLibrary(games, redraw) {
   // Something was updated, installed or uninstalled: its Update button and the banner's count go or come.
   const versions = state.installed.map(g => `${g.package} ${g.version_code}`).sort().join();
   if (state.updates.app && versions !== state.libraryVersions) checkForUpdates(false);
+  if (state.firstSteps.poll && (redraw || versions !== state.libraryVersions)) runPoll(state.firstSteps.poll);
   state.libraryVersions = versions;
   renderStopChip();
   offerPlayOverlay();
@@ -1526,11 +1528,13 @@ window.loadCatalog = loadCatalog;
 window.loadMoreCatalog = loadMoreCatalog;
 window.loadInstalled = loadInstalled;
 
+const LIBRARY_LOADING = '<div class="loading-state">Loading your library...</div>';
+
 function renderInstalledGrid() {
   const view = document.getElementById("library-view");
   if (!view) return;
   if (!state.installedLoaded) {  // not known yet, which is not the same as empty
-    if (!view.querySelector(".error-state")) view.innerHTML = '<div class="loading-state">Loading your library...</div>';
+    if (!view.querySelector(".error-state")) view.innerHTML = LIBRARY_LOADING;
     return;
   }
   state.libraryDrawn = librarySignature();
@@ -1551,7 +1555,7 @@ function renderInstalledGrid() {
   const skin = SKIN_VIEWS[currentSkin()];
 
   if (state.installed.length === 0) {
-    view.innerHTML = skin && skin.empty ? skin.empty(ctx) : `
+    const nothing = skin && skin.empty ? skin.empty(ctx) : `
       <div class="empty-state">
         <h3>Your library is empty</h3>
         <p>Install something from Browse, or a file you already have. Everything you install appears here and in your Steam library.</p>
@@ -1560,6 +1564,8 @@ function renderInstalledGrid() {
           <button class="btn-secondary" onclick="goToTab('sideload')">Install a File</button>
         </div>
       </div>`;
+    const { data, asking } = state.firstSteps;  // the checklist above says what to do, or whether it is there is not known yet
+    view.innerHTML = data && !data.finished ? "" : asking ? LIBRARY_LOADING : nothing;
   } else if (games.length === 0) {
     view.innerHTML = skin && skin.noMatch ? skin.noMatch(ctx) : `
       <div class="empty-state">
@@ -4271,19 +4277,26 @@ async function mirrorChanged() {
 }
 
 function showMirrorManager() {
+  openSystemCard("mirror-enabled-check");
+}
+
+// Opens System at the card a control is in, with the focus on that control.
+function openSystemCard(id) {
   goToTab("system");
-  const check = document.getElementById("mirror-enabled-check");
-  if (!check) return;
-  const show = () => check.closest(".sys-card").scrollIntoView({ block: "center" });
+  const control = document.getElementById(id);
+  if (!control) return;
+  const card = control.closest(".sys-card");  // one that is too long for the window (the self-test's list) from its beginning
+  const show = () => card.scrollIntoView({ block: card.offsetHeight > innerHeight * 0.75 ? "start" : "center" });
   show();
   const loading = new ResizeObserver(show);  // the cards above it still load and push it down
   loading.observe(document.getElementById("tab-system"));
   const settled = () => loading.disconnect();
   setTimeout(settled, 1500);
   ["wheel", "pointerdown", "keydown"].forEach(e => window.addEventListener(e, settled, { once: true, passive: true }));
-  check.focus({ preventScroll: true });
-  if (window.gamepadNav && window.gamepadNav.setFocus) window.gamepadNav.setFocus(check);  // A presses the switch
+  control.focus({ preventScroll: true });
+  if (window.gamepadNav && window.gamepadNav.setFocus) window.gamepadNav.setFocus(control);  // A presses it
 }
+window.openSystemCard = openSystemCard;
 
 function browseFlatApps() {
   const select = document.getElementById("catalog-kind-select");
@@ -5108,6 +5121,125 @@ async function restartSteam() {
 }
 window.restartSteam = restartSteam;
 
+// === First steps: the checklist for somebody new, above the library (manager/first_steps.py) ===
+// The server marks its place in the page (data-ask) while there may be one: without that nothing asks for it.
+// data: the last answer, while the card is there. asking: not known yet, so an empty library is not called one.
+// full: asked for under System, so its steps are listed even when all of them are done.
+state.firstSteps = { data: null, asking: !!document.querySelector("#first-steps[data-ask]"), full: false, poll: null };
+const FIRST_STEPS = {
+  headset: ["Check the headset", () => stepButton("Open Self-Test", "openSystemCard('btn-run-doctor'); runDoctor()")],
+  install: ["Install a first game or app", () => stepButton("Install File", "goToTab('sideload')", "btn-primary")
+    + stepButton("Browse 2D Apps", "goToTab('catalog'); browseFlatApps()")],
+  tools: ["Get the porting tools", () => stepButton("Set Up Now", "startPortingSetup()")],
+  steam: ["Restart Steam", (step) => (step.restart ? stepButton("Restart Steam Now", "restartSteam()") : "")],
+  start: ["Start it", () => firstStartButton()],
+  devices: ["Send files from a phone or PC", () => stepButton("Pair a Device", "openSystemCard('btn-access-code')")],
+};
+const STEP_STATES = { done: "Done", todo: "To do", working: "Working", problem: "Problem", optional: "Optional" };
+
+function stepButton(label, press, look = "btn-secondary") {
+  return `<button type="button" class="${look} compact" onclick="${press}">${escapeHtml(label)}</button>`;
+}
+
+// Starts the newest game that can run.
+function firstStartButton() {
+  const game = [...state.installed].sort((a, b) => (b.installed_time || 0) - (a.installed_time || 0)).find(g => !startAction(g).blocked);
+  if (!game || game.is_running) return "";
+  const start = startAction(game);
+  return stepButton(`${start.label} ${game.title || game.package}`, start.press, "btn-primary");
+}
+
+function firstStepHtml(step) {
+  const [title, buttons] = FIRST_STEPS[step.id];
+  return `<li class="first-step ${step.state}" data-nav-key="step:${step.id}">
+      <span class="first-step-mark" role="img" aria-label="${STEP_STATES[step.state]}"></span>
+      <div class="first-step-text"><strong>${title}</strong>${step.state === "optional" ? " <em>Optional</em>" : ""}<p>${escapeHtml(step.text)}</p></div>
+      <div class="first-step-buttons">${["done", "working"].includes(step.state) ? "" : buttons(step)}</div>
+    </li>`;
+}
+
+function renderFirstSteps() {
+  const box = document.getElementById("first-steps"), { data, full } = state.firstSteps;
+  if (!box) return;
+  const steps = data && (full || !data.finished) ? data.steps : [];
+  const needed = steps.filter(s => s.state !== "optional" && s.id !== "devices");
+  const [title, text, away] = data && data.finished ? ["You are all set", "That was all of it. Have fun!", "Close"]
+    : ["First Steps", `${needed.filter(s => s.state === "done").length} of ${needed.length} done. This goes away when you are through.`, "Hide"];
+  const parts = data ? [`<div class="first-steps-head">
+      <div><h3>${title}</h3><p>${text}</p></div>
+      <button type="button" class="btn-secondary compact" data-nav-key="tool-steps:hide" onclick="hideFirstSteps()">${away}</button>
+    </div>`, ...steps.map(firstStepHtml)] : [];
+  if (box.children.length && box.drawn.length === parts.length) {  // only what changed: the button under the laser stays
+    box.querySelectorAll(".first-steps-head, .first-step").forEach((el, i) => { if (box.drawn[i] !== parts[i]) el.outerHTML = parts[i]; });
+  } else {
+    box.innerHTML = (parts[0] || "") + (steps.length ? `<ol>${parts.slice(1).join("")}</ol>` : "");
+  }
+  box.drawn = parts;
+  box.hidden = !data;
+  // The banner above the page would say the same about new games. Before it comes back it is asked for again: what it
+  // says is from before Steam was restarted, or before another device installed something.
+  state.firstSteps.saysSteam = steps.some(s => s.id === "steam" && s.state === "todo" && s.whole);
+  if (state.firstSteps.saysSteam) box.classList.add("says-steam");
+  else if (box.classList.contains("says-steam")) loadSteamStatus().then(() => box.classList.toggle("says-steam", state.firstSteps.saysSteam));
+  if (window.gamepadNav) window.gamepadNav.updateFocusables();
+}
+
+function takeFirstSteps(answer) {
+  const steps = state.firstSteps, before = steps.asking ? null : !!steps.data;
+  steps.data = answer.shown ? answer : null;
+  steps.asking = false;
+  renderFirstSteps();
+  if (before !== !!steps.data && state.installedLoaded && !state.installed.length) renderInstalledGrid();
+  if (steps.poll && (!steps.data || steps.data.finished)) {  // nothing more to ask for
+    polls.splice(polls.indexOf(steps.poll), 1);
+    clearTimeout(steps.poll.timer);
+    steps.poll = null;
+  }
+}
+
+function followFirstSteps() {
+  const steps = state.firstSteps;
+  steps.poll = startPolling(async () => {
+    if (state.activeTab !== "library" && !steps.asking) return;  // opening the Library asks at once
+    let answer;
+    try {
+      answer = await apiPoll("/api/first-steps");
+    } catch (e) {
+      if (steps.asking) {
+        steps.asking = false;
+        renderInstalledGrid();
+      }
+      throw e;
+    }
+    if (steps.poll) takeFirstSteps(answer);  // else it was hidden meanwhile
+  }, () => pace(steps.data && steps.data.steps.some(s => s.state === "working") ? 3 : 10, 30, 60));
+}
+
+async function hideFirstSteps() {
+  const finished = state.firstSteps.data && state.firstSteps.data.finished;
+  try {
+    takeFirstSteps(await apiPost("/api/first-steps", { show: false }));
+    if (!finished) showToast("First Steps are hidden. Show First Steps under System brings them back.", "info");
+  } catch (e) {
+    showToast(e.message, "error");
+  }
+}
+
+async function showFirstSteps() {
+  try {
+    const answer = await apiPost("/api/first-steps", { show: true });
+    state.firstSteps.full = true;
+    takeFirstSteps(answer);
+    if (!answer.finished && !state.firstSteps.poll) followFirstSteps();
+    goToTab("library");
+  } catch (e) {
+    showToast(e.message, "error");
+  }
+}
+
+window.hideFirstSteps = hideFirstSteps;
+window.showFirstSteps = showFirstSteps;
+
 // === Phone & PC access ===
 async function loadAccess() {
   const list = document.getElementById("access-devices");
@@ -5123,6 +5255,7 @@ async function loadAccess() {
         ? "You are connected from another device. New devices are approved on the headset."
         : urls.length
           ? `On your phone or PC, open <strong class="access-url">${urls.map(escapeHtml).join("</strong> or <strong class=\"access-url\">")}</strong> in a browser on the same network.`
+            + (data.name_url ? ` Easier to type, and most devices find it too: <strong class="access-url">${escapeHtml(data.name_url)}</strong>.` : "")
           : "This headset is not connected to a network right now. Connect it to Wi-Fi to open FrameLoad from another device.";
     }
     list.innerHTML = (data.devices || []).length
@@ -5142,7 +5275,7 @@ async function showPairingCode() {
   try {
     const res = await apiPost("/api/access/code");
     const until = Date.now() + res.expires_in * 1000;
-    document.getElementById("access-code").textContent = res.code;
+    document.getElementById("access-code").textContent = res.code.replace(/^(\d{3})(\d{3})$/, "$1 $2");  // easier to keep in mind
     document.getElementById("access-code-note").textContent = "Enter this code on the other device. It works once.";
     document.getElementById("access-code-box").style.display = "block";
     clearInterval(state.accessTimer);  // the code before this one: its end must not hide the new one
@@ -5186,6 +5319,7 @@ async function watchPairingCode() {
     note.textContent = `Too many wrong codes were entered, the last one from ${code.withdrawn}, so this code no longer works. If that was not you, someone on your network is trying to get in. Press Show Pairing Code for a new one.`;
   } else {
     document.getElementById("access-code-box").style.display = "none";
+    if (code.used) showToast(`Connected: ${code.used}. It is in the list now.`, "success");
   }
   loadAccess();
 }
@@ -5597,7 +5731,7 @@ function openSessionLog() {
 }
 
 // === Send to GitHub (System > Crash Reports to GitHub) ===
-// One press sends the report as an issue; the same problem of the same game version becomes a
+// The report becomes an issue; the same problem of the same game version becomes a
 // comment on its open issue. The buttons only show once a token is set.
 state.github = { configured: false, repo: "" };
 
@@ -5744,42 +5878,120 @@ async function removeGithubToken() {
   }
 }
 
-async function sendToGithub(button, pkg, source) {
-  if (!pkg || (button && button.disabled)) return;
-  const label = button ? (button.dataset.label || button.textContent) : "";
-  if (button) {
-    button.dataset.label = label;
-    button.disabled = true;
-    button.textContent = "Sending...";
+// Send to GitHub shows first what would be sent, and where: anybody may be able to read it there, and no pattern knows
+// everything that is personal. FrameLoad keeps the text it handed out, and Send names it by its id, so nothing else can
+// be posted. Closing the dialog while GitHub is asked sends nothing.
+state.githubReport = null;  // the one in the dialog: { pkg, source, local } and what FrameLoad answered
+
+// Closed and opened again while GitHub is slow, the dialog waits for the same answer. A question for every press would
+// soon take all the connections the browser has for this page, and nothing in it would answer any more.
+const githubAsked = new Map();
+function askGithub(pkg, source) {
+  const key = `${pkg} ${source}`;
+  if (!githubAsked.has(key)) {
+    githubAsked.set(key, apiPost("/api/reports/github/prepare", { package: pkg, source }).finally(() => githubAsked.delete(key)));
   }
+  return githubAsked.get(key);
+}
+
+async function sendToGithub(pkg, source, local, changed = "") {
+  if (!pkg) return;
+  const report = state.githubReport = { pkg, source, local };
+  drawGithubDialog([{ title: "Asking GitHub...", advice: "FrameLoad looks for an open issue about the same problem. Nothing is sent yet." }], report);
+  let facts;
+  try {
+    Object.assign(report, await askGithub(pkg, source));
+    facts = githubFacts(report);
+  } catch (e) {
+    facts = [{ severity: "error", title: "The report cannot be sent", advice: e.message }];
+  }
+  if (state.githubReport !== report) return;  // closed meanwhile
+  report.asked = true;
+  if (changed) facts.unshift({ severity: "warn", title: changed, advice: report.id ? "Below is what would be sent now. Look through it again." : "" });
+  drawGithubDialog(facts, report);
+}
+
+function githubFacts(report) {
+  const issue = `issue #${report.number}`;
+  if (report.already) {
+    return [{ severity: "ok", title: "Already sent",
+      advice: `This session was already sent as ${report.comment ? `a comment on ${issue}` : issue} in ${report.repo}. There is nothing to send.` }];
+  }
+  return [{
+    severity: report.public === false ? "ok" : "warn", title: `It goes to ${report.repo}`,
+    advice: report.public ? "This repository is public: anybody can read what you send."
+      : report.public === false ? "This repository is private: only people with access to it can read what you send."
+      : "FrameLoad could not find out who can read this repository. It may be public, and then anybody can read what you send.",
+  }, report.comment ? {
+    title: `It becomes a comment on ${issue}`, advice: "That issue is open and about the same problem.",
+  } : {
+    title: "It becomes a new issue",
+    advice: `${report.again_of ? `Issue #${report.again_of} about the same problem is closed.` : "FrameLoad found no open issue about the same problem."} Labels: ${report.labels.join(", ")}.`,
+  }];
+}
+
+function drawGithubDialog(facts, report) {
+  document.getElementById("github-facts").innerHTML = facts.map(f =>
+    `<div class="log-finding ${f.severity || ""}"><strong>${escapeHtml(f.title)}</strong>${f.advice ? `<span>${escapeHtml(f.advice)}</span>` : ""}</div>`).join("");
+  document.getElementById("github-report").hidden = !report.id;
+  document.getElementById("github-report-named").hidden = !report.title;  // a comment has none
+  document.getElementById("github-report-title").textContent = report.title || "";
+  const text = document.getElementById("github-report-text");
+  text.textContent = report.body || "";
+  text.toggleAttribute("data-drag-selects", !report.local);
+  const post = document.getElementById("github-post");
+  post.hidden = !report.id;
+  post.disabled = false;
+  post.textContent = "Send";
+  document.getElementById("github-cancel").textContent = report.id || !report.asked ? "Don't Send" : "Close";
+  openDialog("github-modal", "#github-cancel");  // Send publishes something: never where the focus is
+  document.querySelector("#github-modal .modal-content").scrollTop = 0;
+}
+
+function closeGithubDialog() {
+  state.githubReport = null;
+  closeDialog("github-modal");
+}
+
+async function postGithubReport() {
+  const report = state.githubReport;
+  const post = document.getElementById("github-post");
+  if (!report || !report.id || post.disabled) return;
+  const cancel = document.getElementById("github-cancel");
+  openDialog("github-modal", cancel);  // Send is switched off now
+  post.disabled = true;
+  post.textContent = "Sending...";
+  cancel.textContent = "Close";
   let res;
   try {
-    res = await apiPost("/api/reports/github/send", { package: pkg, source });
+    res = await apiPost("/api/reports/github/send", { id: report.id });
   } catch (e) {
-    res = { success: false, error: e.message };
+    res = { success: false, look_again: e.data.look_again, error: e.message };
   }
-  if (button) {
-    button.disabled = false;
-    button.textContent = res.success ? `Sent #${res.number}` : label;
-    if (res.success) setTimeout(() => { button.textContent = label; }, 6000);
-  }
-  if (!res.success) {
-    showToast(res.error || "The report could not be sent.", "error");
-  } else if (res.already) {
-    showToast(`This session was already sent: issue #${res.number} in ${res.repo}.`, "info");
+  const open = state.githubReport === report;  // closed meanwhile: a message says how it went
+  if (res.success) {
+    if (open) closeGithubDialog();
+    if (res.already) showToast(`This session was already sent: issue #${res.number} in ${res.repo}.`, "info");
+    else showToast(res.comment ? `Added to issue #${res.number} in ${res.repo}.` : `Sent as issue #${res.number} in ${res.repo}.`, "success");
+  } else if (!open) {
+    showToast(res.error, "error");
+  } else if (res.look_again) {
+    sendToGithub(report.pkg, report.source, report.local, res.error);
   } else {
-    showToast(res.comment ? `Added to issue #${res.number} (the same problem was reported before).` : `Sent as issue #${res.number} in ${res.repo}.`, "success");
+    drawGithubDialog([{ severity: "error", title: "Sending did not work", advice: res.error }, ...githubFacts(report)], report);
   }
 }
 
-function sendSessionToGithub(button) {
+function sendSessionToGithub() {
   const rec = state.sessions.current;
-  return sendToGithub(button, rec && rec.package, "session");
+  return sendToGithub(rec && rec.package, "session", state.sessions.local);
 }
 
-function sendLogToGithub(button) {
-  return sendToGithub(button, state.logView.pkg, state.logView.source);
+function sendLogToGithub() {
+  return sendToGithub(state.logView.pkg, state.logView.source, state.logView.local);
 }
+window.closeGithubDialog = closeGithubDialog;
+window.postGithubReport = postGithubReport;
 window.saveGithubReports = saveGithubReports;
 window.checkGithubReports = checkGithubReports;
 window.removeGithubToken = removeGithubToken;

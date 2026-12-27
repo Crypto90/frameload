@@ -336,6 +336,7 @@ body.page-scrolls .main-content { padding-right: 84px; }
 .control-bar label { color: var(--text-muted) !important; font-size: 14px !important; }
 #catalog-source-hint { font-size: 14px !important; color: var(--text-muted) !important; }
 #tab-library > .control-bar { display: none; }
+#tab-library > .first-steps { margin-top: 18px; }
 
 /* Buttons */
 .btn-primary, .btn-secondary, .btn-danger {

@@ -120,6 +120,8 @@ class VRLaserDragEngine {
     if (e.target && (e.target.tagName === "INPUT" && (e.target.type === "range" || e.target.type === "text" || e.target.type === "search"))) {
       return;
     }
+    // A text to read and select with the mouse of a PC (not on the headset, where the laser is a mouse and scrolls).
+    if (e.pointerType === "mouse" && e.target && e.target.closest("[data-drag-selects]")) return;
 
     if (this.momentumRaf) {
       cancelAnimationFrame(this.momentumRaf);

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.6.3] - 2026-12-27
+
+### Added
+- **First Steps for a new headset.** A checklist at the top of the Library shows what is ready and what comes next: a first install, the porting tools, the Steam restart, the first start, and pairing a phone or PC. It goes away when you are through or press Hide. **System > Show First Steps** brings it back. If you already have games, you do not see it by itself.
+- **Send to GitHub shows you everything first.** A window shows where the report goes and whether anybody can read it there, whether it becomes a new issue or a comment, and the title and the whole text exactly as they will be posted. Nothing is sent before you press Send. If the issue was closed meanwhile, or you looked more than 15 minutes ago, nothing is sent and you see the new text first.
+
+### Changed
+- **Connecting a phone or PC takes less typing.** The page on the device has the field for the code at the top and connects with the sixth digit. The headset shows the code in two halves (123 456) and says which device came in. The list names it as iPhone, Android phone or Windows PC instead of "Linux armv81". Where your headset answers to its name, System > Phone & PC Access also shows an address like `http://steamframe.local:5050`.
+
+### Fixed
+- **Send to GitHub** works again when the repository was renamed or moved, and no longer adds a report to a different issue when the one about your problem was moved away.
+- When the connection breaks while a report is sent to GitHub, FrameLoad says that the report may be there all the same, and sending it again does not post it twice. It also says when GitHub was asked too often, instead of blaming your token.
+- The headset's name works as an address (`http://steamframe.local:5050`) also when your router adds a domain to it, and right after you renamed the headset.
+
+---
+
 ## [v1.6.2] - 2026-12-23
 
 ### Security
