@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [v1.6.3] - 2026-12-27
 
 ### Added
 - **First Steps for a new headset.** A checklist at the top of the Library shows what is ready and what comes next: a first install, the porting tools, the Steam restart, the first start, and pairing a phone or PC. It goes away when you are through or press Hide. **System > Show First Steps** brings it back. If you already have games, you do not see it by itself.
