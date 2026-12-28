@@ -23,9 +23,9 @@ function tn(text) {
   return COMMA ? String(text ?? "").replace(new RegExp(`(\\d)\\.(\\d+)(?=${UNIT})`, "g"), "$1,$2") : String(text ?? "");
 }
 
-const fill = (text, values) => text.replace(/\{(\d+)(!?)\}/g, (hole, n, isText, at) => {
+const fill = (text, values, own = ts) => text.replace(/\{(\d+)(!?)\}/g, (hole, n, isText, at) => {
   const value = String(values[n] ?? "");
-  return isText ? ts(value) : number(value, text.slice(at + hole.length));
+  return isText ? own(value) : number(value, text.slice(at + hole.length));
 });
 
 function tr(parts, ...values) {
@@ -57,8 +57,10 @@ for (const key of Object.keys(TEXTS)) {
 }
 patterns.forEach((list) => list.sort((a, b) => b.fixed - a.fixed));  // the one that says most by itself first
 
+// One text of the list, null when it is none: { said, missing, left }. missing: what stayed English in it. left: how many
+// characters that are, and those of a name that holds a sentence of the list: it took in what comes after it.
 function lookUp(text, how) {
-  if (Object.hasOwn(TEXTS, text)) return TEXTS[text];
+  if (Object.hasOwn(TEXTS, text)) return { said: TEXTS[text], missing: [], left: 0 };
   let best = null;
   for (const group of [begins(text), ""]) {
     for (const pattern of patterns.get(group) || []) {
@@ -70,29 +72,64 @@ function lookUp(text, how) {
     if (best) break;  // for the ones that begin with a name: the shortest name, the rest of the text belongs to what follows it
   }
   if (!best) return null;
-  const values = [];
-  best.pattern.order.forEach((n, i) => { values[n] = best.found[i + 1]; });
-  return fill(TEXTS[best.pattern.key], values);
+  const values = [], missing = [], translation = TEXTS[best.pattern.key];
+  let left = 0;
+  best.pattern.order.forEach((n, i) => {
+    values[n] = best.found[i + 1];
+    if (/[.!?:]\s+\p{Lu}/u.test(values[n]) && !translation.includes(`{${n}!}`) && bySentence(values[n], "strict").said !== values[n]) left += values[n].length;
+  });
+  const said = fill(translation, values, (value) => {
+    const inside = translated(value);
+    missing.push(...inside.missing);
+    left += inside.left;
+    return inside.said;
+  });
+  return { said, missing, left };
 }
 
-function translated(text) {
-  const whole = lookUp(text, "strict");
-  if (whole !== null) return whole;
-  const parts = text.replace(/([.!?:)])(\s+)(?=[^\s\p{Ll}])/gu, "$1\0$2\0").split("\0");
-  const said = [], unknown = [];  // parts: a sentence, the space behind it, a sentence ...
-  for (let from = 0, to, found; from < parts.length; from = to + 1) {
+function bySentence(text, how) {
+  const parts = text.replace(/\0/g, " ").replace(/([.!?:)])(\s+)(?=[^\s\p{Ll}])/gu, "$1\0$2\0").split("\0");
+  const all = { said: "", missing: [], left: 0 };  // parts: a sentence, the space behind it, a sentence ...
+  for (let from = 0, to; from < parts.length; from = to + 1) {
+    let found = null;
     for (to = parts.length; ; to -= 2) {  // as many sentences as are one text of the list
       found = lookUp(parts.slice(from, to).join(""), "strict");
-      if (found !== null || to === from + 1) break;
+      if (found || to === from + 1) break;
     }
-    if (found === null && /\p{L}{2}/u.test(parts[from])) unknown.push(parts[from]);
-    said.push(found ?? parts[from], parts[to] ?? "");
+    for (let end = to; how === "loose" && !found && end <= parts.length; end += 2) {  // as few as are one
+      found = lookUp(parts.slice(from, end).join(""), "loose");
+      if (found) to = end;
+    }
+    if (!found) {
+      const missing = /\p{L}{2}/u.test(parts[from]) ? [parts[from]] : [];
+      found = { said: parts[from], missing, left: missing.join("").length };
+    }
+    all.said += found.said + (parts[to] ?? "");
+    all.missing.push(...found.missing);
+    all.left += found.left;
   }
-  if (!unknown.length) return said.join("");
-  const loosely = lookUp(text, "loose");  // a name with a full stop in it: Dr. Example
-  if (loosely !== null) return loosely;
-  unknown.forEach(missed);
-  return said.join("");
+  return all;
+}
+
+// Whole, sentence by sentence, or with full stops in what the code put in ("Dr. Example", other sentences in brackets):
+// the first of these that leaves the least in English.
+function translated(text) {
+  let best = null;
+  for (const attempt of [
+    () => lookUp(text, "strict"),
+    () => bySentence(text, "strict"),
+    () => bySentence(text, "loose"),
+    () => {  // a sentence inside another one has lost its own full stop
+      const found = /[.!?]$/.test(text) ? null : bySentence(`${text}.`, "loose");
+      return found && { ...found, said: found.said.replace(/\.$/, "") };
+    },
+    () => lookUp(text, "loose"),
+  ]) {
+    const found = attempt();
+    if (found && (!best || found.left < best.left)) best = found;
+    if (best && !best.left) break;
+  }
+  return best;
 }
 
 const known = new Map();
@@ -102,7 +139,9 @@ function ts(message) {
   if (LANG === "en" || !text) return text;
   if (!known.has(text)) {
     if (known.size > 500) known.clear();
-    known.set(text, translated(text));
+    const { said, missing } = translated(text);
+    missing.forEach(missed);
+    known.set(text, said);
   }
   return known.get(text);
 }
