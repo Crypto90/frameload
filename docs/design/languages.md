@@ -100,6 +100,8 @@ German words are longer: on buttons, tabs, chips and tiles take the shortest one
 | source, app source / repository / key, fingerprint | Quelle, App-Quelle / Repository / Schlüssel, Fingerabdruck |
 | mirror (the VR game mirror) | Mirror |
 | compatibility list / Ready / Cannot run on Steam Frame | Kompatibilitätsliste / Bereit / Läuft nicht auf der Steam Frame |
+| Cannot run (chip) / Needs attention / Working, Not working (the list) | Inkompatibel / Zu tun / Läuft gut, Geht nicht |
+| hand tracking / inject (a mod) / Port & Play | Handtracking / einspielen / Portieren |
 | the Steam Frame, on your Steam Frame | die Steam Frame, auf deiner Steam Frame |
 | Live View / Keep Awake / Freeze Guard / First Steps | Live-Ansicht / Wach halten / Freeze Guard / Erste Schritte |
 | Cancel / Close / Back / Done / Retry / Details / Show / Hide | Abbrechen / Schließen / Zurück / Fertig / Nochmal versuchen / Details / Anzeigen / Ausblenden |

@@ -313,6 +313,7 @@ body.page-scrolls #tab-library:has(.c-show) > .first-steps { margin-right: calc(
   box-shadow: 0 12px 30px rgb(0 0 0 / 0.45);
 }
 #tab-library .updates-banner .btn-primary { min-height: 40px; }
+@media (min-width: 761px) { body.page-scrolls #tab-library .updates-banner { right: calc(var(--c-pad) + 72px); } }  /* beside the arrows */
 #tab-library > .first-steps:not([hidden]) ~ .updates-banner { position: static; margin: 0 var(--c-pad) 12px; }
 
 /* ---------------------------------------------------------------- Library: the showcase */
