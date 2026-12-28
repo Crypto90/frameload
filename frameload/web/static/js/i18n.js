@@ -11,7 +11,8 @@
 const LANG = document.documentElement.lang || "en";
 const TEXTS = window.FRAMELOAD_TEXTS || {};
 const PSEUDO = LANG === "zz";  // for tests: marks what went through here, so that everything else shows up
-const LOCALE = PSEUDO ? "en" : (navigator.languages || []).find((l) => l.split("-")[0].toLowerCase() === LANG) || LANG;
+// undefined, the browser's own, for English: whoever has no list of texts gets that, and 2/5 is not February everywhere
+const LOCALE = PSEUDO ? "en" : LANG === "en" ? undefined : (navigator.languages || []).find((l) => l.split("-")[0].toLowerCase() === LANG) || LANG;
 const missed = (text) => window.missedTexts && LANG !== "en" && /\p{L}{2}/u.test(text) && window.missedTexts.add(text);  // tests, too
 
 const COMMA = LANG !== "en" && !PSEUDO && (1.5).toLocaleString(LOCALE).includes(",");

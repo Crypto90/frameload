@@ -5,6 +5,8 @@ import tests  # noqa: F401 - first: a throwaway home folder and no network
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import unittest
 
@@ -42,6 +44,20 @@ class TestLists(unittest.TestCase):
             with open(os.path.join(texts.LISTS, f"{lang}.js"), encoding="utf-8") as f:
                 text = f.read()
             self.assertEqual(text, texts.as_file(lang, texts.read_list(lang)), lang)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_the_page_finds_what_the_server_puts_a_name_into(self):
+        german = texts.read_list("de")
+        keys = sorted({text for path, found in texts.sources() if path.endswith(".py") for text in found if "{0}" in text})
+        code = """const fs = require("fs"), [folder, texts] = JSON.parse(fs.readFileSync(0, "utf8"));
+            globalThis.window = {}; globalThis.document = { documentElement: { lang: "de" } }; Object.defineProperty(globalThis, "navigator", { value: {} });
+            for (const f of ["i18n/de.js", "js/i18n.js"]) (0, eval)(fs.readFileSync(`${folder}/${f}`, "utf8"));
+            console.log(JSON.stringify(texts.map((text) => ts(text))));"""
+        said = [re.sub(r"\{(\d+)\}", r"Name\1", key) for key in keys]
+        run = subprocess.run(["node", "-e", code], input=json.dumps([os.path.dirname(JS), said]), capture_output=True, text=True,
+                             encoding="utf-8", check=True, timeout=60)
+        lost = {key for key, text, answer in zip(keys, said, json.loads(run.stdout)) if answer == text and german[key] != key}
+        self.assertEqual(lost - {"{0} (copy)"}, set())  # too short for lookUp()
 
     def test_the_texts_sorted_by_hand_still_exist(self):
         silent, said = set(), ""

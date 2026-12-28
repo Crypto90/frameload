@@ -1975,7 +1975,7 @@ function playFactsText(game) {
   const parts = [];
   if (info.display_rate) parts.push(`${info.display_rate} Hz`);
   if (typeof info.scale === "number") {
-    const scale = Number(info.scale.toFixed(2)).toLocaleString(LOCALE);
+    const scale = figure(Number(info.scale.toFixed(2)));
     const automatic = info.auto_quality && info.auto_quality.scale && !(info.own_keys || []).includes("scale");
     parts.push(automatic ? tr`${scale}× resolution (automatic)` : tr`${scale}× resolution`);
   }
@@ -2481,7 +2481,7 @@ function openGameModal(id, mode = "catalog") {
     el.parentElement.hidden = !value;
   };
   const bytes = Number(game.size_bytes || game.apk_size) || 0;
-  fact("modal-game-rating", game.rating > 0 ? `${Number(game.rating).toLocaleString(LOCALE, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} / 5` : "");
+  fact("modal-game-rating", game.rating > 0 ? `${figure(Number(game.rating).toFixed(1))} / 5` : "");
   fact("modal-game-size", bytes ? tn(formatBytes(bytes)) : "");
   fact("modal-game-version", game.version_name || (Number(game.version_code) ? `v${game.version_code}` : ""));
   const updated = /^(\d{4})-(\d\d)-(\d\d)/.exec(game.last_updated);
@@ -3515,7 +3515,7 @@ window.selectStorageDrive = selectStorageDrive;
 function visibleStorageGames() {
   const games = (state.storage.data && state.storage.data.games) || [];
   const q = state.storage.searchQuery;
-  return games.filter(g => !q || (g.title && g.title.toLowerCase().includes(q)) || (g.package && g.package.toLowerCase().includes(q)));
+  return games.filter(g => !q || (g.title && storageTitle(g).toLowerCase().includes(q)) || (g.package && g.package.toLowerCase().includes(q)));
 }
 
 // A copy or a leftover says so behind its title: only then it is not just a name.
@@ -3775,7 +3775,7 @@ function openBatchUninstallModal() {
   if (preview) {
     preview.innerHTML = selectedGames.map(g => `
       <div class="batch-preview-row">
-        <span class="batch-preview-row-title">${escapeHtml(g.title)}</span>
+        <span class="batch-preview-row-title">${escapeHtml(storageTitle(g))}</span>
         <span class="batch-preview-row-size">${tn(g.total_formatted)}</span>
       </div>
     `).join("");
@@ -4528,7 +4528,7 @@ function tuningLabel(label) {
 }
 
 function recommendedText(spec, value) {
-  if (spec.type === "range") return Number(value).toLocaleString(LOCALE);
+  if (spec.type === "range") return figure(value);
   return formatTuningValue(spec, value);
 }
 
@@ -6357,7 +6357,6 @@ function pickDrive({ title, note, okLabel, listLabel, drives, offerDefault }) {
   });
 }
 
-// "1 game", "3 games"
 function formatBytes(bytes) {
   const units = ["B", "KB", "MB", "GB", "TB"];
   let value = Number(bytes) || 0;
@@ -6369,7 +6368,7 @@ function formatBytes(bytes) {
 // === Performance: CPU, memory, temperatures ===
 state.perf = { history: [] };
 
-// A number whose unit does not follow at once ("5.1/15 GB"), which tn() and tr() leave alone.
+// A number whose unit does not follow at once ("5.1/15 GB"), or has none: tn() and tr() leave it alone.
 const figure = (n) => (COMMA ? String(n).replace(".", ",") : String(n));
 
 function gb(bytes) {

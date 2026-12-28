@@ -1473,6 +1473,26 @@ const checks = {
     await page.click("#storage-select-all-btn");
     assert.deepEqual(await picked(), ["org.apps.notes"]);
   },
+  async "days are written as the page's reader writes them"(open) {
+    // English is what everybody gets whose language is not there: 2/5/2026 would be the 2nd of May for most of them.
+    for (const [locale, lang, day, scale] of [["fr-FR", "en", "05/02/2026", "1.25"], ["de-DE", "en", "5.2.2026", "1.25"], ["en-US", "en", "2/5/2026", "1.25"], ["fr-FR", "de", "5.2.2026", "1,25"]]) {
+      const page = await open({ look: "a", lang, locale });
+      const [paired, facts] = await page.evaluate(() => { state.play.facts = { scale: 1.25 }; return [pairedWhen({ created: Date.UTC(2026, 1, 5, 12) / 1000 }), playFactsText({})]; });
+      assert.ok(paired.includes(day), `${locale}, ${lang}: ${paired}`);
+      assert.ok(facts.startsWith(scale), `${locale}, ${lang}: ${facts}`);
+    }
+  },
+  async "Storage says in the page's language what is left of an install, and finds it by that"(open) {
+    const left = (p) => change(p, "/api/storage", (d) => { Object.assign(d.games.find((g) => g.package === ALPHA), { title: `${ALPHA} (unfinished install)`, title_says_more: true }); });
+    for (const [lang, title, word] of [["de", `${ALPHA} (nicht fertig installiert)`, "nicht fertig"], ["en", `${ALPHA} (unfinished install)`, "unfinished"]]) {
+      const page = await open({ look: "a", tab: "storage", lang, before: left });
+      await page.fill("#storage-search-input", word);
+      assert.deepEqual(await page.locator(".storage-game-title").allInnerTexts(), [title]);
+      await page.click("#storage-select-all-btn");
+      await page.evaluate(() => openBatchUninstallModal());
+      assert.equal(await page.innerText(".batch-preview-row-title"), title);
+    }
+  },
   async "what is ticked is uninstalled and moved on the drive the list shows"(open) {
     const page = await open({ look: "a", tab: "storage" });
     let card = (route) => route.fulfill({ status: 500, json: { error: "The card did not answer" } });
@@ -1720,8 +1740,8 @@ process.on("unhandledRejection", () => {});  // an answer held back until after 
   const run = async () => {
     for (let name = names.shift(); name; name = names.shift()) {
       const contexts = [], errors = [];
-      const open = async ({ look, tab = "library", phone = false, size = phone ? { width: 390, height: 844 } : { width: 1280, height: 800 }, before, clock = false, wait = true, path = "", lang = "en" }) => {
-        const context = await browser.newContext({ viewport: size, isMobile: phone, hasTouch: phone });
+      const open = async ({ look, tab = "library", phone = false, size = phone ? { width: 390, height: 844 } : { width: 1280, height: 800 }, before, clock = false, wait = true, path = "", lang = "en", locale }) => {
+        const context = await browser.newContext({ viewport: size, isMobile: phone, hasTouch: phone, locale });
         contexts.push(context);
         const page = await context.newPage();
         page.setDefaultTimeout(6000);
@@ -1730,7 +1750,7 @@ process.on("unhandledRejection", () => {});  // an answer held back until after 
         if (clock) await page.clock.install();
         if (before) await before(page);
         await page.addInitScript(() => { window.missedTexts = new Set(); });
-        await page.goto(`${url}${path}?skin=${look}${lang === "en" ? "" : `&lang=${lang}`}#${tab}`);
+        await page.goto(`${url}${path}?skin=${look}${lang === "en" && !locale ? "" : `&lang=${lang}`}#${tab}`);
         if (wait && !path) await until(page, () => document.querySelector("#library-view .error-state") || (state.installedLoaded && state.storage.data));
         return page;
       };
