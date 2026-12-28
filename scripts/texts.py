@@ -226,6 +226,11 @@ def server_texts(code: str) -> List[str]:
     return found
 
 
+def launcher_texts(code: str) -> List[str]:
+    """What a launch script gives to fail(), with one $variable at most: What Happened and the Launch Log show it (.launch_error)."""
+    return [re.sub(r"\$\w+", "{0}", text) for text in re.findall(r"\bfail \"((?:[^\"$]|\$\w)+)\"", code)]
+
+
 # What no page shows: the terminal, and readers and writers of other programs' formats.
 NOT_FOR_THE_PAGE = ("cli.py", "system/privacy.py", "system/steamvr_settings.py", "installer/axml.py", "installer/apk_patcher.py")
 
@@ -251,7 +256,7 @@ def sources() -> Iterator[Tuple[str, List[str]]]:
             path = os.path.relpath(os.path.join(folder, name), os.path.join(ROOT, "frameload")).replace(os.sep, "/")
             if name.endswith(".py") and path not in NOT_FOR_THE_PAGE:
                 code = read(os.path.join(folder, name))
-                yield path, [text for text in server_texts(code) if text not in silent] + [text for text in also if json.dumps(text, ensure_ascii=False) in code]
+                yield path, [text for text in server_texts(code) if text not in silent] + launcher_texts(code) + [text for text in also if json.dumps(text, ensure_ascii=False) in code]
 
 
 def _by_hand(sign: str) -> List[str]:

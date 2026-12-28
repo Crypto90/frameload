@@ -89,6 +89,12 @@ def f(name, e):
         self.assertEqual(texts.server_texts(code), ["Ready", "Could not move {0}: {1}", "In two parts for {0}"])
 
 
+    def test_the_launch_scripts(self):
+        code = '''TEMPLATE = r"""fail() {{ echo "$1"; }}
+[[ -d "$app_dir" ]] || fail "Nothing at $app_dir (is it out?)"; fail "$(head -c 300 "$lock")"; fail "No Wine." """'''
+        self.assertEqual(texts.launcher_texts(code), ["Nothing at {0} (is it out?)", "No Wine."])
+
+
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class TestMessages(unittest.TestCase):
     """ts() of i18n.js: messages as the server puts them together."""
