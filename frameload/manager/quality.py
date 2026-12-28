@@ -126,7 +126,8 @@ def decide(current: Dict[str, Any], fps: List[float], gpu_p80: Optional[float], 
     cap = int(current.get("rate_cap") or 0)
     lower = {"scale": round(max(1.0, scale - STEP), 2), "ceiling": round(max(1.0, scale - STEP), 2)}
     if outcome in BAD_ENDS and scale > 1.0 and "scale" not in own:
-        return {**current, **lower, "scale": 1.0}, f"back to 1.0x resolution after the session ended badly ({outcome})"
+        why = "back to 1.0x resolution after the session ended badly ({0})"
+        return {**current, **lower, "scale": 1.0}, why.format(outcome)
     verdict = judge(fps)
     if not verdict or outcome not in NORMAL_ENDS + BAD_ENDS:
         return current, ""
@@ -134,37 +135,38 @@ def decide(current: Dict[str, Any], fps: List[float], gpu_p80: Optional[float], 
     if slow > SLOW_SHARE:
         half = half_rate(fps, asked_rate)
         target = half or target
-        late = f"{slow:.0%} of the time under {target} Hz"
         current = {**current, "slow": int(current.get("slow") or 0) + 1, "steady": 0}
         if "scale" not in own and scale > 1.0:
-            return {**current, **lower}, f"{late}: resolution down to {lower['scale']:.1f}x"
+            return {**current, **lower}, f"{slow:.0%} of the time under {target} Hz: resolution down to {lower['scale']:.1f}x"
         limited = gpu_p80 is not None and gpu_p80 > GPU_LIMITED
         if current["slow"] < SLOW_SESSIONS or (half and not limited):
             return current, ""
         if "refresh_rate" not in own and target > CAPPED_RATE and (asked_rate or target) > CAPPED_RATE and not cap:
             return {**current, "rate_cap": CAPPED_RATE, "caps": int(current.get("caps") or 0) + 1}, \
-                f"{late}: {CAPPED_RATE} Hz from its next start"
+                f"{slow:.0%} of the time under {target} Hz: {CAPPED_RATE} Hz from its next start"
         if "scale" not in own and limited and scale > MIN_SCALE:
             new = round(max(MIN_SCALE, scale - STEP), 2)
-            return {**current, "scale": new, "drops": int(current.get("drops") or 0) + 1}, f"{late}: resolution down to {new:.1f}x"
+            return {**current, "scale": new, "drops": int(current.get("drops") or 0) + 1}, \
+                f"{slow:.0%} of the time under {target} Hz: resolution down to {new:.1f}x"
         return current, ""
     if current.get("slow"):
         current = {**current, "slow": 0}
     if outcome not in NORMAL_ENDS or gpu_p80 is None or gpu_p80 >= HEADROOM:
         return current, ""
-    spare = f"steady at {target} Hz with the GPU busy {gpu_p80:.0%} of the time"
     steady = int(current.get("steady") or 0) + 1
     if cap and "refresh_rate" not in own and (scale >= 1.0 or "scale" in own):
         if steady < _back_after(current.get("caps") or 1):
             return {**current, "steady": steady}, ""
-        return {**current, "rate_cap": 0, "steady": 0}, f"{spare}: its own refresh rate again"
+        why = "steady at {0} Hz with the GPU busy {1} of the time: its own refresh rate again"
+        return {**current, "rate_cap": 0, "steady": 0}, why.format(target, f"{gpu_p80:.0%}")
     if "scale" not in own and scale < min(MAX_SCALE, float(current.get("ceiling") or MAX_SCALE)):
         if scale < 1.0 and current.get("drops"):  # it was too slow at the next step: not at every good evening again
             if steady < _back_after(current["drops"]):
                 return {**current, "steady": steady}, ""
             current = {**current, "steady": 0}
         new = round(min(MAX_SCALE, scale + STEP), 2)
-        return {**current, "scale": new}, f"{spare}: resolution up to {new:.1f}x"
+        why = "steady at {0} Hz with the GPU busy {1} of the time: resolution up to {2}x"
+        return {**current, "scale": new}, why.format(target, f"{gpu_p80:.0%}", f"{new:.1f}")
     return current, ""
 
 

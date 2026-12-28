@@ -45,7 +45,8 @@ INCOMPLETE = "(incomplete)"  # the ones that lack files, made by hand too
 BEFORE_RESTORE = "(before a restore)"  # the ones that hold the state a restore replaced
 SKIPPED = "(skipped)"  # package -> [time, bytes]: no room for the one before its last change
 NOT_ITS_BACKUP = "That is not a backup of this game"
-ODD_LINK = "a link that leads out of the game's data"
+ODD_LINK = "a link that leads out of the game's data: {0}"
+ODD = ODD_LINK.split("{", 1)[0]
 NEARLY_FULL = 32 * 1024 * 1024
 LEAVE_FREE = 1024 ** 3  # bytes a backup before a change leaves on the internal storage; a small one is made with less, too
 _index_lock = threading.Lock()
@@ -189,9 +190,9 @@ class SaveBackupManager:
                 "size_bytes": os.path.getsize(backup_path),
                 "includes": folders,
                 "complete": not missing,
-                "warning": f"The backup was saved, but some files are missing from it ({missing})."
-                           f"{'' if missing.startswith(ODD_LINK) else ' Close the game and make another one.'}"
-                           if missing else "",
+                "warning": "" if not missing else f"The backup was saved, but some files are missing from it ({missing})."
+                           if missing.startswith(ODD) else f"The backup was saved, but some files are missing from it ({missing}). "
+                                                           "Close the game and make another one.",
             }
 
     @staticmethod
@@ -246,7 +247,7 @@ class SaveBackupManager:
             finally:
                 os.close(fd)
             odd = restore_tree.odd_links(read_archive(path))
-            return problem or (f"{ODD_LINK}: {odd[0][:200]}" if odd else "")
+            return problem or (ODD_LINK.format(odd[0][:200]) if odd else "")
         except (OSError, DamagedBackup) as e:
             if shutil.disk_usage(BACKUP_DIR).free < NEARLY_FULL or "No space left" in problem:
                 raise OSError("The internal storage does not have enough room for the save backup. Free some space, "
@@ -453,7 +454,8 @@ class SaveBackupManager:
                     return SaveBackupManager._restore(package_name, base, data_dir, backup_path)
                 except (OSError, ValueError) as e:
                     kind = next(k for k in (DamagedBackup, FileNotFoundError, OSError, ValueError) if isinstance(e, k))
-                    raise kind(f"{str(e).rstrip('.')}. Nothing was restored: the present saves are as they were.") from e
+                    raise kind(" ".join([f"{str(e).rstrip('.')}.",
+                                         "Nothing was restored: the present saves are as they were."])) from e
 
     @staticmethod
     def _held_still(package_name: str) -> Any:
@@ -473,7 +475,7 @@ class SaveBackupManager:
             free = shutil.disk_usage(data_dir).free
             if what["needs"] > free:
                 raise OSError(f"Restoring this backup needs {what['needs'] >> 20} MB more, and the game's drive has "
-                              f"{free >> 20} MB free")
+                              f"{free >> 20} MB free.")
             safety, whole = SaveBackupManager._backup_present(package_name, base, name)
             lacks_files = name in (_read_auto().get(INCOMPLETE) or []) and not what["left_out"]
             with fsutil.drive_writes(data_dir) as flush:
@@ -516,9 +518,9 @@ class SaveBackupManager:
         except NoSaveData:
             return "", True
         except OSError as e:
-            raise OSError(f"The present saves could not be backed up first ({str(e).rstrip('.')})") from e
+            raise OSError(f"The present saves could not be backed up first ({str(e).rstrip('.')}).") from e
         SaveBackupManager._note_automatic(package_name, result, BEFORE_RESTORE, restoring)
-        return result["filename"], result.get("complete", True) or ODD_LINK in result["warning"]
+        return result["filename"], result.get("complete", True) or ODD in result["warning"]
 
     @staticmethod
     def _finish_restore(data_dir: str) -> bool:

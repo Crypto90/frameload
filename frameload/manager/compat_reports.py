@@ -230,7 +230,7 @@ def _send(record: Dict[str, Any], dep: Dict[str, Any]) -> Optional[Dict[str, Any
             error = "The compatibility list takes no reports for this game. You do not need to do anything."
         elif _may_work_later(e) and settings()["share"]:
             _write_unsent([*_unsent(), {k: v for k, v in sent.items() if k != "icon"}])
-            error += ". It is sent after the next session."
+            error = f"{error}. It is sent after the next session."
         _state["last_report"] = {"time": int(time.time()), "package": record.get("package"), "error": error}
         return None
     _state["last_report"] = {"time": int(time.time()), "package": record.get("package"),

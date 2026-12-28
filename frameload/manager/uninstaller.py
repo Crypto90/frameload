@@ -50,24 +50,25 @@ class Uninstaller:
                     res["warning"] = " ".join(filter(None, [res["warning"], Uninstaller._what_is_left(
                         res["title"], package_name, folder, stays, list(places))]))
                 return res
-            raise FileNotFoundError(f"Game {package_name} is not {'on that drive' if game and device_id else 'installed'}.")
+            raise FileNotFoundError(f"Game {package_name} is not on that drive." if game and device_id else
+                                    f"Game {package_name} is not installed.")
 
     @staticmethod
     def _what_is_left(title: str, package_name: str, deleted: str, stays: str, folders: List[str]) -> str:
         """For the player: where the game still is after one of its folders was deleted. stays: the game itself, when
-        that folder was only a copy of it."""
+        that folder was only a copy of it. One sentence each, which the page translates one by one."""
         if stays:
-            out = "" if os.path.isdir(stays) else ", on a drive that is not connected"
-            return f"Only the copy in {deleted} was deleted. {title} itself is in {stays}{out}."
+            return " ".join([f"Only the copy in {deleted} was deleted.", f"{title} itself is in {stays}." if os.path.isdir(stays)
+                             else f"{title} itself is in {stays}, on a drive that is not connected."])
         left = InstalledManager.get_game(package_name)
-        texts = [f"Another copy of {title} is in {left['anchor']} ({left['device_name']}) and in your library now. "
+        texts = [f"Another copy of {title} is in {left['anchor']} ({left['device_name']}) and in your library now.",
                  "Uninstall it too if you do not need it."] if left else []
         for folder in folders:
             if os.path.lexists(folder) and not (left and os.path.realpath(folder) == os.path.realpath(left["anchor"])):
-                texts.append(f"More files of {title} are in {folder}. Delete that folder if you do not need them.")
+                texts += [f"More files of {title} are in {folder}.", "Delete that folder if you do not need them."]
         for folder in folders:
             for kept in fsutil.kept_folders(os.path.dirname(folder), package_name):
-                texts.append(f"What an unfinished move left of {title} is in {kept}. Delete that folder if you do not need it.")
+                texts += [f"What an unfinished move left of {title} is in {kept}.", "Delete that folder if you do not need it."]
         return " ".join(texts)
 
     @staticmethod
@@ -114,20 +115,21 @@ class Uninstaller:
             if dep.get("kind", "quest") not in ("quest", "flat"):
                 # Windows and Linux apps keep their data in their own folder (a Wine prefix), which
                 # save backups do not cover: say so instead of deleting it unasked.
-                problem = "save backups only cover Android apps, and this app keeps its data in its own folder"
+                problem = "save backups only cover Android apps, and this app keeps its data in its own folder."
             else:
                 try:
                     backup = SaveBackupManager.backup_saves(package_name, base)
                     result["backup"] = backup.get("filename", "")
                     if not backup.get("complete", True):
-                        problem = backup.get("warning") or "some files could not be read"
+                        problem = backup.get("warning") or "some files could not be read."
                 except NoSaveData:
                     pass  # its data folder is there, and empty
                 except Exception as e:
                     problem = str(e) or type(e).__name__
             if problem:
+                problem = f"{problem.rstrip('.')}."
                 return {**result, "backup_failed": True,
-                        "error": f"The save backup of {title} failed, so it was not uninstalled: {problem.rstrip('.')}."}
+                        "error": f"The save backup of {title} failed, so it was not uninstalled: {problem}"}
 
         # 3. Take the game out of the library in one step. Cut off from here on, finish_uninstalls() goes on with it.
         aside = fsutil.set_aside(folder, "removing")
@@ -142,9 +144,10 @@ class Uninstaller:
             steam_removed.append(unregister_game_from_steam(launch_script, appid, problems))
 
         # 5. Delete the files (Lepton's containers own some of them)
+        warning: List[str] = []  # one sentence each, which the page translates one by one
         if not Uninstaller._delete(aside):
-            result["warning"] = (f"Some files of {title} could not be deleted yet: they are in {aside}. FrameLoad tries "
-                                 "it again when it starts.")
+            warning = [f"Some files of {title} could not be deleted yet: they are in {aside}.",
+                       "FrameLoad tries it again when it starts."]
         if problems:  # a full drive has room for Steam's list now
             problems.clear()
             for launch_script in launchers:
@@ -152,14 +155,13 @@ class Uninstaller:
         for place in InstalledManager.get_all_anchor_dirs():
             fsutil.remove_left_copies(place["path"], package_name)
         if linked:
-            result["warning"] = (f"The files and saves of {title} are still in {linked}. Delete that folder if you "
-                                 "do not need them.")
+            warning = [f"The files and saves of {title} are still in {linked}.", "Delete that folder if you do not need them."]
         elif os.path.isdir(base) and os.path.realpath(base) != os.path.realpath(folder):
-            result["warning"] = (f"The files and saves of {title} are still in {base}, where FramePort put them. "
-                                 "Delete that folder if you do not need them.")
+            warning = [f"The files and saves of {title} are still in {base}, where FramePort put them.",
+                       "Delete that folder if you do not need them."]
         if problems:  # a full drive or a damaged list: the game is gone all the same
-            result["warning"] = (f"{result['warning']} {title} is still shown in your Steam library ({problems[0]}): "
-                                 "remove it there.").strip()
+            warning.append(f"{title} is still shown in your Steam library ({problems[0]}): remove it there.")
+        result["warning"] = " ".join(warning)
         if not original:
             from . import sessions
             sessions.forget(package_name)  # its last session's record and kept logs
@@ -246,7 +248,7 @@ class Uninstaller:
                 subprocess.run(["systemctl", "--user", "stop", "frameload.service"], capture_output=True, timeout=10)
             summary["services_stopped"] = True
         except Exception as e:
-            summary["details"].append(f"systemctl stop/disable: {e}")
+            summary["details"].append("systemctl stop/disable: {0}".format(e))
         if not stop_service_last:
             Uninstaller._stop_server_started_without_systemd()
 
@@ -257,7 +259,7 @@ class Uninstaller:
                 subprocess.run(["systemctl", "--user", "reset-failed"], capture_output=True, timeout=5)
                 summary["service_file_removed"] = True
             except (OSError, subprocess.SubprocessError) as e:
-                summary["details"].append(f"remove service file: {e}")
+                summary["details"].append("remove service file: {0}".format(e))
 
         # 2. Remove desktop launcher
         desktop_file = os.path.join(HOME, ".local/share/applications/frameload.desktop")
@@ -270,7 +272,7 @@ class Uninstaller:
                 except OSError:
                     pass
             except OSError as e:
-                summary["details"].append(f"remove desktop file: {e}")
+                summary["details"].append("remove desktop file: {0}".format(e))
 
         # The command wrapper, and the autostart entry install.sh writes when systemd's user bus is unreachable
         for leftover in (os.path.join(HOME, ".local/bin/frameload"), os.path.join(HOME, ".config/autostart/frameload.desktop")):
@@ -278,13 +280,13 @@ class Uninstaller:
                 try:
                     os.remove(leftover)
                 except OSError as e:
-                    summary["details"].append(f"remove {leftover}: {e}")
+                    summary["details"].append("remove {0}: {1}".format(leftover, e))
 
         # 3. Remove FrameLoad shortcut and grid artwork (poster, banner, hero, logo, icon) from Steam
         try:
             summary["steam_shortcut_removed"] = unregister_app_from_steam(title="FrameLoad")
         except Exception as e:
-            summary["details"].append(f"steam unregister: {e}")
+            summary["details"].append("steam unregister: {0}".format(e))
 
         # 4. Optionally purge all sideloaded VR games & containers
         if purge_games:
@@ -316,7 +318,7 @@ class Uninstaller:
             from ..installer import porting
             saved = porting.backup_signing_keys()
             if saved:
-                summary["details"].append(f"signing keys of ported games saved to {saved}")
+                summary["details"].append("signing keys of ported games saved to {0}".format(saved))
         except Exception as e:
             # Never delete keys that could not be copied: they live in frameport-home.
             keep.add("frameport-home")
@@ -339,7 +341,7 @@ class Uninstaller:
                     shutil.rmtree(FRAMELOAD_DIR, ignore_errors=True)
                 summary["data_purged"] = True
             except OSError as e:
-                summary["details"].append(f"purge data: {e}")
+                summary["details"].append("purge data: {0}".format(e))
 
         # The window's browser profiles that run.sh keeps inside the Flatpak browsers' folders
         for app_id in ("org.mozilla.firefox", "org.chromium.Chromium", "com.google.Chrome"):
@@ -359,7 +361,7 @@ class Uninstaller:
                     shutil.rmtree(app_dir, ignore_errors=True)
                     summary["install_dir_removed"] = True
                 except OSError as e:
-                    summary["details"].append(f"remove app_dir: {e}")
+                    summary["details"].append("remove app_dir: {0}".format(e))
 
         return summary
 
