@@ -224,7 +224,7 @@ class StorageManager:
                 name = os.path.basename(p.rstrip("/"))
                 is_sd = bool(c.get("is_sd"))
                 dev_type = "microsd" if is_sd else "usb"
-                label = f"microSD Card ({name})" if is_sd else f"USB Drive ({name})"
+                label = "microSD Card ({0})".format(name) if is_sd else f"USB Drive ({name})"
                 dev_id = f"ext_{name.replace(' ', '_').replace('-', '_')}"
 
                 # Check if Steam library or quest-frame folder exists
@@ -290,7 +290,8 @@ class StorageManager:
         dev = next((d for d in StorageManager.get_devices() if d["id"] == device_id), None)
         if dev and dev.get("is_external"):
             if not dev.get("supports_lepton", True):
-                raise OSError(f"{dev['name']} is formatted as {dev.get('filesystem') or 'an unsupported type'}. "
+                filesystem = dev.get("filesystem") or "an unsupported type"
+                raise OSError(f"{dev['name']} is formatted as {filesystem}. "
                               "Games need a Linux filesystem; format the card in SteamOS (ext4) to use it.")
             anchor = os.path.join(dev["path"], "quest-frame")
             os.makedirs(anchor, exist_ok=True)
@@ -372,7 +373,7 @@ class StorageManager:
             measured = fsutil.folder_sizes([folder for folder, _ in found])  # all at once: it starts podman
             for anchor, dep in found:
                 if away(dep) or InstalledManager.is_copy(dep, libraries):
-                    dep["title"] = f"{dep.get('title', dep['package'])} (copy)"
+                    dep.update(title="{0} (copy)".format(dep.get("title", dep["package"])), title_says_more=True)
 
                 pkg = dep["package"]
                 appid = dep.get("appid", 0)
@@ -405,6 +406,7 @@ class StorageManager:
                 games_data.append({
                     "package": pkg,
                     "title": dep.get("title", pkg),
+                    "title_says_more": bool(dep.get("title_says_more")),  # not only a name: the page translates it
                     "appid": appid,
                     "anchor": anchor,
                     "kind": dep.get("kind", "quest"),
@@ -510,8 +512,8 @@ class StorageManager:
         except fsutil.GameBusy:
             return None
         saves = fsutil.tree_stats(os.path.join(folder, "lepton-data"))[0]
-        return {"package": package, "anchor": folder, "time": os.path.getmtime(folder),
-                "title": f"{package} ({'not in the library, may hold saves' if saves else 'unfinished install'})"}
+        return {"package": package, "anchor": folder, "time": os.path.getmtime(folder), "title_says_more": True,
+                "title": f"{package} (not in the library, may hold saves)" if saves else f"{package} (unfinished install)"}
 
     @staticmethod
     def batch_uninstall(packages: List[str], keep_saves: bool = False, device_id: str = "") -> Dict[str, Any]:
@@ -659,7 +661,7 @@ class StorageManager:
             if elsewhere:
                 reason = "Only FramePort can move this game"
             elif not dev.get("supports_lepton", True):
-                reason = f"Cannot hold games ({dev.get('filesystem') or 'unsupported format'})"
+                reason = f"Cannot hold games ({dev['filesystem']})" if dev.get("filesystem") else "Cannot hold games (unsupported format)"
             elif dev.get("free_bytes", 0) < size + MOVE_HEADROOM:
                 reason = "Not enough free space"
             else:
@@ -780,7 +782,7 @@ class StorageManager:
         from .tuning import record_lock
         live = ("", "artwork", "lepton-app", f"lepton-data/external/Android/data/{package_name}/files")
         try:
-            with power.busy(f"Moving {title}"), \
+            with power.busy("Moving {0}".format(title)), \
                     placing.launch_lock(place, package_name, MOVING, STOP_WAIT if stopped else placing.WAIT):
                 left = fsutil.move_tree(current_anchor, new_anchor, live, record_lock(package_name),
                                         lambda step, written: report(step, min(written, game_size), game_size), ready)

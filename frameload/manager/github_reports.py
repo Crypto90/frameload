@@ -162,17 +162,20 @@ def _request(method: str, path: str, data: Optional[Dict[str, Any]] = None, toke
 
 
 def _explain(status: int, payload: Any, what: str, to: str) -> GitHubError:
+    """what: "see", "read", "comment" or "create", what was to be done with the issues of the repository."""
     message = str(payload.get("message") or "") if isinstance(payload, dict) else ""
     if status == 401:
         return GitHubError("GitHub refused the token (wrong, expired or revoked). Create a new one.")
     if status == 429 or "rate limit" in message.lower():
         return GitHubError("GitHub was asked too often and takes nothing for now. Try again later.")
     if status in (403, 404):
-        return GitHubError(f"The token cannot {what} in {to}. Give it access to that repository "
-                           "with the permission Issues: read and write." + (f" GitHub says: {message}" if message else ""))
+        cannot = {"see": f"The token cannot see issues in {to}.", "read": f"The token cannot read issues in {to}.",
+                  "comment": f"The token cannot comment on issues in {to}.", "create": f"The token cannot create issues in {to}."}
+        return GitHubError(" ".join([cannot[what], "Give it access to that repository with the permission Issues: read and write.",
+                                     *([f"GitHub says: {message}"] if message else [])]))
     if status == 410:
         return GitHubError(f"Issues are turned off in {to}.")
-    return GitHubError(f"GitHub answered {status}" + (f": {message}" if message else "."))
+    return GitHubError(f"GitHub answered {status}: {message}" if message else f"GitHub answered {status}.")
 
 
 def check() -> Dict[str, Any]:
@@ -181,7 +184,7 @@ def check() -> Dict[str, Any]:
     try:
         status, payload = _request("GET", f"/repos/{repo()}")
         if status != 200:
-            raise _explain(status, payload, "see issues", repo())
+            raise _explain(status, payload, "see", repo())
         if not payload.get("has_issues", True):
             raise GitHubError(f"Issues are turned off in {repo()}.")
     except GitHubError as e:
@@ -300,7 +303,7 @@ def _look_at(name: str) -> Tuple[str, Optional[bool]]:
     None when GitHub does not say."""
     status, payload = _request("GET", f"/repos/{name}")
     if status == 401:
-        raise _explain(status, payload, "read issues", name)
+        raise _explain(status, payload, "read", name)
     if status != 200 or not isinstance(payload, dict):
         return name, None
     if payload.get("has_issues") is False:
@@ -315,7 +318,7 @@ def _find_open_issue(sig: str, to: str) -> Optional[Dict[str, Any]]:
     for page in range(1, SEARCH_PAGES + 1):
         status, payload = _request("GET", f"/repos/{to}/issues?state=open&per_page=100&page={page}")
         if status != 200:
-            raise _explain(status, payload, "read issues", to)
+            raise _explain(status, payload, "read", to)
         if not isinstance(payload, list):
             return None
         for issue in payload:
@@ -443,7 +446,7 @@ def prepare(pkg: str, source: str = "session", note: str = "") -> Dict[str, Any]
 
 
 def _look_again(why: str) -> Dict[str, Any]:
-    return {"success": False, "look_again": True, "error": f"{why} Nothing was sent.", "repo": repo()}
+    return {"success": False, "look_again": True, "error": " ".join([why, "Nothing was sent."]), "repo": repo()}
 
 
 def send(report_id: str) -> Dict[str, Any]:
@@ -476,14 +479,14 @@ def send(report_id: str) -> Dict[str, Any]:
             if issue:
                 status, payload = _request("POST", f"/repos/{to}/issues/{number}/comments", post)
                 if status != 201:
-                    raise _explain(status, payload, "comment on issues", to)
+                    raise _explain(status, payload, "comment", to)
                 url, issue_url = payload.get("html_url") or issue.get("html_url"), issue.get("html_url")
             else:
                 status, payload = _request("POST", f"/repos/{to}/issues", post)
                 if status == 422:  # a label GitHub would not take: the report matters more
                     status, payload = _request("POST", f"/repos/{to}/issues", {"title": post["title"], "body": post["body"]})
                 if status != 201:
-                    raise _explain(status, payload, "create issues", to)
+                    raise _explain(status, payload, "create", to)
                 number = payload["number"]
                 url = issue_url = payload.get("html_url")
         except GitHubError as e:

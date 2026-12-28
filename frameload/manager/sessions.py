@@ -106,12 +106,13 @@ START_FAILURES = ("The APK has no launcher activity", "Lepton could not read the
                   "The game's data files are missing")
 # Where a crash happened, by the library of the backtrace's first frame that says something.
 LIBRARY_PLACES = (
-    (("libgallium_dri", "freedreno", "zink", "mesa"), "the headset's graphics driver"),
-    (("libopenxr_loader", "libframe_settings", "vrclient"), "the VR runtime connection (OpenXR/FrameBridge)"),
-    (("libil2cpp", "libunity"), "the game's Unity code"),
-    (("libue4", "libunreal"), "the game's Unreal code"),
-    (("libovrplugin", "libvrapi", "libovrplatform"), "Meta's Quest libraries (the game may need porting)"),
+    (("libgallium_dri", "freedreno", "zink", "mesa"), "inside the headset's graphics driver ({0})"),
+    (("libopenxr_loader", "libframe_settings", "vrclient"), "inside the VR runtime connection (OpenXR/FrameBridge) ({0})"),
+    (("libil2cpp", "libunity"), "inside the game's Unity code ({0})"),
+    (("libue4", "libunreal"), "inside the game's Unreal code ({0})"),
+    (("libovrplugin", "libvrapi", "libovrplatform"), "inside Meta's Quest libraries (the game may need porting) ({0})"),
 )
+CLOSED = "{0} closed"  # what a player reads about a game that ended as it should
 GENERIC_LIBRARIES = ("libc.so", "libm.so", "libdl.so", "linker", "linker64", "libart.so", "libbase.so", "liblog.so",
                      "libc++.so", "libc++_shared.so", "libutils.so")
 
@@ -572,8 +573,30 @@ def _place(library: str) -> str:
     low = library.lower()
     for keys, place in LIBRARY_PLACES:
         if any(key in low for key in keys):
-            return place
-    return ""
+            return place.format(library)
+    return f"in {library}" if library else ""
+
+
+def _it_crashed(signal: str, thread: str, place: str, took: str) -> str:
+    """What the player reads about a crash. Each case is one whole sentence, for the page's translations."""
+    return {
+        (True, True, True, True): f"It crashed ({signal}) in thread {thread}, {place}, {took} after it started.",
+        (True, True, True, False): f"It crashed ({signal}) in thread {thread}, {place}.",
+        (True, True, False, True): f"It crashed ({signal}) in thread {thread}, {took} after it started.",
+        (True, True, False, False): f"It crashed ({signal}) in thread {thread}.",
+        (True, False, True, True): f"It crashed ({signal}), {place}, {took} after it started.",
+        (True, False, True, False): f"It crashed ({signal}), {place}.",
+        (True, False, False, True): f"It crashed ({signal}), {took} after it started.",
+        (True, False, False, False): f"It crashed ({signal}).",
+        (False, True, True, True): f"It crashed in thread {thread}, {place}, {took} after it started.",
+        (False, True, True, False): f"It crashed in thread {thread}, {place}.",
+        (False, True, False, True): f"It crashed in thread {thread}, {took} after it started.",
+        (False, True, False, False): f"It crashed in thread {thread}.",
+        (False, False, True, True): f"It crashed, {place}, {took} after it started.",
+        (False, False, True, False): f"It crashed, {place}.",
+        (False, False, False, True): f"It crashed, {took} after it started.",
+        (False, False, False, False): "It crashed.",
+    }[bool(signal), bool(thread), bool(place), bool(took)]
 
 
 def _tombstones(lines: Sequence[str], pkg: str) -> List[Dict[str, Any]]:
@@ -721,7 +744,7 @@ def classify(pkg: str, title: str, lines: Sequence[str], crash: Sequence[str] = 
         print(f"[FrameLoad] Could not read the launch log of {pkg}: {e}")
         findings = []
     guard_state = guard_state or {}
-    after = f", {_duration(duration)} after it started" if duration else ""
+    took = _duration(duration) if duration else ""  # "" when it is not known
     # Lepton's copy of the log can stop early; Android's own log has the rest.
     drew = bool(guard_state.get("drew")) or any(FRAME_SEEN_RE.search(ln) for ln in [*own, *system])
     out: Dict[str, Any] = {"findings": findings, "evidence": [], "cause": "", "advice": "", "drew": drew}
@@ -733,32 +756,34 @@ def classify(pkg: str, title: str, lines: Sequence[str], crash: Sequence[str] = 
 
     gpu_kernel = gpu_hang_lines(kernel, pkg)
     if interrupted:
-        cause = "The headset restarted, or lost power, while the game was running."
+        said = ["The headset restarted, or lost power, while the game was running."]  # sentences: translated one by one
         if gpu_kernel:
-            cause += " Its log from before the restart shows that the graphics processor hung."
-        return done("interrupted", f"{t} was running when the headset restarted", cause,
+            said.append("Its log from before the restart shows that the graphics processor hung.")
+        return done("interrupted", f"{t} was running when the headset restarted", " ".join(said),
                     "If its picture froze before the restart, the game probably hung the graphics processor. "
                     "Copy the log and include it when you ask for help.", gpu_kernel or own[-12:])
 
     in_window = marker and (start - 2 <= float(marker.get("time", 0)) <= (end or time.time()) + 10)
     if in_window and marker.get("by") == "guard":
-        message = marker.get("message") or ""
-        cause = f"Freeze Guard stopped it{after}. {message}".strip()
+        said = [f"Freeze Guard stopped it, {took} after it started." if took else "Freeze Guard stopped it."]
+        said += [marker["message"]] if marker.get("message") else []
         if marker.get("kind") == "frozen":
             if gpu_kernel:
-                cause += " The headset's graphics processor hung while it ran."
-            return done("guard_frozen", f"{t} froze and was stopped", cause,
+                said.append("The headset's graphics processor hung while it ran.")
+            return done("guard_frozen", f"{t} froze and was stopped", " ".join(said),
                         "How long Freeze Guard waits is set under System > Freeze Guard.", gpu_kernel)
-        return done("guard_memory", f"Freeze Guard stopped {t}", cause,
+        return done("guard_memory", f"Freeze Guard stopped {t}", " ".join(said),
                     "Freeze Guard ended the game before the whole headset stopped responding. Restarting the "
                     "headset before playing again gives the game all memory.")
     if in_window and marker.get("by") == "player":
-        return done("stopped_player", f"You stopped {t}", f"It was stopped with Stop{after}.")
+        return done("stopped_player", f"You stopped {t}", f"It was stopped with Stop, {took} after it started." if took else
+                    "It was stopped with Stop.")
     if in_window and marker.get("by") == "frameload":
         return done("stopped_frameload", f"FrameLoad stopped {t}", marker.get("message") or "FrameLoad stopped it.")
     if rc in (130, 143) or any(SIGTERM_RE.search(ln) for ln in own):
         return done("closed_by_steam", f"{t} was closed by Steam",
-                    f"Its launcher was told to end it (Steam's Exit game, or the system){after}.")
+                    f"Its launcher was told to end it (Steam's Exit game, or the system), {took} after it started." if took else
+                    "Its launcher was told to end it (Steam's Exit game, or the system).")
 
     # Games log such a line about something optional and go on (Unity asks for OpenXR 1.1 first, then for 1.0), so it
     # is why a game did not start only when it never drew, or ended soon and nothing below says why. A 2D app reports
@@ -783,10 +808,15 @@ def classify(pkg: str, title: str, lines: Sequence[str], crash: Sequence[str] = 
     lmk = re.compile(r"lowmemorykiller.*'" + re.escape(pkg) + "'")
     oom += [ln for ln in list(lines) + list(system) if lmk.search(ln)]
     if oom or limited:
-        return done("out_of_memory", f"{t} ran out of memory",
-                    (f"It reached the memory limit that Freeze Guard gives games, so the system ended it{after}, before "
-                     "the whole headset stopped responding." if limited else
-                     f"The system ended it because the headset ran out of memory{after}."),
+        if limited:
+            cause = ("It reached the memory limit that Freeze Guard gives games, so the system ended it, "
+                     f"{took} after it started, before the whole headset stopped responding." if took else
+                     "It reached the memory limit that Freeze Guard gives games, so the system ended it, before the whole "
+                     "headset stopped responding.")
+        else:
+            cause = (f"The system ended it because the headset ran out of memory, {took} after it started." if took else
+                     "The system ended it because the headset ran out of memory.")
+        return done("out_of_memory", f"{t} ran out of memory", cause,
                     "The game needed more memory than the headset could give it. Restart the headset before playing "
                     "it again, so it starts with all memory free.", oom or own[-12:])
 
@@ -794,38 +824,36 @@ def classify(pkg: str, title: str, lines: Sequence[str], crash: Sequence[str] = 
     gpu_kernel = gpu_hang_lines(kernel, pkg, end)
     if lost or gpu_kernel:
         return done("gpu_hang", f"{t} stopped: the graphics processor hung",
-                    f"The headset's graphics processor stopped responding while the game drew{after}.",
+                    f"The headset's graphics processor stopped responding while the game drew, {took} after it started."
+                    if took else "The headset's graphics processor stopped responding while the game drew.",
                     "This usually happens at the same point in a game, and only a fix for that game helps. Copy the "
                     "log and include it when you ask for help.", (lost + gpu_kernel))
 
     crash = _find_crash(pkg, own, crash, system, pids, tombstone_file)
     if crash and _shutdown_crash(crash, own):
         out["quit_note"] = "it crashed while closing"
-        return done("quit", f"{t} closed", f"It closed{after}; it crashed while closing, which games often do.")
+        return done("quit", CLOSED.format(t),
+                    f"It closed, {took} after it started; it crashed while closing, which games often do." if took else
+                    "It closed; it crashed while closing, which games often do.")
     if crash:
         library = _library(crash.get("frames", []))
-        place = _place(library)
         if crash["kind"] == "java":
-            cause = f"It stopped with an error in its Java code ({crash.get('exception') or 'an exception'}){after}."
+            exception = crash.get("exception") or "an exception"
+            cause = f"It stopped with an error in its Java code ({exception}), {took} after it started." if took else \
+                f"It stopped with an error in its Java code ({exception})."
             evidence = crash.get("block", [crash["line"]])
         elif crash["kind"] == "tombstone_file":
-            cause = f"It crashed{after}. The game caught the crash itself and left a crash report in its files."
+            cause = " ".join([_it_crashed("", "", "", took),
+                              "The game caught the crash itself and left a crash report in its files."])
             evidence = own[-12:]
         else:
-            what = f"It crashed ({crash['signal']})" if crash.get("signal") else "It crashed"
-            if crash.get("thread"):
-                what += f" in thread {crash['thread']}"
-            if place:
-                what += f", inside {place} ({library})"
-            elif library:
-                what += f", in {library}"
-            cause = what + after + "."
+            cause = _it_crashed(crash.get("signal", ""), crash.get("thread", ""), _place(library), took)
             if crash.get("abort"):
-                cause += f" The game stopped itself after an internal error: {crash['abort'][:200]}"
+                cause = " ".join([cause, f"The game stopped itself after an internal error: {crash['abort'][:200]}"])
             evidence = ([crash["line"]] if crash.get("line") else []) + \
                        [ln for ln in crash.get("tomb_lines", []) if ABORT_RE.search(ln)] + crash.get("frames", [])[:16]
         out.update(signal=crash.get("signal", ""), thread=crash.get("thread", ""), library=library)
-        return done("crashed", f"{t} crashed", cause,
+        return done("crashed", "{0} crashed".format(t), cause,
                     "If it crashes at the same point again, copy the log and include it when you ask for help.",
                     evidence)
 
@@ -833,10 +861,15 @@ def classify(pkg: str, title: str, lines: Sequence[str], crash: Sequence[str] = 
         return start_failed()
     if duration and ((is_vr and duration < 60 and not drew) or (not is_vr and duration < 15)):
         return done("closed_early", f"{t} closed right after it started",
-                    f"It ended {_duration(duration)} after it started" + (" and never showed a VR picture." if is_vr else "."),
+                    f"It ended {took} after it started and never showed a VR picture." if is_vr else
+                    f"It ended {took} after it started.",
                     "The launch log usually says why. Copy it and include it when you ask for help.", own[-12:])
-    return done("quit", f"{t} closed",
-                f"It closed{after}. Its launcher ended with error code {rc}." if rc else f"It closed normally{after}.")
+    if rc:
+        cause = " ".join([f"It closed, {took} after it started." if took else "It closed.",
+                          f"Its launcher ended with error code {rc}."])
+    else:
+        cause = f"It closed normally, {took} after it started." if took else "It closed normally."
+    return done("quit", CLOSED.format(t), cause)
 
 
 # --------------------------------------------------------------------------- recording sessions
@@ -919,7 +952,7 @@ def _record(pkg: str, dep: Dict[str, Any], session: Dict[str, Any], guard_state:
         record = {
             "package": pkg, "title": title, "appid": dep.get("appid"), "start": session["start"], "end": session["end"],
             "duration": _length(session["start"], session["end"]), "rc": session.get("rc"),
-            "end_source": session.get("source", ""), "outcome": "unknown", "popup": False, "headline": f"{title} closed",
+            "end_source": session.get("source", ""), "outcome": "unknown", "popup": False, "headline": CLOSED.format(title),
             "cause": f"FrameLoad could not find out how it ended: {e}", "advice": "", "findings": [], "evidence": [],
             "frames": {}, "sources": {}, "kind": "vr" if dep.get("is_vr", True) else "2d", "seen": True, "time": now}
         try:

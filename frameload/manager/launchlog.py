@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ..config import ANCHOR_DIR
 from .installed import InstalledManager
@@ -16,7 +16,7 @@ from .installed import InstalledManager
 MAX_LINES = 400
 
 # (pattern, severity, title, advice); the last match of each is reported, most specific first. A group named fps is
-# shown behind the title; every rule needs a sample line in tests/test_launchlog.py.
+# shown in the title (diagnose); every rule needs a sample line in tests/test_launchlog.py.
 RULES = [
     (r"APP_ACTIVITY is empty", "error", "The APK has no launcher activity",
      "Lepton only starts an activity with the LAUNCHER category. Port the game (Port & Play on its page) or use a build made for the Frame."),
@@ -69,22 +69,23 @@ RULES = [
      "container directly whether it shows a picture. If you only heard the game while it ran, Show on its page brings it in front."),
 ]
 
-# The last line steam_ui writes to dashboard.log: "result: <what happened to Steam's menu>".
-DASHBOARD_RESULTS = {
-    "no-frames": ("info", "FrameLoad saw no VR picture from the game",
-                  "So Steam's menu and FrameLoad's window were left in front of it. If you only heard the game, press "
-                  "Show on {title}'s page in FrameLoad. If the headset then stays black, "
-                  "the game itself does not draw."),
-    "player": ("info", "You opened Steam's menu yourself",
-               "FrameLoad stops closing Steam's menu once you press the Steam button, so it stayed open."),
-    "keeps-reopening": ("warn", "Steam's menu kept coming back over the game",
-                        "FrameLoad closed it ten times within seconds. Turn on \"Close FrameLoad's window when a VR game "
-                        "shows its first picture\" under System > Starting Games, or start the game from your Steam library."),
-    "error": ("info", "Steam's menu could not be closed from here",
-              "FrameLoad could not reach Steam's interface. Press the Steam button on your controller to get to the game."),
-}
-NO_FRAMEBRIDGE = (" This game was not ported, so it does not report its first picture: FrameLoad cannot close "
-                  "Steam's menu for it by itself.")
+
+def _menu_result(kind: str, title: str) -> Optional[Tuple[str, str, str]]:
+    """(severity, title, advice) for the last line steam_ui writes to dashboard.log: "result: <what happened to Steam's
+    menu>". title: the game's."""
+    return {
+        "no-frames": ("info", "FrameLoad saw no VR picture from the game",
+                      "So Steam's menu and FrameLoad's window were left in front of it. If you only heard the game, press "
+                      f"Show on {title}'s page in FrameLoad. If the headset then stays black, "
+                      "the game itself does not draw."),
+        "player": ("info", "You opened Steam's menu yourself",
+                   "FrameLoad stops closing Steam's menu once you press the Steam button, so it stayed open."),
+        "keeps-reopening": ("warn", "Steam's menu kept coming back over the game",
+                            "FrameLoad closed it ten times within seconds. Turn on \"Close FrameLoad's window when a VR game "
+                            "shows its first picture\" under System > Starting Games, or start the game from your Steam library."),
+        "error": ("info", "Steam's menu could not be closed from here",
+                  "FrameLoad could not reach Steam's interface. Press the Steam button on your controller to get to the game."),
+    }.get(kind)
 
 
 def read_log(package_name: str) -> Dict[str, Any]:
@@ -159,7 +160,7 @@ def session_findings(base: str, dep: Dict[str, Any]) -> List[Dict[str, str]]:
         fresh = False
     if error.strip() and fresh:  # launch.sh stopped before Lepton ran, so launch.log is an older start's
         findings.append({"severity": "error", "title": "The launcher could not start the game",
-                         "advice": error.strip()[:300] + " The log below is from an earlier start."})
+                         "advice": f"{error.strip()[:300]} The log below is from an earlier start."})
 
     launch = _read_json(os.path.join(base, ".last_launch"))
     # Only when that record belongs to the last start: a start from the Steam library writes none.
@@ -167,9 +168,10 @@ def session_findings(base: str, dep: Dict[str, Any]) -> List[Dict[str, str]]:
         findings.append({
             "severity": "info", "title": "Started directly (Steam had not loaded it)",
             "advice": "It was installed or moved while Steam was running, so Steam has no entry for it yet: Steam shows "
-                      "no Resume or Exit for it. "
-                      + ("End it with Stop in FrameLoad. " if dep.get("kind", "quest") in ("quest", "flat") else "")
-                      + "After Steam restarts, Play starts it through Steam."})
+                      "no Resume or Exit for it. End it with Stop in FrameLoad. After Steam restarts, Play starts it through "
+                      "Steam." if dep.get("kind", "quest") in ("quest", "flat") else
+                      "It was installed or moved while Steam was running, so Steam has no entry for it yet: Steam shows "
+                      "no Resume or Exit for it. After Steam restarts, Play starts it through Steam."})
 
     path = os.path.join(base, "dashboard.log")
     try:
@@ -182,11 +184,13 @@ def session_findings(base: str, dep: Dict[str, Any]) -> List[Dict[str, str]]:
     if not results:
         return findings
     kind = results[-1].split(" ", 1)[0]
-    if kind in DASHBOARD_RESULTS:
-        severity, head, advice = DASHBOARD_RESULTS[kind]
+    result = _menu_result(kind, title)
+    if result:
+        severity, head, advice = result
         if kind == "no-frames" and dep.get("is_vr", True) and dep.get("xr_runtime") not in (None, "", "framebridge"):
-            advice += NO_FRAMEBRIDGE
-        findings.append({"severity": severity, "title": head, "advice": advice.format(title=title)})
+            advice = (f"{advice} This game was not ported, so it does not report its first picture: FrameLoad cannot close "
+                      "Steam's menu for it by itself.")
+        findings.append({"severity": severity, "title": head, "advice": advice})
     return findings
 
 
@@ -216,8 +220,8 @@ def diagnose(lines: List[str]) -> List[Dict[str, str]]:
             if not match:
                 continue
             fps = match.groupdict().get("fps")  # FrameBridge prints "%.1f fps"
-            findings.append({"severity": severity, "advice": advice,
-                             "title": f"{title} ({round(float(fps))} fps)" if fps else title})
+            findings.append({"severity": severity, "advice": advice,  # only the rule about its frames has a rate
+                             "title": f"The game was running ({round(float(fps))} fps)" if fps else title})
         except Exception as e:  # one bad rule must not take the log, the session record and the report with it
             print(f"[FrameLoad] Launch log rule {title!r} failed: {e}")
     if "FrameBridge" in text and "pacing:" not in text and not any(f["severity"] == "error" for f in findings):
