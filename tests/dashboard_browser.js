@@ -200,7 +200,55 @@ async function contrastFaults(page) {
   }, [picture, words]);
 }
 
+// What a page may show without its going through the list (i18n.js): names, addresses, numbers and the made-up library.
+const DATA = new RegExp(["FrameLoad", "GitHub", "Lepton", "podman", "FramePort", "FrameBridge", "Proton", "Ko-fi", "F-Droid", "IzzyOnDroid", "Guardian Project",
+  "Alpha Arena", "Beta Beats", "Gamma Golf", "Delta Dash", "Notes", "Radio", "Test Title \\d+", "Big Picture", "Spatial", "Showcase", "Neon", "Command Center",
+  "Daylight", "English", "Deutsch", "Automatisch", "(?:com|org|net)\\.[\\w.]+", "https?://\\S+", "~?/[\\w./~-]+", "v?\\d[\\w.,:/-]*", "[KMGT]B", "VR", "2D", "CPU", "RAM",
+  "GPU", "PC", "USB", "Hz", "fps", "AM", "PM"].join("|"), "g");
+const untranslated = (page) => page.evaluate((data) => {
+  const known = new RegExp(data, "g"), faults = new Set();
+  const root = gamepadNav.getActiveModal() || document.body;
+  let depth = 0;
+  const words = (text) => /\p{L}{2}/u.test(text.replace(known, ""));
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+  for (let node = walk.currentNode; node; node = walk.nextNode()) {
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      if (!node.checkVisibility() || node.closest('script, style, [translate="no"]')) continue;
+      for (const name of ["title", "aria-label", "placeholder"]) {
+        const text = node.getAttribute(name) || "";
+        if (!text.includes("⟦") && words(text)) faults.add(`${name}="${text}"`);
+      }
+      continue;
+    }
+    if (node.parentElement.closest('script, style, [translate="no"]')) continue;
+    for (const piece of node.data.split(/([⟦⟧])/)) {
+      if (piece === "⟦") depth++;
+      else if (piece === "⟧") depth--;
+      else if (!depth && node.parentElement.checkVisibility() && words(piece)) faults.add(piece.trim());
+    }
+  }
+  return Array.from(faults);
+}, DATA.source);
+async function languageFaults(open, look, lang, find, names = Object.keys(PLACES)) {
+  const page = await open({ look, lang, before: mixedLibrary }), all = [];
+  await until(page, () => state.catalog.items.length && state.downloads.length && state.updates.app);
+  for (const name of names) {
+    await goTo(page, PLACES[name]);
+    await sleep(60);
+    const faults = await page.evaluate(() => Array.from(window.missedTexts).splice(0)).then((missed) => (lang === "zz" ? [] : missed.map((m) => `not in the list: ${m}`)));
+    await page.evaluate(() => window.missedTexts.clear());
+    faults.push(...await find(page));
+    if (faults.length) all.push(`${name}: ${faults.join(" | ")}`);
+  }
+  assert.ok(!all.length, all.join("\n"));
+}
+
 const checks = {
+  ...Object.fromEntries(LOOKS.map((look) => [`look ${look}: every text can be translated`, (open) => languageFaults(open, look, "zz", untranslated)])),
+  ...Object.fromEntries(LOOKS.map((look) => [`look ${look}: German is complete and fits`, async (open) => {
+    await languageFaults(open, look, "de", (page) => page.evaluate(controlFaults));
+    await languageFaults((o) => open({ ...o, phone: true }), look, "de", (page) => page.evaluate(controlFaults));
+  }])),
   // --- the focus -------------------------------------------------------------------------------
   async "a redraw keeps the focused game, also when it starts"(open) {
     const page = await open({ look: "a" });
@@ -1671,7 +1719,7 @@ process.on("unhandledRejection", () => {});  // an answer held back until after 
   const run = async () => {
     for (let name = names.shift(); name; name = names.shift()) {
       const contexts = [], errors = [];
-      const open = async ({ look, tab = "library", phone = false, size = phone ? { width: 390, height: 844 } : { width: 1280, height: 800 }, before, clock = false, wait = true, path = "" }) => {
+      const open = async ({ look, tab = "library", phone = false, size = phone ? { width: 390, height: 844 } : { width: 1280, height: 800 }, before, clock = false, wait = true, path = "", lang = "en" }) => {
         const context = await browser.newContext({ viewport: size, isMobile: phone, hasTouch: phone });
         contexts.push(context);
         const page = await context.newPage();
@@ -1680,7 +1728,8 @@ process.on("unhandledRejection", () => {});  // an answer held back until after 
         await page.addInitScript(gamepad);
         if (clock) await page.clock.install();
         if (before) await before(page);
-        await page.goto(`${url}${path}?skin=${look}#${tab}`);
+        await page.addInitScript(() => { window.missedTexts = new Set(); });
+        await page.goto(`${url}${path}?skin=${look}${lang === "en" ? "" : `&lang=${lang}`}#${tab}`);
         if (wait && !path) await until(page, () => document.querySelector("#library-view .error-state") || (state.installedLoaded && state.storage.data));
         return page;
       };
@@ -1689,7 +1738,7 @@ process.on("unhandledRejection", () => {});  // an answer held back until after 
         await checks[name](open);
         results[name] = errors.length ? `script error: ${errors[0]}` : null;
       } catch (e) {
-        results[name] = String(e.message || e).slice(0, 600);
+        results[name] = String(e.message || e).slice(0, process.env.LONG ? 60000 : 600);
       }
       if (only.length || process.env.SLOW) console.error(`${Date.now() - began} ms  ${name}: ${results[name] || "ok"}`);
       await Promise.all(contexts.map((c) => c.close().catch(() => {})));

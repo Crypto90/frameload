@@ -1,0 +1,160 @@
+// The language of the page. The code says everything in English; a language is a list of its texts, static/i18n/<lang>.js,
+// which the server puts before this file (server.in_language). A text that is not in the list stays English.
+//
+//   tr`${name} was moved.`  a text of the page: looked up as "{0} was moved."
+//   countOf(n, "game")      "1 game" or "{0} games"
+//   ts(message)             a text the server sent: whole, by its pattern, or sentence by sentence
+//   tn(size)                numbers with their units ("1.5 GB"); dates and big numbers: toLocaleString(LOCALE)
+//
+// In a list {0} is what the code puts there, as it is: a name, a path. {0!} is a text of FrameLoad's own and is
+// translated, too. docs/design/languages.md has the rules, tests/test_texts.py finds what is missing.
+const LANG = document.documentElement.lang || "en";
+const TEXTS = window.FRAMELOAD_TEXTS || {};
+const PSEUDO = LANG === "zz";  // for tests: marks what went through here, so that everything else shows up
+const LOCALE = PSEUDO ? "en" : (navigator.languages || []).find((l) => l.split("-")[0].toLowerCase() === LANG) || LANG;
+const missed = (text) => window.missedTexts && LANG !== "en" && /\p{L}{2}/u.test(text) && window.missedTexts.add(text);  // tests, too
+
+const COMMA = LANG !== "en" && !PSEUDO && (1.5).toLocaleString(LOCALE).includes(",");
+const UNIT = "\\s?(?:[KMGT]i?B(?:/s)?|%|[xhs]|min|MP|Hz|°C|fps)(?![\\w.])";
+const number = (text, after = "") => (COMMA && new RegExp(`^\\d+\\.\\d+${UNIT}`).test(text + after) && !/ .* /.test(text) ? text.replace(".", ",") : text);
+
+function tn(text) {
+  if (PSEUDO) return `⟦${text ?? ""}⟧`;
+  return COMMA ? String(text ?? "").replace(new RegExp(`(\\d)\\.(\\d+)(?=${UNIT})`, "g"), "$1,$2") : String(text ?? "");
+}
+
+const fill = (text, values) => text.replace(/\{(\d+)(!?)\}/g, (hole, n, isText, at) => {
+  const value = String(values[n] ?? "");
+  return isText ? ts(value) : number(value, text.slice(at + hole.length));
+});
+
+function tr(parts, ...values) {
+  const key = typeof parts === "string" ? parts : parts.reduce((all, part, n) => `${all}{${n - 1}}${part}`);
+  if (PSEUDO) return `⟦${fill(key, values)}⟧`;
+  if (!(key in TEXTS)) missed(key);
+  return fill(TEXTS[key] ?? key, values);
+}
+
+const countOf = (n, thing) => (n === 1 ? tr(`1 ${thing}`) : tr(`{0} ${thing}s`, n));
+
+// A list has a few hundred texts with something in between; those that begin alike are looked at together.
+const patterns = new Map();
+const begins = (text) => text.slice(0, 5);
+for (const key of Object.keys(TEXTS)) {
+  if (!/\{\d+\}/.test(key)) continue;
+  const order = [];
+  const source = (hole) => key.split(/(\{\d+\})/).map((part) => {
+    if (!/^\{\d+\}$/.test(part)) return part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    order.push(Number(part.slice(1, -1)));
+    return hole;
+  }).join("");
+  const loose = new RegExp(`^${source("([\\s\\S]+?)")}$`);
+  order.length = 0;
+  const strict = new RegExp(`^${source("((?:(?![.!?]\\s+\\p{Lu})[\\s\\S])+?)")}$`, "u");  // nothing in between ends a sentence
+  const group = key.search(/\{\d+\}/) >= 5 ? begins(key) : "";
+  if (!patterns.has(group)) patterns.set(group, []);
+  patterns.get(group).push({ key, order, loose, strict, fixed: key.replace(/\{\d+\}/g, "").length });
+}
+patterns.forEach((list) => list.sort((a, b) => b.fixed - a.fixed));  // the one that says most by itself first
+
+function lookUp(text, how) {
+  if (Object.hasOwn(TEXTS, text)) return TEXTS[text];
+  for (const group of [begins(text), ""]) {
+    for (const pattern of patterns.get(group) || []) {
+      const found = pattern[how].exec(text);
+      if (!found) continue;
+      const values = [];
+      pattern.order.forEach((n, i) => { values[n] = found[i + 1]; });
+      return fill(TEXTS[pattern.key], values);
+    }
+  }
+  return null;
+}
+
+function translated(text) {
+  const whole = lookUp(text, "strict");
+  if (whole !== null) return whole;
+  const parts = text.replace(/([.!?:)])(\s+)(?=[^\s\p{Ll}])/gu, "$1\0$2\0").split("\0");
+  const said = parts.map((part) => (/\p{L}{2}/u.test(part) ? lookUp(part, "strict") : part));
+  if (!said.includes(null)) return said.join("");
+  const loosely = lookUp(text, "loose");  // a name with a full stop in it: Dr. Example
+  if (loosely !== null) return loosely;
+  parts.forEach((part, n) => said[n] === null && missed(part));
+  return said.map((part, n) => part ?? parts[n]).join("");
+}
+
+const known = new Map();
+function ts(message) {
+  const text = String(message ?? "");
+  if (PSEUDO) return text && `⟦${text}⟧`;
+  if (LANG === "en" || !text) return text;
+  if (!known.has(text)) {
+    if (known.size > 500) known.clear();
+    known.set(text, translated(text));
+  }
+  return known.get(text);
+}
+
+// "Open <0>System</0> now": the text of an element whose children are part of the sentence. scripts/texts.py reads the
+// page's file the same way.
+function sentenceOf(element) {
+  const inside = [];
+  const read = (node) => Array.from(node.childNodes).map((child) => {
+    if (child.nodeType === Node.TEXT_NODE) return child.data;
+    if (child.nodeType !== Node.ELEMENT_NODE) return "";
+    const n = inside.push(child) - 1;
+    const text = child.localName === "svg" ? "" : read(child);
+    return text.trim() ? `<${n}>${text}</${n}>` : `<${n}/>`;
+  }).join("");
+  const text = read(element).replace(/\s+/g, " ").trim();
+  return { text, inside };
+}
+
+function writeSentence(element, text, inside) {
+  const pieces = text.split(/(<\d+\/>|<\/?\d+>)/), open = [element];
+  const start = new Map(inside.map((child) => [child, child.localName === "svg" || !child.textContent.trim() ? null : child]));
+  inside.forEach((child) => { if (start.get(child)) child.replaceChildren(); });
+  element.replaceChildren();
+  for (const piece of pieces) {
+    const tag = /^<(\/?)(\d+)(\/?)>$/.exec(piece);
+    if (!tag) open[open.length - 1].append(piece);
+    else if (tag[1]) open.pop();
+    else {
+      open[open.length - 1].append(inside[tag[2]]);
+      if (!tag[3]) open.push(inside[tag[2]]);
+    }
+  }
+}
+
+// What the looks' stylesheets write themselves: content: var(--say-stop, "Stop").
+const SAID_BY_CSS = { stop: "Stop", update: "Update ", library: "Library", browse: "Browse", "no-lepton": "Lepton missing" };
+
+const SPOKEN = ["title", "aria-label", "placeholder", "alt", "data-label"];
+const hasWords = (text) => /\p{L}{2}/u.test(text);
+
+// The texts that stand in the page's own file. Call it before anything else writes into the page.
+function translatePage(root = document) {
+  if (LANG !== "en") {
+    const walk = (element) => {
+      if (/^(script|style|svg|textarea)$/.test(element.localName) || element.translate === false) return;
+      for (const name of SPOKEN) if (hasWords(element.getAttribute(name) || "")) element.setAttribute(name, tr(element.getAttribute(name).replace(/\s+/g, " ").trim()));
+      const own = Array.from(element.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && hasWords(node.data));
+      const children = Array.from(element.children);
+      if (own) {
+        const { text, inside } = sentenceOf(element);
+        const words = TEXTS[text];
+        if (!words) missed(text);
+        if (PSEUDO) element.prepend("⟦"), element.append("⟧");
+        else if (words) writeSentence(element, words, inside);
+        inside.forEach((child) => SPOKEN.forEach((name) => {
+          if (hasWords(child.getAttribute(name) || "")) child.setAttribute(name, tr(child.getAttribute(name).replace(/\s+/g, " ").trim()));
+        }));
+        return;
+      }
+      children.forEach(walk);
+    };
+    walk(root.documentElement);
+  }
+  for (const [name, text] of Object.entries(SAID_BY_CSS)) document.documentElement.style.setProperty(`--say-${name}`, JSON.stringify(tr(text)));
+  document.documentElement.removeAttribute("data-translating");
+}

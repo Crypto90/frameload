@@ -377,6 +377,10 @@
             </div>
           </div>
           <div class="appearance-options" id="appearance-options" role="radiogroup" aria-label="Look"></div>
+          <div class="language-row">
+            <p>Language of this page. Automatic takes the one your browser asks for, on each device its own.</p>
+            <div class="mode-switch" id="language-choice" role="group" aria-label="Language"></div>
+          </div>
         </div>
 
         <!-- Self-test -->
@@ -1431,6 +1435,8 @@
   <div id="toast-container" class="toast-container"></div>
 
   <!-- Scripts -->
+  <script src="/static/js/i18n.js"></script>
+  <script>translatePage();</script>
   <script src="/static/js/gamepad.js"></script>
   <script src="/static/js/app.js"></script>
   <script src="/static/js/skins/a.js"></script>

@@ -204,7 +204,7 @@ body:has(#tab-library.active) .app-header { transition: background 0.2s ease; }
   white-space: nowrap;
 }
 #header-lepton { order: 1; font-size: 0; gap: 0; background: rgb(240 164 58 / 0.2); color: #ffc77a; }
-#header-lepton::before { content: "Lepton missing"; font-size: 13px; font-weight: 700; }
+#header-lepton::before { content: var(--say-no-lepton, "Lepton missing"); font-size: 13px; font-weight: 700; }
 .telemetry-chip.update-alert { order: 2; background: #fff; color: #07080d; border: 0; animation: none; box-shadow: none; }
 .telemetry-chip.update-alert strong { color: #07080d !important; }
 .telemetry-chip.kofi-chip { order: 4; width: 40px; padding: 0; justify-content: center; background: var(--c-glass); color: #ff86b0; border: 0; }
@@ -243,7 +243,7 @@ body:has(#tab-library.active .c-show) .telemetry-chip.stop-chip { bottom: 10px; 
     gap: 8px;
     font-size: 0;
   }
-  body.page-scrolls:not(:has(#tab-library.active .c-show)) .telemetry-chip.stop-chip::after { content: "Stop"; font-size: 15px; }
+  body.page-scrolls:not(:has(#tab-library.active .c-show)) .telemetry-chip.stop-chip::after { content: var(--say-stop, "Stop"); font-size: 15px; }
 }
 .c-status { order: 5; display: flex; align-items: center; gap: 14px; margin-left: 4px; font-size: 16px; font-weight: 600; color: #fff; white-space: nowrap; }
 .c-status:empty { display: none; }

@@ -484,7 +484,7 @@ a { color: inherit; }
 .control-group { gap: 12px; }
 /* Browse has no heading of its own; every other tab opens with one. */
 #tab-catalog > .control-bar::before {
-  content: "Browse";
+  content: var(--say-browse, "Browse");
   flex-basis: 100%;
   font-size: 2rem;
   line-height: 1.15;
@@ -733,7 +733,7 @@ a { color: inherit; }
 /* A search with no matches is drawn by app.js without the look's heading: the bar shows its own title then. */
 #tab-library:has(#library-view > .empty-state) > .control-bar { grid-column: 1 / -1; justify-content: space-between; }
 #tab-library:has(#library-view > .empty-state) > .control-bar h2 { display: block; font-size: 0 !important; line-height: 1; }
-#tab-library:has(#library-view > .empty-state) > .control-bar h2::before { content: "Library"; font-size: 2.5rem; letter-spacing: -0.015em; }
+#tab-library:has(#library-view > .empty-state) > .control-bar h2::before { content: var(--say-library, "Library"); font-size: 2.5rem; letter-spacing: -0.015em; }
 #tab-library:has(#library-view > .empty-state) #library-count { display: none !important; }
 #library-view > .empty-state { padding: 46px 24px; }
 

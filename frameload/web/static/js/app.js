@@ -40,7 +40,7 @@ const state = {
 // --- API Helpers ---
 // Every request goes through api(). It throws when FrameLoad does not answer, when it answers with an HTTP error, and
 // when its answer says that it did not work ({error: ...} or success: false), so that no caller can take one of these
-// for a success or an empty list. The error has the text for the player, .offline or .status, and .data (the answer).
+// for a success or an empty list. The error has the text for the player, already in the page's language, .offline or .status, and .data (the answer).
 // limit: give up after so many ms (for what is asked again soon anyway).
 async function api(url, data, limit = 0) {
   const options = data === undefined ? {}
@@ -52,7 +52,7 @@ async function api(url, data, limit = 0) {
     text = await res.text();
   } catch (_) {
     noteAnswer(false);
-    throw Object.assign(new Error("FrameLoad does not answer. Try again in a moment."), { offline: true, data: {} });
+    throw Object.assign(new Error(tr`FrameLoad does not answer. Try again in a moment.`), { offline: true, data: {} });
   }
   noteAnswer(true);
   if (res.status === 401 && !state.uninstalling) location.reload();
@@ -63,7 +63,7 @@ async function api(url, data, limit = 0) {
   } catch (_) { /* a plain error page */ }
   if (res.ok && answer && !answer.error && answer.success !== false) return answer;
   const said = answer ? answer.error || answer.message : "";
-  throw Object.assign(new Error(said || (res.ok ? "FrameLoad could not do this." : `FrameLoad answered with an error (HTTP ${res.status}).`)),
+  throw Object.assign(new Error(ts(said) || (res.ok ? tr`FrameLoad could not do this.` : tr`FrameLoad answered with an error (HTTP ${res.status}).`)),
     { status: res.status, data: answer || {} });
 }
 
@@ -6272,10 +6272,6 @@ function pickDrive({ title, note, okLabel, listLabel, drives, offerDefault }) {
 }
 
 // "1 game", "3 games"
-function countOf(n, thing) {
-  return `${n} ${thing}${n === 1 ? "" : "s"}`;
-}
-
 function formatBytes(bytes) {
   const units = ["B", "KB", "MB", "GB", "TB"];
   let value = Number(bytes) || 0;
@@ -7007,6 +7003,27 @@ function applySkin(skin, mode) {
   if (window.gamepadNav) window.gamepadNav.updateFocusables();
 }
 
+// The language: each one is called by its own name, so that whoever reads only that one finds it.
+function renderLanguage() {
+  const box = document.getElementById("language-choice");
+  if (!box) return;
+  const { chosen, languages } = box.dataset;
+  const nameOf = (code) => (window.Intl && Intl.DisplayNames ? new Intl.DisplayNames([code], { type: "language" }).of(code) : code);
+  box.innerHTML = ["auto", ...languages.split(" ")].map(code => `
+    <button type="button" class="${code === chosen ? "on" : ""}" aria-pressed="${code === chosen}" data-nav-key="language:${code}"${code === "auto" ? "" : ` lang="${code}" translate="no"`}
+      onclick="chooseLanguage('${code}')">${code === "auto" ? tr`Automatic` : escapeHtml(nameOf(code))}</button>`).join("");
+}
+
+async function chooseLanguage(code) {
+  try {
+    await apiPost("/api/ui/language", { language: code });
+    location.reload();
+  } catch (e) {
+    showToast(e.message, "error");
+  }
+}
+window.chooseLanguage = chooseLanguage;
+
 async function saveAppearance(skin, mode, message) {
   if (document.documentElement.getAttribute("data-preview") === "1") {
     showToast("Previewing. Remove ?skin= from the address to keep a look.", "info");
@@ -7050,6 +7067,7 @@ function renderAppearance() {
     modes.hidden = cur !== "f";
     modes.querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.mode === currentMode()));
   }
+  renderLanguage();
 }
 
 function noteDownloadActivity() {

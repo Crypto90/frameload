@@ -33,6 +33,8 @@
       <p>The connection is not encrypted. Connect only on a network you trust, such as your Wi-Fi at home. A device that was not used for 90 days has to be connected again.</p>
     </form>
   </main>
+  <script src="/static/js/i18n.js"></script>
+  <script>translatePage();</script>
   <script>
     const field = document.getElementById("pairing-code");
     const digits = () => field.value.replace(/\D/g, "").slice(0, 6);

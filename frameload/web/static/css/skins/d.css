@@ -200,7 +200,7 @@ button.telemetry-chip, a.telemetry-chip { font: inherit; font-size: 13px; }
 .telemetry-chip.update-alert #header-update-tag {
   font-size: 13px; font-weight: 500; margin-left: 0 !important; color: var(--accent) !important;
 }
-.telemetry-chip.update-alert #header-update-tag::before { content: "Update "; }
+.telemetry-chip.update-alert #header-update-tag::before { content: var(--say-update, "Update "); }
 .telemetry-chip.update-alert:hover { background: rgb(57 213 255 / 0.16); }
 .telemetry-chip.kofi-chip {
   color: var(--kofi); background: rgb(255 94 91 / 0.08); border-color: rgb(255 94 91 / 0.35); font-weight: 500;
@@ -531,7 +531,7 @@ input:checked + .slider { background-color: var(--accent); }
   .telemetry-chip .nd-long { display: none; }
   .telemetry-chip .nd-short { display: inline-flex; align-items: center; gap: 6px; }
   .telemetry-chip.stop-chip { font-size: 0; }
-  .telemetry-chip.stop-chip::after { content: "Stop"; font-size: 14px; }
+  .telemetry-chip.stop-chip::after { content: var(--say-stop, "Stop"); font-size: 14px; }
 }
 @media (max-width: 1399px) {
   /* Tighter gaps and search so battery, storage, CPU, Stop, Porting, Update and Support share one row at 1280. */

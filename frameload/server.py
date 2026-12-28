@@ -10,6 +10,7 @@ import json
 import mimetypes
 import os
 import queue
+import re
 import shutil
 import socket
 import sys
@@ -19,7 +20,7 @@ import traceback
 import urllib.parse
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # Ensure repository root is in sys.path and package context is established
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -270,7 +271,8 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                     self.send_json({"error": "Invalid package name"}, status=HTTPStatus.BAD_REQUEST)
                     return
         elif path in ("/", "/index.html", "/live") and not self.authorized():
-            self.serve_file(os.path.join(WEB_DIR, "templates", "pair.html"), "text/html; charset=utf-8")
+            with open(os.path.join(WEB_DIR, "templates", "pair.html"), "r", encoding="utf-8") as f:
+                self.send_page(self.in_language(f.read()))
             return
 
         # Route API calls
@@ -1062,6 +1064,16 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 cfg.raw.setdefault("ui", {}).update(skin=skin, daylight=daylight)
                 cfg.save()
             self.send_json({"success": True, "skin": skin, "daylight": daylight})
+        elif path == "/api/ui/language":
+            language = body.get("language")
+            if language not in ("auto", *languages()):
+                self.send_json({"error": "Unknown language"}, status=HTTPStatus.BAD_REQUEST)
+                return
+            with Config.lock:
+                cfg = Config.get()
+                cfg.raw["ui"]["language"] = language
+                cfg.save()
+            self.send_json({"success": True, "language": language})
         elif path == "/api/ui/starting":
             # Read by the game's launcher (system/steam_ui.py) when the game shows its first picture.
             with Config.lock:
@@ -1492,6 +1504,34 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             else:
                 self.send_json({"error": str(e)}, status=HTTPStatus.INSUFFICIENT_STORAGE)
 
+    def page_language(self) -> str:
+        """The language of a page: the one chosen under System > Appearance, else what the browser asks for, as far as
+        FrameLoad has it. ?lang=xx looks at another one; zz marks every text that is translated (tests)."""
+        there = languages()
+        wanted = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("lang", [""])[0]
+        if wanted in (*there, "zz"):
+            return wanted
+        chosen = chosen_language()
+        if chosen != "auto":
+            return chosen
+        asked = []
+        for place, part in enumerate(self.headers.get("Accept-Language", "").split(",")):
+            name, _, weight = part.strip().partition(";q=")
+            try:
+                asked.append((-float(weight or 1), place, name.split("-")[0].lower()))
+            except ValueError:
+                pass
+        return next((name for weight, _, name in sorted(asked) if weight and name in there), "en")
+
+    def in_language(self, page: str) -> str:
+        """A page's file with the list of its language. It is shown once its texts are translated (i18n.js)."""
+        lang = self.page_language()
+        if lang == "en":
+            return page
+        page = page.replace('<html lang="en"', f'<html lang="{lang}" data-translating="1"', 1)
+        texts = "" if lang == "zz" else f'<script src="/static/i18n/{lang}.js"></script>\n  '
+        return page.replace('<script src="/static/js/i18n.js">', f'{texts}<script src="/static/js/i18n.js">', 1)
+
     def serve_index(self, template: str = "index.html") -> None:
         """The dashboard (or the Live View), already in the saved look, so it does not flash the default one first."""
         skin, daylight = appearance()
@@ -1499,12 +1539,18 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
             page = f.read()
         page = page.replace('data-skin="a" data-mode="light"', f'data-skin="{skin}" data-mode="{daylight}"', 1)
         page = page.replace('href="/static/css/skins/a.css"', f'href="/static/css/skins/{skin}.css"', 1)
+        if template == "index.html":  # System > Appearance shows what is chosen
+            page = page.replace('id="language-choice"', f'id="language-choice" data-chosen="{chosen_language()}" '
+                                f'data-languages="{" ".join(languages())}"', 1)
         if template == "index.html" and not first_steps.is_done():  # else the page does not ask for them at all
             page = page.replace('id="first-steps"', 'id="first-steps" data-ask="1"', 1)
         headers = {}
         if not self.client_is_local():  # a paired PC or phone: it gets what only makes sense away from the headset
             page = page.replace('<html lang="en"', '<html lang="en" data-remote="1"', 1)
             headers = session_cookie(self.session_token())  # its year starts again: a device in use stays paired
+        self.send_page(self.in_language(page), headers)
+
+    def send_page(self, page: str, headers: Optional[Dict[str, str]] = None) -> None:
         body = page.encode("utf-8")
         self.send_checked(f'"{hashlib.sha256(body).hexdigest()[:32]}"', lambda: body, "text/html; charset=utf-8", headers)
 
@@ -1665,6 +1711,17 @@ def appearance() -> Tuple[str, str]:
     ui = Config.get().get("ui", {}) or {}
     skin = ui.get("skin") if ui.get("skin") in SKINS else "a"
     return skin, ("dark" if ui.get("daylight") == "dark" else "light")
+
+
+def languages() -> List[str]:
+    """The languages of the dashboard: English, which the code speaks, and one for each list of texts."""
+    folder = os.path.join(WEB_DIR, "static", "i18n")
+    return ["en", *sorted(name[:-3] for name in os.listdir(folder) if re.fullmatch(r"[a-z]{2}\.js", name))]
+
+
+def chosen_language() -> str:
+    chosen = Config.get()["ui"].get("language")
+    return chosen if chosen in languages() else "auto"
 
 
 def ignored_frameport_command() -> str:
