@@ -3770,13 +3770,13 @@ function openBatchUninstallModal() {
   const totalBytes = selectedGames.reduce((acc, g) => acc + (g.total_bytes || 0), 0);
 
   if (countEl) countEl.textContent = count;
-  if (reclaimEl) reclaimEl.textContent = formatBytes(totalBytes);
+  if (reclaimEl) reclaimEl.textContent = tn(formatBytes(totalBytes));
 
   if (preview) {
     preview.innerHTML = selectedGames.map(g => `
       <div class="batch-preview-row">
         <span class="batch-preview-row-title">${escapeHtml(g.title)}</span>
-        <span class="batch-preview-row-size">${g.total_formatted}</span>
+        <span class="batch-preview-row-size">${tn(g.total_formatted)}</span>
       </div>
     `).join("");
   }
@@ -3798,24 +3798,25 @@ async function executeBatchUninstall() {
   const btn = document.getElementById("modal-batch-confirm-btn");
   if (btn) {
     btn.disabled = true;
-    btn.textContent = "Uninstalling...";
+    btn.textContent = tr`Uninstalling...`;
   }
 
-  showToast(`Uninstalling ${packages.length} games...`, "info");
+  showToast(tr`Uninstalling ${packages.length} games...`, "info");
 
   try {
     const data = await apiPost("/api/storage/batch-uninstall",
       { packages: packages, keep_saves: keepSaves, device_id: shownDriveId() });
     const failed = (data.results || []).filter(r => !r.success);
     if (data.uninstalled_count) {
-      showToast(`Uninstalled ${data.uninstalled_count} ${data.uninstalled_count === 1 ? "game" : "games"}. Reclaimed ${data.reclaimed_formatted}.`, "success");
+      showToast(data.uninstalled_count === 1 ? tr`Uninstalled 1 game. Reclaimed ${data.reclaimed_formatted}.`
+        : tr`Uninstalled ${data.uninstalled_count} games. Reclaimed ${data.reclaimed_formatted}.`, "success");
     }
     if (failed.length) {
-      const hint = failed.some(r => r.backup_failed) ? " Untick the save backup to uninstall without one." : "";
-      showToast((failed.length === 1 ? failed[0].error
-        : `${failed.length} games were not uninstalled (${failed.map(r => r.title || r.package).join(", ")}). ${failed[0].error}`) + hint, "error");
+      const hint = failed.some(r => r.backup_failed) ? ` ${tr`Untick the save backup to uninstall without one.`}` : "";
+      showToast((failed.length === 1 ? ts(failed[0].error)
+        : tr`${failed.length} games were not uninstalled (${failed.map(r => r.title || r.package).join(", ")}). ${ts(failed[0].error)}`) + hint, "error");
     }
-    (data.results || []).filter(r => r.warning).forEach(r => showToast(r.warning, "warning"));
+    (data.results || []).filter(r => r.warning).forEach(r => showToast(ts(r.warning), "warning"));
     closeBatchModal();
     // Games kept because their backup failed stay selected, to try again without the backup.
     deselectAllStorageGames();
@@ -3825,11 +3826,11 @@ async function executeBatchUninstall() {
     loadSystemTelemetry();
     loadSteamStatus();
   } catch (err) {
-    showToast(err.offline ? "FrameLoad does not answer. What was uninstalled shows here once it is back." : err.message, "error");
+    showToast(err.offline ? tr`FrameLoad does not answer. What was uninstalled shows here once it is back.` : err.message, "error");
   } finally {
     if (btn) {
       btn.disabled = false;
-      btn.textContent = "Uninstall & Free Space";
+      btn.textContent = tr`Uninstall & Free Space`;
     }
   }
 }
@@ -3845,7 +3846,7 @@ function openCleanCacheModal() {
   const cacheData = state.storage.data ? state.storage.data.cache : null;
   const sizeEl = document.getElementById("clean-cache-size");
   if (sizeEl && cacheData) {
-    sizeEl.textContent = `${cacheData.formatted} (${cacheData.file_count} files)`;
+    sizeEl.textContent = tr`${cacheData.formatted} (${cacheData.file_count} files)`;
   }
   openDialog("clean-cache-modal", ".btn-primary");
 }
@@ -3858,10 +3859,10 @@ window.closeCleanCacheModal = closeCleanCacheModal;
 
 async function executeCleanCache() {
   closeCleanCacheModal();
-  showToast("Cleaning download cache...", "info");
+  showToast(tr`Cleaning download cache...`, "info");
   try {
     const data = await apiPost("/api/storage/clean-cache", { clear_downloads: true, clear_shaders: false });
-    showToast(`Cache cleaned! Reclaimed ${data.reclaimed_formatted}.`, "success");
+    showToast(tr`Cache cleaned! Reclaimed ${data.reclaimed_formatted}.`, "success");
     loadStorageOverview();
     loadSystemTelemetry();
   } catch (err) {
@@ -3874,13 +3875,13 @@ async function cleanShaderCaches() {
   const menu = document.getElementById("storage-dropdown-menu");
   if (menu) menu.classList.remove("open");
 
-  if (!await confirmDialog("Reset all shader caches?",
-    "Every game rebuilds its shaders the next time it starts, so the first minutes may stutter.", { yes: "Reset" })) return;
+  if (!await confirmDialog(tr`Reset all shader caches?`,
+    tr`Every game rebuilds its shaders the next time it starts, so the first minutes may stutter.`, { yes: tr`Reset` })) return;
 
-  showToast("Resetting Lepton shader caches...", "info");
+  showToast(tr`Resetting Lepton shader caches...`, "info");
   try {
     const data = await apiPost("/api/storage/clean-cache", { clear_downloads: false, clear_shaders: true });
-    showToast(`Shader caches cleared! Reclaimed ${data.reclaimed_formatted}.`, "success");
+    showToast(tr`Shader caches cleared! Reclaimed ${data.reclaimed_formatted}.`, "success");
     loadStorageOverview();
   } catch (err) {
     showToast(err.message, "error");
@@ -3896,7 +3897,7 @@ async function checkForUpdates(userTriggered = false) {
   const checkBtn = document.getElementById("btn-check-updates");
   if (checkBtn && userTriggered) {
     checkBtn.disabled = true;
-    checkBtn.textContent = "Checking...";
+    checkBtn.textContent = tr`Checking...`;
   }
 
   try {
@@ -3937,7 +3938,7 @@ async function checkForUpdates(userTriggered = false) {
       if (sysBadge) {
         sysBadge.style.background = "rgb(var(--warn-rgb) / 0.15)";
         sysBadge.style.color = "var(--accent-amber)";
-        sysBadge.textContent = `Update: v${appUpdate.latest_version}`;
+        sysBadge.textContent = tr`Update: v${appUpdate.latest_version}`;
       }
       if (sysUpdateBtn) sysUpdateBtn.style.display = "inline-flex";
     } else {
@@ -3947,8 +3948,8 @@ async function checkForUpdates(userTriggered = false) {
         const unknown = !!appUpdate.error;
         sysBadge.style.background = unknown ? "rgb(var(--fg-rgb) / 0.08)" : "rgb(var(--ok-rgb) / 0.15)";
         sysBadge.style.color = unknown ? "var(--text-muted)" : "var(--accent-emerald)";
-        sysBadge.textContent = unknown ? "Not Checked" : "Up to Date";
-        sysBadge.title = unknown ? `Could not check for updates: ${appUpdate.error}` : "";
+        sysBadge.textContent = unknown ? tr`Not Checked` : tr`Up to Date`;
+        sysBadge.title = unknown ? tr`Could not check for updates: ${ts(appUpdate.error)}` : "";
       }
       if (sysUpdateBtn) sysUpdateBtn.style.display = "none";
     }
@@ -3970,21 +3971,23 @@ async function checkForUpdates(userTriggered = false) {
     }
 
     if (userTriggered) {
-      const notChecked = [appUpdate.error && !appUpdate.has_update && "FrameLoad", gamesError && "your games"].filter(Boolean).join(" and ");
+      const appError = appUpdate.error && !appUpdate.has_update;
       if (appUpdate.has_update || gameUpdates.length > 0) {
-        const found = [appUpdate.has_update && `FrameLoad v${appUpdate.latest_version}`, gameUpdates.length && countOf(gameUpdates.length, "game")];
-        showToast(`Updates available: ${found.filter(Boolean).join(" and ")}.`, "info");
+        const app = appUpdate.has_update && `FrameLoad v${appUpdate.latest_version}`, games = gameUpdates.length && countOf(gameUpdates.length, "game");
+        showToast(app && games ? tr`Updates available: ${app} and ${games}.` : tr`Updates available: ${app || games}.`, "info");
       }
-      if (notChecked) {
-        showToast(`Could not check for updates of ${notChecked}. Check the internet connection, then try again.`, "warning");
+      if (appError || gamesError) {
+        showToast(!gamesError ? tr`Could not check for updates of FrameLoad. Check the internet connection, then try again.`
+          : !appError ? tr`Could not check for updates of your games. Check the internet connection, then try again.`
+            : tr`Could not check for updates of FrameLoad and your games. Check the internet connection, then try again.`, "warning");
       } else if (!appUpdate.has_update && !gameUpdates.length) {
-        showToast("FrameLoad and all installed games are up to date!", "success");
+        showToast(tr`FrameLoad and all installed games are up to date!`, "success");
       }
     }
 
   } catch (err) {
     console.error("Error checking for updates:", err);
-    if (userTriggered) showToast(`Could not check for updates. ${err.message}`, "error");
+    if (userTriggered) showToast(tr`Could not check for updates. ${err.message}`, "error");
   } finally {
     if (checkBtn && userTriggered) {
       checkBtn.disabled = false;
@@ -3994,7 +3997,7 @@ async function checkForUpdates(userTriggered = false) {
           <polyline points="1 20 1 14 7 14"></polyline>
           <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
         </svg>
-        Check for Updates
+        ${tr`Check for Updates`}
       `;
     }
   }
@@ -4013,7 +4016,7 @@ function openUpdateModal() {
   if (curVerEl) curVerEl.textContent = `v${appUpdate.current_version || '1.0.0'}`;
   if (newVerEl) newVerEl.textContent = `v${appUpdate.latest_version || '1.0.1'}`;
   if (notesEl) {
-    notesEl.textContent = appUpdate.release_notes || "Bug fixes, stability enhancements, and performance optimizations.";
+    notesEl.textContent = appUpdate.release_notes || tr`Bug fixes, stability enhancements, and performance optimizations.`;
   }
 
   openDialog("update-modal", "#modal-update-confirm-btn");
@@ -4040,25 +4043,25 @@ async function triggerAppUpdate() {
 
   if (btn) {
     btn.disabled = true;
-    btn.textContent = "Updating FrameLoad...";
+    btn.textContent = tr`Updating FrameLoad...`;
   }
   if (sysBtn) {
     sysBtn.disabled = true;
-    sysBtn.textContent = "Updating...";
+    sysBtn.textContent = tr`Updating...`;
   }
 
-  showToast("Downloading FrameLoad update...", "info");
+  showToast(tr`Downloading FrameLoad update...`, "info");
 
   // The update did not happen (nothing was restarted): the buttons work again for another try.
   const failed = (message) => {
     showToast(message, "error");
     if (btn) {
       btn.disabled = false;
-      btn.textContent = "Update and Restart";
+      btn.textContent = tr`Update and Restart`;
     }
     if (sysBtn) {
       sysBtn.disabled = false;
-      sysBtn.textContent = "Update Now";
+      sysBtn.textContent = tr`Update Now`;
     }
   };
   let before;
@@ -4066,7 +4069,7 @@ async function triggerAppUpdate() {
     before = await runningServer(true);
     await apiPost("/api/updates/app");
   } catch (err) {
-    failed(err.offline && before ? "FrameLoad stopped answering during the update. Reload this page in a minute to see which version runs." : err.message);
+    failed(err.offline && before ? tr`FrameLoad stopped answering during the update. Reload this page in a minute to see which version runs.` : err.message);
     return;
   }
   waitForRestart(before);
@@ -4104,18 +4107,18 @@ async function waitForRestart(before) {
     if (second === 60) {
       progress.style.display = "none";
       status.textContent = gone
-        ? "The new version is installed, but FrameLoad has not started again yet. This page opens it as soon as it answers. To see why it does not, run this in a terminal: journalctl --user -u frameload -n 50"
-        : "The new version is installed, but FrameLoad still runs the old one. Restart it in a terminal: systemctl --user restart frameload";
+        ? tr`The new version is installed, but FrameLoad has not started again yet. This page opens it as soon as it answers. To see why it does not, run this in a terminal: journalctl --user -u frameload -n 50`
+        : tr`The new version is installed, but FrameLoad still runs the old one. Restart it in a terminal: systemctl --user restart frameload`;
       document.getElementById("restart-actions").style.display = "flex";
     }
   }
 }
 
 async function updateGame(pkg) {
-  showToast(`Queuing 1-click update for ${pkg}...`, "info");
+  showToast(tr`Queuing 1-click update for ${pkg}...`, "info");
   try {
     await apiPost("/api/updates/game", { package: pkg });
-    showToast("Game update added to download queue! Saves will be preserved.", "success");
+    showToast(tr`Game update added to download queue! Saves will be preserved.`, "success");
     pollDownloadsOnce();
     goToTab("downloads");  // to see its progress
   } catch (err) {
@@ -4125,10 +4128,10 @@ async function updateGame(pkg) {
 window.updateGame = updateGame;
 
 async function updateAllGames() {
-  showToast("Queuing 1-click updates for all games...", "info");
+  showToast(tr`Queuing 1-click updates for all games...`, "info");
   try {
     const data = await apiPost("/api/updates/all-games");
-    showToast(`Queued ${data.queued_count} game updates!`, "success");
+    showToast(tr`Queued ${data.queued_count} game updates!`, "success");
     pollDownloadsOnce();
     goToTab("downloads");
   } catch (err) {
@@ -4151,7 +4154,7 @@ function openUninstallAppModal() {
   }
   if (btn) {
     btn.disabled = true;
-    btn.textContent = "Confirm & Completely Remove";
+    btn.textContent = tr`Confirm & Completely Remove`;
   }
   openDialog("uninstall-app-modal", ".btn-secondary");
 }
@@ -4168,14 +4171,14 @@ async function executeUninstallApp() {
   const btn = document.getElementById("uninst-submit-btn");
   if (btn) {
     btn.disabled = true;
-    btn.textContent = "Uninstalling & Cleaning...";
+    btn.textContent = tr`Uninstalling & Cleaning...`;
   }
 
   const again = (message) => {
     showToast(message, "error");
     if (btn) {
       btn.disabled = false;
-      btn.textContent = "Confirm & Completely Remove";
+      btn.textContent = tr`Confirm & Completely Remove`;
     }
   };
   state.uninstalling = true;  // it forgets the paired devices too: this one still gets to see how it went
@@ -4193,21 +4196,21 @@ async function executeUninstallApp() {
     }
     if (!err.offline || there) {
       state.uninstalling = false;
-      again(err.offline ? "The uninstall did not start: FrameLoad is still running. Try again." : err.message);
+      again(err.offline ? tr`The uninstall did not start: FrameLoad is still running. Try again.` : err.message);
       return;
     }
     // It ended before it could answer, or removing many games took longer than the browser waits.
     connection.restarting = true;
-    showUninstallPage("FrameLoad Does Not Answer",
-      "The connection ended before FrameLoad could say whether everything was removed. If its folder ~/Applications/FrameLoad is still there in a few minutes, run its uninstaller in a terminal on the headset.",
+    showUninstallPage(tr`FrameLoad Does Not Answer`,
+      tr`The connection ended before FrameLoad could say whether everything was removed. If its folder ~/Applications/FrameLoad is still there in a few minutes, run its uninstaller in a terminal on the headset.`,
       "<code>bash ~/Applications/FrameLoad/uninstall.sh</code>");
     return;
   }
   connection.restarting = true;  // FrameLoad ends now: no answer any more is what is expected
-  showUninstallPage("FrameLoad Successfully Uninstalled",
-    "FrameLoad's background service, desktop entry, its own Steam shortcut and its data are removed. Installed games keep their Steam shortcuts unless you chose to delete them.",
-    (details.length ? `<strong>Please note:</strong><ul style="margin:6px 0 12px 20px; text-align:left;">${details.map(line => `<li>${escapeHtml(line)}</li>`).join("")}</ul>` : "")
-      + (keepBackups ? "Save game backups were kept in <code>~/.local/share/frameload/backups</code>." : "All data and caches were removed."),
+  showUninstallPage(tr`FrameLoad Successfully Uninstalled`,
+    tr`FrameLoad's background service, desktop entry, its own Steam shortcut and its data are removed. Installed games keep their Steam shortcuts unless you chose to delete them.`,
+    (details.length ? `<strong>${tr`Please note:`}</strong><ul style="margin:6px 0 12px 20px; text-align:left;">${details.map(line => `<li>${escapeHtml(ts(line))}</li>`).join("")}</ul>` : "")
+      + (keepBackups ? tr`Save game backups were kept in <code>~/.local/share/frameload/backups</code>.` : tr`All data and caches were removed.`),
     true);
 }
 
@@ -4218,7 +4221,7 @@ function showUninstallPage(title, text, boxHtml, done = false) {
       <h1 style="color:${done ? "var(--ok)" : "var(--warn)"}; font-size:2rem; font-weight:800; margin-bottom:14px;">${title}</h1>
       <p style="color:var(--text-muted); max-width:520px; line-height:1.6; margin-bottom:24px; font-size:1rem;">${text}</p>
       <div style="background:rgb(var(--fg-rgb) / 0.04); border:1px solid rgb(var(--fg-rgb) / 0.1); border-radius:12px; padding:16px 24px; color:var(--text); font-size:0.9rem; margin-bottom:20px; overflow-wrap:anywhere;">${boxHtml}</div>
-      ${done ? '<p style="color:var(--text-dim); font-size:0.85rem;">You may now safely close this window.</p>' : ""}
+      ${done ? `<p style="color:var(--text-dim); font-size:0.85rem;">${tr`You may now safely close this window.`}</p>` : ""}
     </div>
   `;
 }
@@ -4251,24 +4254,24 @@ async function loadMirrorStatus() {
     if (clearBtn) clearBtn.style.display = data.has_custom_mirror ? "" : "none";
     if (state.mirrorEnabled) {
       if (badge) {
-        badge.textContent = "On";
+        badge.textContent = tr`On`;
         badge.style.background = "rgb(var(--accent-rgb) / 0.12)";
         badge.style.color = "var(--accent-cyan)";
         badge.style.border = "1px solid rgb(var(--accent-rgb) / 0.3)";
       }
-      if (text) text.textContent = `On: ${data.active_base_url}`;
+      if (text) text.textContent = tr`On: ${data.active_base_url}`;
       if (url) url.textContent = data.active_base_url;
     } else {
       if (badge) {
-        badge.textContent = "Off";
+        badge.textContent = tr`Off`;
         badge.style.background = "rgb(var(--fg-rgb) / 0.08)";
         badge.style.color = "var(--text-muted)";
         badge.style.border = "none";
       }
-      if (text) text.textContent = data.has_custom_mirror ? "Off. The mirror config you applied is kept." : "";
-      if (url) url.textContent = "Off";
+      if (text) text.textContent = data.has_custom_mirror ? tr`Off. The mirror config you applied is kept.` : "";
+      if (url) url.textContent = tr`Off`;
     }
-    if (count) count.textContent = `${data.catalog_game_count.toLocaleString()} games`;
+    if (count) count.textContent = tr`${data.catalog_game_count.toLocaleString(LOCALE)} games`;
   } catch (e) {
     console.warn("Mirror status load failed:", e);
   }
@@ -4285,12 +4288,12 @@ async function setMirrorEnabled(enabled) {
   mirrorSwitching = true;
   try {
     const data = await apiPost("/api/mirrors/enabled", { enabled });
-    if (data.saved === false) showToast(`The VR game mirror is off.${canceledDownloads(data)} ${data.message}`, "warning");
-    else showToast(data.enabled ? "The VR game mirror is on. Press Sync Catalog in Browse to load its games."
-      : `The VR game mirror is off.${canceledDownloads(data)}`, "success");
+    if (data.saved === false) showToast(`${tr`The VR game mirror is off.`}${canceledDownloads(data)} ${ts(data.message)}`, "warning");
+    else showToast(data.enabled ? tr`The VR game mirror is on. Press Sync Catalog in Browse to load its games.`
+      : `${tr`The VR game mirror is off.`}${canceledDownloads(data)}`, "success");
   } catch (e) {
     if (check) check.checked = !enabled;
-    showToast(`Error: ${e.message}`, "error");
+    showToast(tr`Error: ${e.message}`, "error");
   } finally {
     mirrorSwitching = false;
   }
@@ -4299,7 +4302,7 @@ async function setMirrorEnabled(enabled) {
 
 function canceledDownloads(data) {
   const n = data.canceled_downloads || 0;
-  return n ? ` ${n} download${n === 1 ? " was" : "s were"} canceled.` : "";
+  return n ? ` ${n === 1 ? tr`1 download was canceled.` : tr`${n} downloads were canceled.`}` : "";
 }
 
 // After the mirror was turned on or off, or its config changed: every place that shows its games.
@@ -4354,7 +4357,7 @@ async function checkRcloneStatus() {
   const bar = document.getElementById("rclone-status-bar");
   try {
     await apiGet("/api/mirrors");
-    if (statusText) statusText.textContent = "rclone: ready (installs itself on the first sync)";
+    if (statusText) statusText.textContent = tr`rclone: ready (installs itself on the first sync)`;
     if (bar) {
       bar.style.background = "rgb(var(--accent-rgb) / 0.05)";
       bar.style.borderColor = "rgb(var(--accent-rgb) / 0.15)";
@@ -4362,7 +4365,7 @@ async function checkRcloneStatus() {
     }
     if (installBtn) installBtn.style.display = "none";
   } catch (e) {
-    if (statusText) statusText.textContent = "⚙️ rclone status unknown";
+    if (statusText) statusText.textContent = tr`⚙️ rclone status unknown`;
     if (installBtn) installBtn.style.display = "";
   }
 }
@@ -4370,17 +4373,17 @@ async function checkRcloneStatus() {
 async function installRclone() {
   const btn = document.getElementById("btn-install-rclone");
   const statusText = document.getElementById("rclone-status-text");
-  if (btn) { btn.disabled = true; btn.textContent = "Installing..."; }
-  if (statusText) statusText.textContent = "⬇️ Downloading rclone...";
+  if (btn) { btn.disabled = true; btn.textContent = tr`Installing...`; }
+  if (statusText) statusText.textContent = tr`⬇️ Downloading rclone...`;
   try {
     await apiPost("/api/mirrors/install-rclone");
-    if (statusText) statusText.textContent = "rclone installed.";
+    if (statusText) statusText.textContent = tr`rclone installed.`;
     if (btn) btn.style.display = "none";
-    showToast("rclone installed successfully", "success");
+    showToast(tr`rclone installed successfully`, "success");
   } catch (e) {
-    const said = (e.data.messages || []).join("; ");
-    if (statusText) statusText.textContent = `⚠️ Install failed: ${said || e.message}`;
-    if (btn) { btn.disabled = false; btn.textContent = "Retry"; }
+    const said = (e.data.messages || []).map(m => ts(m)).join("; ");
+    if (statusText) statusText.textContent = tr`⚠️ Install failed: ${said || e.message}`;
+    if (btn) { btn.disabled = false; btn.textContent = tr`Retry`; }
   }
 }
 
@@ -4389,7 +4392,7 @@ async function applyMirrorConfig() {
   const btn = document.getElementById("btn-apply-mirror");
 
   if (!input || !input.value.trim()) {
-    showToast("Paste your vrp-public.json config first", "error");
+    showToast(tr`Paste your vrp-public.json config first`, "error");
     return;
   }
 
@@ -4397,27 +4400,27 @@ async function applyMirrorConfig() {
   try {
     config = JSON.parse(input.value.trim());
   } catch (e) {
-    showToast("Invalid JSON — check your config format", "error");
+    showToast(tr`Invalid JSON — check your config format`, "error");
     return;
   }
 
   if (!config.baseUri) {
-    showToast("Config must contain a 'baseUri' field", "error");
+    showToast(tr`Config must contain a 'baseUri' field`, "error");
     return;
   }
 
-  if (btn) { btn.disabled = true; btn.textContent = "Applying..."; }
+  if (btn) { btn.disabled = true; btn.textContent = tr`Applying...`; }
 
   try {
     const data = await apiPost("/api/mirrors/apply", config);
-    showToast(`Mirror configured: ${data.base_url}`, "success");
-    showMirrorResult(`${data.message} Press Sync Catalog in Browse to load the games.`, true);
+    showToast(tr`Mirror configured: ${data.base_url}`, "success");
+    showMirrorResult(`${ts(data.message)} ${tr`Press Sync Catalog in Browse to load the games.`}`, true);
     mirrorChanged();
   } catch (e) {
     showToast(e.message, "error");
     showMirrorResult(`❌ ${e.message}`, false);
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "Apply Config"; }
+    if (btn) { btn.disabled = false; btn.textContent = tr`Apply Config`; }
   }
 }
 
@@ -4435,45 +4438,45 @@ function showMirrorResult(text, ok) {
 
 async function testMirrorFromModal() {
   const btn = document.getElementById("btn-modal-test");
-  if (btn) { btn.disabled = true; btn.textContent = "Testing..."; }
-  showMirrorResult("⌛ Connecting...", null);
+  if (btn) { btn.disabled = true; btn.textContent = tr`Testing...`; }
+  showMirrorResult(tr`⌛ Connecting...`, null);
 
   try {
     const data = await apiPost("/api/mirrors/test");
-    showMirrorResult(data.message, true);
-    showToast("Mirror connection OK!", "success");
+    showMirrorResult(ts(data.message), true);
+    showToast(tr`Mirror connection OK!`, "success");
   } catch (e) {
     showMirrorResult(`❌ ${e.message}`, false);
     showToast(e.message, "error");
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "Test Connection"; }
+    if (btn) { btn.disabled = false; btn.textContent = tr`Test Connection`; }
   }
 }
 
 async function testMirrorConnection() {
   const btn = document.getElementById("btn-test-mirror");
-  if (btn) { btn.disabled = true; btn.textContent = "Testing..."; }
+  if (btn) { btn.disabled = true; btn.textContent = tr`Testing...`; }
   try {
-    showToast((await apiPost("/api/mirrors/test")).message, "success");
+    showToast(ts((await apiPost("/api/mirrors/test")).message), "success");
   } catch (e) {
     showToast(e.message, "error");
   } finally {
-    if (btn) { btn.disabled = !state.mirrorEnabled; btn.textContent = "Test Connection"; }
+    if (btn) { btn.disabled = !state.mirrorEnabled; btn.textContent = tr`Test Connection`; }
   }
 }
 
 async function clearMirrorConfig() {
-  if (!await confirmDialog("Remove your mirror config?", "The VR game mirror is turned off as well, and downloads still coming from it are canceled.",
-    { yes: "Remove", danger: true })) return;
+  if (!await confirmDialog(tr`Remove your mirror config?`, tr`The VR game mirror is turned off as well, and downloads still coming from it are canceled.`,
+    { yes: tr`Remove`, danger: true })) return;
   try {
     const data = await apiPost("/api/mirrors/clear", {});
-    showToast((data.message || "Mirror cleared") + canceledDownloads(data), data.saved === false ? "warning" : "success");
+    showToast((ts(data.message) || tr`Mirror cleared`) + canceledDownloads(data), data.saved === false ? "warning" : "success");
     mirrorChanged();
     const resultEl = document.getElementById("mirror-test-result");
     if (resultEl) resultEl.style.display = "none";
     closeMirrorModal();
   } catch (e) {
-    showToast(`Error: ${e.message}`, "error");
+    showToast(tr`Error: ${e.message}`, "error");
   }
 }
 
@@ -4513,10 +4516,20 @@ function tuningInputId(key) {
 }
 
 function formatTuningValue(spec, value) {
-  if (spec.type === "range") return `${Number(value).toFixed(2)}${spec.unit || ""}`;
-  if (spec.type === "bool") return value ? "On" : "Off";
+  if (spec.type === "range") return tn(`${Number(value).toFixed(2)}${spec.unit || ""}`);
+  if (spec.type === "bool") return value ? tr`On` : tr`Off`;
   const choice = (spec.choices || []).find(c => String(c.value) === String(value));
-  return choice ? choice.label : String(value);
+  return choice ? tuningLabel(choice.label) : String(value);
+}
+
+// A choice or a preset that is only a number ("90 Hz") is not in the list of texts.
+function tuningLabel(label) {
+  return /^\d/.test(label) ? tn(label) : ts(label);
+}
+
+function recommendedText(spec, value) {
+  if (spec.type === "range") return Number(value).toLocaleString(LOCALE);
+  return formatTuningValue(spec, value);
 }
 
 // "Recommended" on a setting the compatibility list sets for this game; "Your own" when the game overrides it.
@@ -4525,11 +4538,10 @@ function tuningRecommendTag(spec) {
   const rec = info.recommended || {};
   if (info.target === "__global__" || !(spec.key in rec)) return "";
   const own = (info.own_keys || []).includes(spec.key) && String(info[spec.key]) !== String(rec[spec.key]);
-  const choice = (spec.choices || []).find(c => String(c.value) === String(rec[spec.key]));
-  const what = spec.type === "bool" ? (rec[spec.key] ? "On" : "Off") : choice ? choice.label : String(rec[spec.key]);
+  const what = recommendedText(spec, rec[spec.key]);
   return own
-    ? `<span class="badge tuning-rec-tag own" title="The compatibility list recommends: ${escapeHtml(what)}">Your own</span>`
-    : `<span class="badge tuning-rec-tag" title="From the compatibility list">Recommended</span>`;
+    ? `<span class="badge tuning-rec-tag own" title="${escapeHtml(tr`The compatibility list recommends: ${what}`)}">${tr`Your own`}</span>`
+    : `<span class="badge tuning-rec-tag" title="${tr`From the compatibility list`}">${tr`Recommended`}</span>`;
 }
 
 function recommendedSummary(info) {
@@ -4537,25 +4549,23 @@ function recommendedSummary(info) {
   return Object.keys(rec).map(key => {
     const spec = (state.tuningSchema || []).find(s => s.key === key);
     if (!spec) return null;
-    const choice = (spec.choices || []).find(c => String(c.value) === String(rec[key]));
-    const what = spec.type === "bool" ? (rec[key] ? "On" : "Off") : choice ? choice.label : String(rec[key]);
-    return `${spec.title}: ${what}`;
+    return `${ts(spec.title)}: ${recommendedText(spec, rec[key])}`;
   }).filter(Boolean);
 }
 
 async function restoreRecommendedTuning() {
   const pkg = (state.tuningInfo || {}).target;
   if (!pkg || pkg === "__global__") return;
-  const ok = await confirmDialog("Restore recommended settings?",
-    "This game drops its own settings and uses the defaults under System plus what the compatibility list recommends for it. Automatic quality begins again, too.",
-    { yes: "Restore" });
+  const ok = await confirmDialog(tr`Restore recommended settings?`,
+    tr`This game drops its own settings and uses the defaults under System plus what the compatibility list recommends for it. Automatic quality begins again, too.`,
+    { yes: tr`Restore` });
   if (!ok) return;
   try {
     await apiPost("/api/installed/tuning/restore", { package: pkg });
-    showToast("Recommended settings restored", "success");
+    showToast(tr`Recommended settings restored`, "success");
     await openTuningModal(pkg);
   } catch (e) {
-    showToast(`Could not restore: ${e.message}`, "error");
+    showToast(tr`Could not restore: ${e.message}`, "error");
   }
 }
 
@@ -4565,22 +4575,22 @@ function renderTuningControl(spec, value, inactive) {
   let control = "";
   if (spec.type === "choice") {
     control = `<select id="${id}" ${named} class="select-styled" onchange="onTuningInput('${spec.key}')">` +
-      spec.choices.map(c => `<option value="${escapeHtml(c.value)}" ${String(c.value) === String(value) ? "selected" : ""}>${escapeHtml(c.label)}</option>`).join("") +
+      spec.choices.map(c => `<option value="${escapeHtml(c.value)}" ${String(c.value) === String(value) ? "selected" : ""}>${escapeHtml(tuningLabel(c.label))}</option>`).join("") +
       `</select>`;
   } else if (spec.type === "range") {
     control = `<input type="range" id="${id}" ${named} class="tuning-range-slider" min="${spec.min}" max="${spec.max}" step="${spec.step}" value="${escapeHtml(value)}" oninput="onTuningInput('${spec.key}')">`;
   } else {
-    control = `<label class="tuning-toggle"><input type="checkbox" id="${id}" ${named} ${value ? "checked" : ""} onchange="onTuningInput('${spec.key}')"><span>Enabled</span></label>`;
+    control = `<label class="tuning-toggle"><input type="checkbox" id="${id}" ${named} ${value ? "checked" : ""} onchange="onTuningInput('${spec.key}')"><span>${tr`Enabled`}</span></label>`;
   }
   return `
     <div class="tuning-card${inactive ? " inactive" : ""}" data-key="${spec.key}">
       <div class="tuning-card-header">
-        <span id="${id}-title" class="tuning-card-title">${escapeHtml(spec.title)}</span>
+        <span id="${id}-title" class="tuning-card-title">${escapeHtml(ts(spec.title))}</span>
         ${tuningRecommendTag(spec)}
         ${spec.type === "range" ? `<span id="${id}-val" class="tuning-card-val">${escapeHtml(formatTuningValue(spec, value))}</span>` : ""}
       </div>
       ${control}
-      <p id="${id}-note" class="tuning-micro-note">${escapeHtml(spec.description)}</p>
+      <p id="${id}-note" class="tuning-micro-note">${escapeHtml(ts(spec.description))}</p>
     </div>`;
 }
 
@@ -4621,14 +4631,14 @@ function autoQualitySummary(info) {
   const parts = [];
   const auto = info.auto_quality || {};
   if (info.display_rate) {
-    parts.push(info.refresh_rate ? `Runs at ${info.display_rate} Hz (your setting).`
+    parts.push(info.refresh_rate ? tr`Runs at ${info.display_rate} Hz (your setting).`
       : auto.rate_cap && info.game_refresh_rate > info.display_rate
-        ? `Runs at ${info.display_rate} Hz: it asked for ${info.game_refresh_rate} Hz but could not keep up.`
-        : `Runs at ${info.display_rate} Hz, the rate the game asks for.`);
+        ? tr`Runs at ${info.display_rate} Hz: it asked for ${info.game_refresh_rate} Hz but could not keep up.`
+        : tr`Runs at ${info.display_rate} Hz, the rate the game asks for.`);
   }
   if (auto.note) {
     const own = (info.own_keys || []).includes("scale");
-    parts.push(`Automatic quality: ${auto.note}${own ? " (your own resolution setting wins)" : ""}.`);
+    parts.push(own ? tr`Automatic quality: ${ts(auto.note)} (your own resolution setting wins).` : tr`Automatic quality: ${ts(auto.note)}.`);
   }
   return parts.join(" ");
 }
@@ -4649,19 +4659,19 @@ async function openTuningModal(pkg) {
     await loadTuningSchema();
     info = await apiGet(isGlobal ? "/api/tuning/global" : `/api/installed/tuning/${encodeURIComponent(pkg)}`);
   } catch (err) {
-    if (state.tuningTarget === pkg) showToast(`Could not load settings: ${err.message}`, "error");
+    if (state.tuningTarget === pkg) showToast(tr`Could not load settings: ${err.message}`, "error");
     return;
   }
   if (state.tuningTarget !== pkg) return;  // another game's settings were asked for meanwhile
   state.tuningInfo = { ...info, target: pkg };  // the form below is this game's, whatever is asked for next
 
-  document.getElementById("tuning-modal-title").textContent = isGlobal ? "Default settings for all games" : `${info.title} - Settings`;
-  document.getElementById("tuning-modal-subtitle").textContent = isGlobal ? "Used by every game that has no setting of its own" : pkg;
+  document.getElementById("tuning-modal-title").textContent = isGlobal ? tr`Default settings for all games` : tr`${info.title} - Settings`;
+  document.getElementById("tuning-modal-subtitle").textContent = isGlobal ? tr`Used by every game that has no setting of its own` : pkg;
   const badge = document.getElementById("tuning-modal-engine-badge");
-  if (badge) badge.textContent = isGlobal ? "Defaults" : (info.is_vr ? `${info.engine || "VR"}` : "2D app");
+  if (badge) badge.textContent = isGlobal ? tr`Defaults` : !info.is_vr ? tr`2D app` : info.engine === "Unknown" ? tr`Unknown` : info.engine || "VR";
 
   if (!isGlobal && !info.configurable) {
-    body.innerHTML = `<p class="tuning-micro-note">These settings apply to Android apps running in Lepton. Windows and Linux apps have none.</p>`;
+    body.innerHTML = `<p class="tuning-micro-note">${tr`These settings apply to Android apps running in Lepton. Windows and Linux apps have none.`}</p>`;
     document.getElementById("tuning-presets").style.display = "none";
     document.getElementById("btn-save-tuning").style.display = "none";
     openDialog("tuning-modal");
@@ -4682,28 +4692,28 @@ async function openTuningModal(pkg) {
     html += `<div id="tuning-compat"></div>`;
     const rec = recommendedSummary(info);
     if (rec.length) {
-      html += `<p class="tuning-section-note">The compatibility list recommends for this game: ${escapeHtml(rec.join(", "))}. These apply unless you change them here.</p>`;
+      html += `<p class="tuning-section-note">${escapeHtml(tr`The compatibility list recommends for this game: ${rec.join(", ")}. These apply unless you change them here.`)}</p>`;
     }
     const auto = autoQualitySummary(info);
     if (auto) html += `<p class="tuning-section-note">${escapeHtml(auto)}</p>`;
   } else {
-    html += `<h3 class="tuning-section-title">Automatic quality</h3>
+    html += `<h3 class="tuning-section-title">${tr`Automatic quality`}</h3>
       <label class="tuning-toggle"><input type="checkbox" id="tuning-auto-quality"${info.auto_quality !== false ? " checked" : ""}>
-      <span>After each session, raise a game's resolution when it kept its frame rate with graphics power to spare, and lower it (or the refresh rate) when it could not. A game's own settings always win.</span></label>`;
+      <span>${tr`After each session, raise a game's resolution when it kept its frame rate with graphics power to spare, and lower it (or the refresh rate) when it could not. A game's own settings always win.`}</span></label>`;
   }
   if (leptonSpecs.length) {
-    html += `<h3 class="tuning-section-title">${isGlobal || info.is_vr ? "Lepton" : "Window"}</h3>
+    html += `<h3 class="tuning-section-title">${isGlobal || info.is_vr ? "Lepton" : tr`Window`}</h3>
       <div class="tuning-grid">${leptonSpecs.map(s => renderTuningControl(s, info[s.key], false)).join("")}</div>`;
   }
   if (bridgeSpecs.length) {
     const note = isGlobal
-      ? "Read by games ported with FramePort (they contain the FrameBridge adapter). Other games ignore them."
+      ? tr`Read by games ported with FramePort (they contain the FrameBridge adapter). Other games ignore them.`
       : bridgeInactive
-        ? "This build has no FrameBridge adapter, so nothing reads these settings. They take effect once you install a FramePort-ported build of the game."
+        ? tr`This build has no FrameBridge adapter, so nothing reads these settings. They take effect once you install a FramePort-ported build of the game.`
         : requirement === "required"
-          ? "This game requires hand tracking. On the Frame the hand skeleton comes from the controllers' finger sensors, so keep holding them."
-          : "Read by the FrameBridge adapter inside this game.";
-    html += `<h3 class="tuning-section-title">Game (FrameBridge)</h3>
+          ? tr`This game requires hand tracking. On the Frame the hand skeleton comes from the controllers' finger sensors, so keep holding them.`
+          : tr`Read by the FrameBridge adapter inside this game.`;
+    html += `<h3 class="tuning-section-title">${tr`Game (FrameBridge)`}</h3>
       <p class="tuning-section-note${bridgeInactive ? " warn" : ""}">${escapeHtml(note)}</p>
       <div class="tuning-grid">${bridgeSpecs.map(s => renderTuningControl(s, info[s.key], bridgeInactive)).join("")}</div>`;
   }
@@ -4715,7 +4725,7 @@ async function openTuningModal(pkg) {
     const show = bridgeSpecs.length > 0 && !bridgeInactive;
     presets.style.display = show ? "" : "none";
     presets.innerHTML = show ? Object.values(state.tuningPresets || {}).map(p =>
-      `<button type="button" class="tuning-preset-chip" data-preset="${escapeHtml(p.id)}" aria-pressed="false" title="${escapeHtml(p.description)}" onclick="selectTuningPreset('${p.id}')">${escapeHtml(p.name)}</button>`).join("") : "";
+      `<button type="button" class="tuning-preset-chip" data-preset="${escapeHtml(p.id)}" aria-pressed="false" title="${escapeHtml(ts(p.description))}" onclick="selectTuningPreset('${p.id}')">${escapeHtml(tuningLabel(p.name))}</button>`).join("") : "";
     refreshTuningPresetChips();
   }
 
@@ -4759,19 +4769,19 @@ async function saveGameTuningFromModal() {
     if (value !== undefined) settings[spec.key] = value;
   });
 
-  if (btn) { btn.disabled = true; btn.textContent = "Saving..."; }
+  if (btn) { btn.disabled = true; btn.textContent = tr`Saving...`; }
   try {
     const autoBox = document.getElementById("tuning-auto-quality");
     if (isGlobal) await apiPost("/api/tuning/global", { settings, auto_quality: autoBox ? autoBox.checked : true });
     else await apiPost("/api/installed/tuning", { package: target, settings });
-    showToast(isGlobal ? "Default settings saved." : "Settings saved. They apply the next time the game starts.", "success");
+    showToast(isGlobal ? tr`Default settings saved.` : tr`Settings saved. They apply the next time the game starts.`, "success");
     if ((state.tuningInfo || {}).target === target) closeTuningModal();
     loadInstalled();
     loadHandStatus();
   } catch (err) {
-    showToast(`The settings were not saved. ${err.message}`, "error");
+    showToast(tr`The settings were not saved. ${err.message}`, "error");
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "Save"; }
+    if (btn) { btn.disabled = false; btn.textContent = tr`Save`; }
   }
 }
 
@@ -4797,17 +4807,17 @@ async function loadPortingStatus() {
     state.porting.status = st;
     const ready = st.installed && st.tools_ready;
     const settingUp = st.job && st.job.kind !== "port";
-    badge.textContent = settingUp ? (st.job.kind === "update" ? "Updating..." : "Setting up...")
-      : st.job ? "Porting..." : ready ? "Ready" : st.setup_error ? "Setup failed" : st.auto_setup ? "Sets up by itself" : "Not set up";
+    badge.textContent = settingUp ? (st.job.kind === "update" ? tr`Updating...` : tr`Setting up...`)
+      : st.job ? tr`Porting...` : ready ? tr`Ready` : st.setup_error ? tr`Setup failed` : st.auto_setup ? tr`Sets up by itself` : tr`Not set up`;
     badge.style.color = ready ? "var(--accent-emerald)" : "var(--text-muted)";
     const waiting = (st.pending || []).map(g => g.title);
     const parts = [];
-    if (st.installed) parts.push(`FramePort ${st.version}${ready ? " with Java, OVRPort and apksigner." : "; its tools still need to be downloaded."}`);
-    if (st.limited) parts.push(st.limited);
-    if (!ready && !st.job && st.setup_error) parts.push(`The last setup attempt failed: ${st.setup_error} FrameLoad tries again later, or press Set Up Now.`);
-    else if (!ready && !st.job && st.auto_setup) parts.push("The tools are downloaded in the background shortly after FrameLoad starts, or as soon as a game needs them.");
-    if (waiting.length) parts.push(`Waiting to be ported after setup: ${waiting.join(", ")}.`);
-    if (st.ignored_command) parts.push(`config.json names a FramePort program under porting.frameport_cli (${st.ignored_command}). It is not used any more. If you set it yourself, rename it to porting.frameport_command. If you did not, remove the devices you do not know under Phone & PC Access.`);
+    if (st.installed) parts.push(ready ? tr`FramePort ${st.version} with Java, OVRPort and apksigner.` : tr`FramePort ${st.version}; its tools still need to be downloaded.`);
+    if (st.limited) parts.push(ts(st.limited));
+    if (!ready && !st.job && st.setup_error) parts.push(tr`The last setup attempt failed: ${ts(st.setup_error)} FrameLoad tries again later, or press Set Up Now.`);
+    else if (!ready && !st.job && st.auto_setup) parts.push(tr`The tools are downloaded in the background shortly after FrameLoad starts, or as soon as a game needs them.`);
+    if (waiting.length) parts.push(tr`Waiting to be ported after setup: ${waiting.join(", ")}.`);
+    if (st.ignored_command) parts.push(tr`config.json names a FramePort program under porting.frameport_cli (${st.ignored_command}). It is not used any more. If you set it yourself, rename it to porting.frameport_command. If you did not, remove the devices you do not know under Phone & PC Access.`);
     if (detail) detail.textContent = parts.join(" ");
     const autoCheck = document.getElementById("porting-auto-check");
     if (autoCheck) autoCheck.checked = st.auto !== false;
@@ -4823,7 +4833,7 @@ async function loadPortingStatus() {
     }
     return st;
   } catch (e) {
-    badge.textContent = "Unavailable";
+    badge.textContent = tr`Unavailable`;
     return null;
   }
 }
@@ -4849,16 +4859,36 @@ function togglePortingDetails(show) {
   if (!log) return;
   const open = typeof show === "boolean" ? show : log.style.display === "none";
   log.style.display = open ? "" : "none";
-  if (btn) btn.textContent = open ? "Hide Details" : "Show Details";
+  if (btn) btn.textContent = open ? tr`Hide Details` : tr`Show Details`;
   if (open) log.scrollTop = log.scrollHeight;
 }
 window.togglePortingDetails = togglePortingDetails;
 
-function portingJobTitle(job) {
-  if (job.kind === "setup") return "Getting the porting tools";
-  if (job.kind === "update") return "Updating the porting tools";
+function portingJobGame(job) {
   const game = (state.installed || []).find(g => g.package === job.package);
-  return job.package ? `Porting ${game ? game.title : job.package}` : "Porting the games that need it";
+  return game ? game.title : job.package;
+}
+
+function portingJobTitle(job) {
+  if (job.kind === "setup") return tr`Getting the porting tools`;
+  if (job.kind === "update") return tr`Updating the porting tools`;
+  return job.package ? tr`Porting ${portingJobGame(job)}` : tr`Porting the games that need it`;
+}
+
+// The same once it has ended.
+function portingJobEnded(job) {
+  const game = portingJobGame(job), error = portingJobError(job);
+  if (job.status === "done") {
+    return job.kind === "setup" ? tr`Getting the porting tools: finished.` : job.kind === "update" ? tr`Updating the porting tools: finished.`
+      : job.package ? tr`Porting ${game}: finished.` : tr`Porting the games that need it: finished.`;
+  }
+  return job.kind === "setup" ? tr`Getting the porting tools failed: ${error}` : job.kind === "update" ? tr`Updating the porting tools failed: ${error}`
+    : job.package ? tr`Porting ${game} failed: ${error}` : tr`Porting the games that need it failed: ${error}`;
+}
+
+function portingJobError(job) {
+  return job.cutOff ? tr`FrameLoad was restarted before this was done. Start it again if it does not begin again by itself in a few minutes.`
+    : ts(job.error) || tr`Unknown error`;
 }
 
 function renderPortingJob(job) {
@@ -4869,7 +4899,7 @@ function renderPortingJob(job) {
   const title = portingJobTitle(job);
 
   state.activity.port = active ? {
-    label: job.kind === "port" && job.package ? title : job.kind === "port" ? "Porting" : "Getting porting tools",
+    label: job.kind === "port" && job.package ? title : job.kind === "port" ? tr`Porting` : tr`Getting porting tools`,
     percent, queued: job.status === "queued",
   } : null;
   renderShellStatus();
@@ -4878,8 +4908,8 @@ function renderPortingJob(job) {
   const chip = document.getElementById("header-porting");
   if (chip) {
     chip.style.display = active ? "" : "none";
-    chip.textContent = job.status === "queued" ? "Porting: waiting"
-      : `${job.kind === "port" ? "Porting" : "Porting tools"} ${percent}%`;
+    chip.textContent = job.status === "queued" ? tr`Porting: waiting`
+      : job.kind === "port" ? tr`Porting ${percent}%` : tr`Porting tools ${percent}%`;
   }
 
   el("title").textContent = title;
@@ -4888,20 +4918,20 @@ function renderPortingJob(job) {
   el("bar").className = `job-bar ${look}`;
   el("bar").setAttribute("aria-valuenow", percent);
   el("fill").style.width = `${job.status === "queued" ? 100 : percent}%`;
-  el("percent").textContent = job.status === "queued" ? "Waiting" : `${percent}%`;
+  el("percent").textContent = job.status === "queued" ? tr`Waiting` : `${percent}%`;
   el("elapsed").textContent = job.status === "queued" ? "" : formatElapsed(job.elapsed);
-  el("close").textContent = active ? "Run in Background" : "Close";
+  el("close").textContent = active ? tr`Run in Background` : tr`Close`;
 
   const ported = (job.result && job.result.ported) || [];
-  const label = (job.result && job.result.compat && job.result.compat.label) || "Ready";
-  el("status").textContent = job.status === "queued" ? "Waiting for another porting job to finish."
+  const label = ts(job.result && job.result.compat && job.result.compat.label) || tr`Ready`;
+  el("status").textContent = job.status === "queued" ? tr`Waiting for another porting job to finish.`
     : job.status === "running"
-      ? (state.porting.launchAfter ? "The game starts by itself when this is done. You can close this window."
-        : "This takes a few minutes. You can close this window; it keeps going.")
-      : job.status === "error" ? "This did not work."
-        : job.kind === "port" ? `${label}. The game is in your library.`
-          : ported.length ? `The porting tools are ready. Ported with them: ${countOf(ported.length, "waiting game")}.`
-            : "The porting tools are ready.";
+      ? (state.porting.launchAfter ? tr`The game starts by itself when this is done. You can close this window.`
+        : tr`This takes a few minutes. You can close this window; it keeps going.`)
+      : job.status === "error" ? tr`This did not work.`
+        : job.kind === "port" ? tr`${label}. The game is in your library.`
+          : ported.length ? tr`The porting tools are ready. Ported with them: ${countOf(ported.length, "waiting game")}.`
+            : tr`The porting tools are ready.`;
 
   // Steps and result change rarely; rebuilding them on every poll would steal the focus.
   const signature = `${job.id}:${job.status}:${job.step}:${state.porting.launchAfter || ""}`;
@@ -4910,19 +4940,19 @@ function renderPortingJob(job) {
     el("steps").innerHTML = (job.steps || []).map((text, i) => {
       const st = job.status === "done" ? "done" : job.status === "queued" ? "todo"
         : i < job.step ? "done" : i > job.step ? "todo" : job.status === "error" ? "failed" : "active";
-      return `<li class="${st}"><span class="job-step-mark"></span><span>${escapeHtml(text)}</span></li>`;
+      return `<li class="${st}"><span class="job-step-mark"></span><span>${escapeHtml(ts(text))}</span></li>`;
     }).join("");
 
     const result = el("result");
     if (job.status === "error") {
       result.className = "job-result failed";
-      result.innerHTML = `<strong>What went wrong</strong><span>${escapeHtml(job.error || "Unknown error")}</span>`;
+      result.innerHTML = `<strong>${tr`What went wrong`}</strong><span>${escapeHtml(portingJobError(job))}</span>`;
       result.style.display = "";
       togglePortingDetails(true);
     } else if (job.status === "done" && job.kind === "port" && job.package && !state.porting.launchAfter) {
       result.className = "job-result done";
-      result.innerHTML = `<span>Ported and installed.</span>
-        <button type="button" class="btn-primary compact" onclick="closePortingModal(); launchGame(${jsArg(job.package)})">Play Now</button>`;
+      result.innerHTML = `<span>${tr`Ported and installed.`}</span>
+        <button type="button" class="btn-primary compact" onclick="closePortingModal(); launchGame(${jsArg(job.package)})">${tr`Play Now`}</button>`;
       result.style.display = "";
     } else {
       result.style.display = "none";
@@ -4952,8 +4982,7 @@ async function readPortingJob(id) {
     return await apiGet(`/api/porting/jobs/${encodeURIComponent(id)}`).catch(answerOf);
   } catch (e) {
     if (e.status !== 404) throw e;
-    return ["done", "error"].includes(last.status) ? last : { ...last, status: "error",
-      error: "FrameLoad was restarted before this was done. Start it again if it does not begin again by itself in a few minutes." };
+    return ["done", "error"].includes(last.status) ? last : { ...last, status: "error", cutOff: true };
   }
 }
 
@@ -4974,8 +5003,7 @@ async function pollPortingJob() {
     state.porting.watching = null;
     if (state.porting.announced === id) return;  // reopening the dialog only shows the result again
     state.porting.announced = id;
-    showToast(job.status === "done" ? `${portingJobTitle(job)}: finished.` : `${portingJobTitle(job)} failed: ${job.error}`,
-      job.status === "done" ? "success" : "error");
+    showToast(portingJobEnded(job), job.status === "done" ? "success" : "error");
     loadPortingStatus();
     await loadInstalled();
     // Launch asked for this: start the game now that it is ported.
@@ -4990,7 +5018,7 @@ async function pollPortingJob() {
       } else if (portFailed) {
         // The tools were set up, but the game itself could not be ported.
         state.porting.launchAfter = null;
-        showToast(`${portFailed.title || wanted} could not be ported: ${portFailed.error}`, "error");
+        showToast(tr`${portFailed.title || wanted} could not be ported: ${ts(portFailed.error)}`, "error");
         renderPortingJob(job);
       } else if (job.kind === "port" || job.status !== "done") {
         state.porting.launchAfter = null;
@@ -5004,7 +5032,7 @@ async function pollPortingJob() {
     }
   } catch (e) {
     const status = document.getElementById("porting-modal-status");
-    if (status) status.textContent = `Could not read progress: ${e.message}`;
+    if (status) status.textContent = tr`Could not read progress: ${e.message}`;
     if (state.porting.jobId === id) state.porting.timer = setTimeout(pollPortingJob, Math.max(3000, connection.wait));  // it goes on, or ends, meanwhile
   }
 }
@@ -5025,7 +5053,7 @@ async function startPortingJob(url, body) {
 async function setPortingAuto(enabled) {
   try {
     await apiPost("/api/porting/settings", { auto: !!enabled });
-    showToast(enabled ? "Quest games are ported automatically after installing." : "Automatic porting is off. Port & Play on a game ports it when you ask.", "info");
+    showToast(enabled ? tr`Quest games are ported automatically after installing.` : tr`Automatic porting is off. Port & Play on a game ports it when you ask.`, "info");
   } catch (e) {
     showToast(e.message, "error");
     loadPortingStatus();  // the box shows what is saved
@@ -5036,7 +5064,7 @@ window.setPortingAuto = setPortingAuto;
 async function setPortingAutoSetup(enabled) {
   try {
     await apiPost("/api/porting/settings", { auto_setup: !!enabled });
-    showToast(enabled ? "FrameLoad downloads and updates the porting tools by itself." : "Automatic download is off. Use Set Up Now when you want the tools.", "info");
+    showToast(enabled ? tr`FrameLoad downloads and updates the porting tools by itself.` : tr`Automatic download is off. Use Set Up Now when you want the tools.`, "info");
   } catch (e) {
     showToast(e.message, "error");
   }
@@ -5052,7 +5080,7 @@ async function portGame(pkg) {
   const st = state.porting.status || await loadPortingStatus();
   if (!st || !st.installed || !st.tools_ready) {
     // Not ready yet: fetch the tools now; the waiting game is ported when that finishes.
-    showToast("Getting the porting tools first (one time). The game is ported right after.", "info");
+    showToast(tr`Getting the porting tools first (one time). The game is ported right after.`, "info");
     return startPortingJob("/api/porting/setup", { package: pkg });
   }
   return startPortingJob("/api/porting/port", { package: pkg });
@@ -5065,7 +5093,7 @@ function renderHealthBanner(report) {
   const list = document.getElementById("health-banner-list");
   if (!banner || !list) return;
   const failures = (report && report.on_frame) ? report.checks.filter(c => c.state === "fail") : [];
-  list.innerHTML = failures.map(c => `<li class="compat-issue error">${escapeHtml(c.name)}: ${escapeHtml(c.detail)}</li>`).join("");
+  list.innerHTML = failures.map(c => `<li class="compat-issue error">${escapeHtml(ts(c.name))}: ${escapeHtml(ts(c.detail))}</li>`).join("");
   banner.style.display = failures.length ? "block" : "none";
 }
 
@@ -5082,22 +5110,23 @@ async function runDoctor() {
   const badge = document.getElementById("doctor-badge");
   const results = document.getElementById("doctor-results");
   if (!results) return;
-  if (badge) badge.textContent = "Running...";
+  if (badge) badge.textContent = tr`Running...`;
   try {
     const report = await apiGet("/api/system/doctor");
     renderHealthBanner(report);
-    const labels = { ok: "All good", warn: "Needs attention", fail: "Problems found" };
+    const labels = { ok: tr`All good`, warn: tr`Needs attention`, fail: tr`Problems found` };
+    const said = { ok: tr`ok`, info: tr`info`, warn: tr`warn`, fail: tr`fail` };
     if (badge) {
       badge.textContent = labels[report.state] || report.state;
       badge.style.color = report.state === "ok" ? "var(--accent-emerald)" : report.state === "warn" ? "var(--accent-amber)" : "var(--danger-text)";
     }
     results.innerHTML = report.checks.map(c => `
       <div class="doctor-row">
-        <span class="doctor-state ${escapeHtml(c.state)}">${escapeHtml(c.state)}</span>
-        <span><span class="doctor-name">${escapeHtml(c.name)}</span><br><span class="doctor-detail">${escapeHtml(c.detail)}</span></span>
+        <span class="doctor-state ${escapeHtml(c.state)}">${escapeHtml(said[c.state] || c.state)}</span>
+        <span><span class="doctor-name">${escapeHtml(ts(c.name))}</span><br><span class="doctor-detail">${escapeHtml(ts(c.detail))}</span></span>
       </div>`).join("");
   } catch (e) {
-    if (badge) badge.textContent = "Failed";
+    if (badge) badge.textContent = tr`Failed`;
     results.textContent = e.message;
   }
 }
@@ -5118,21 +5147,19 @@ async function loadSteamStatus() {
     const names = st.pending || [], removed = st.removed || [], damaged = st.damaged_accounts || [];
     banner.style.display = st.restart_needed || damaged.length ? "block" : "none";
     if (!st.restart_needed && !damaged.length) return;
-    const count = (n, one, many) => n === 1 ? `1 ${one}` : `${n} ${many}`;
     document.getElementById("steam-banner-title").textContent =
-      names.length ? count(names.length, "new game is not in your Steam library yet", "new games are not in your Steam library yet")
-        : removed.length ? count(removed.length, "uninstalled game is still in your Steam library", "uninstalled games are still in your Steam library")
-          : "FrameLoad cannot read Steam's list of games";
+      names.length === 1 ? tr`1 new game is not in your Steam library yet` : names.length ? tr`${names.length} new games are not in your Steam library yet`
+        : removed.length === 1 ? tr`1 uninstalled game is still in your Steam library` : removed.length ? tr`${removed.length} uninstalled games are still in your Steam library`
+          : tr`FrameLoad cannot read Steam's list of games`;
     const texts = [];
-    if (names.length) texts.push(`${names.join(", ")}. Steam loads new entries when it starts. You can already start them from FrameLoad's library with Launch.`);
+    if (names.length) texts.push(`${names.join(", ")}. ${tr`Steam loads new entries when it starts. You can already start them from FrameLoad's library with Launch.`}`);
     if (removed.length) {
-      texts.push(`${names.length ? "Uninstalled, but still shown by Steam: " : ""}${removed.join(", ")}. ` + (st.can_restart
-        ? "Steam forgets them when you restart it with this button."
-        : "To remove them, quit Steam, wait a minute until FrameLoad has changed its list, then start it again."));
+      texts.push(`${names.length ? tr`Uninstalled, but still shown by Steam: ${removed.join(", ")}.` : `${removed.join(", ")}.`} ` + (st.can_restart
+        ? tr`Steam forgets them when you restart it with this button.`
+        : tr`To remove them, quit Steam, wait a minute until FrameLoad has changed its list, then start it again.`));
     }
     if (damaged.length) {
-      texts.push(`The list of Steam account ${damaged.join(", ")} (shortcuts.vdf) is damaged. FrameLoad leaves it as it is, so games do not appear in that library. ` +
-        "Older copies are beside it: shortcuts.vdf.backup-<date>.");
+      texts.push(tr`The list of Steam account ${damaged.join(", ")} (shortcuts.vdf) is damaged. FrameLoad leaves it as it is, so games do not appear in that library. Older copies are beside it: shortcuts.vdf.backup-<date>.`);
     }
     document.getElementById("steam-banner-text").textContent = texts.join(" ");
     const btn = document.getElementById("steam-restart-btn");
@@ -5143,11 +5170,11 @@ async function loadSteamStatus() {
 }
 
 async function restartSteam() {
-  if (!await confirmDialog("Restart Steam now?",
-    "This closes FrameLoad's window and any running game. Steam comes back by itself with your library up to date.",
-    { yes: "Restart Steam" })) return;
+  if (!await confirmDialog(tr`Restart Steam now?`,
+    tr`This closes FrameLoad's window and any running game. Steam comes back by itself with your library up to date.`,
+    { yes: tr`Restart Steam` })) return;
   try {
-    showToast((await apiPost("/api/steam/restart")).message, "success");
+    showToast(ts((await apiPost("/api/steam/restart")).message), "success");
   } catch (e) {
     showToast(e.message, "error");
   }
@@ -5160,15 +5187,15 @@ window.restartSteam = restartSteam;
 // full: asked for under System, so its steps are listed even when all of them are done.
 state.firstSteps = { data: null, asking: !!document.querySelector("#first-steps[data-ask]"), full: false, poll: null };
 const FIRST_STEPS = {
-  headset: ["Check the headset", () => stepButton("Open Self-Test", "openSystemCard('btn-run-doctor'); runDoctor()")],
-  install: ["Install a first game or app", () => stepButton("Install File", "goToTab('sideload')", "btn-primary")
-    + stepButton("Browse 2D Apps", "goToTab('catalog'); browseFlatApps()")],
-  tools: ["Get the porting tools", () => stepButton("Set Up Now", "startPortingSetup()")],
-  steam: ["Restart Steam", (step) => (step.restart ? stepButton("Restart Steam Now", "restartSteam()") : "")],
-  start: ["Start it", () => firstStartButton()],
-  devices: ["Send files from a phone or PC", () => stepButton("Pair a Device", "openSystemCard('btn-access-code')")],
+  headset: [tr`Check the headset`, () => stepButton(tr`Open Self-Test`, "openSystemCard('btn-run-doctor'); runDoctor()")],
+  install: [tr`Install a first game or app`, () => stepButton(tr`Install File`, "goToTab('sideload')", "btn-primary")
+    + stepButton(tr`Browse 2D Apps`, "goToTab('catalog'); browseFlatApps()")],
+  tools: [tr`Get the porting tools`, () => stepButton(tr`Set Up Now`, "startPortingSetup()")],
+  steam: [tr`Restart Steam`, (step) => (step.restart ? stepButton(tr`Restart Steam Now`, "restartSteam()") : "")],
+  start: [tr`Start it`, () => firstStartButton()],
+  devices: [tr`Send files from a phone or PC`, () => stepButton(tr`Pair a Device`, "openSystemCard('btn-access-code')")],
 };
-const STEP_STATES = { done: "Done", todo: "To do", working: "Working", problem: "Problem", optional: "Optional" };
+const STEP_STATES = { done: tr`Done`, todo: tr`To do`, working: tr`Working`, problem: tr`Problem`, optional: tr`Optional` };
 
 function stepButton(label, press, look = "btn-secondary") {
   return `<button type="button" class="${look} compact" onclick="${press}">${escapeHtml(label)}</button>`;
@@ -5178,15 +5205,16 @@ function stepButton(label, press, look = "btn-secondary") {
 function firstStartButton() {
   const game = [...state.installed].sort((a, b) => (b.installed_time || 0) - (a.installed_time || 0)).find(g => !startAction(g).blocked);
   if (!game || game.is_running) return "";
-  const start = startAction(game);
-  return stepButton(`${start.label} ${game.title || game.package}`, start.press, "btn-primary");
+  const start = startAction(game), name = game.title || game.package;
+  const label = start.icon === "port" ? (game.port_failed ? tr`Port Again ${name}` : tr`Port & Play ${name}`) : game.is_vr ? tr`Play ${name}` : tr`Open ${name}`;
+  return stepButton(label, start.press, "btn-primary");
 }
 
 function firstStepHtml(step) {
   const [title, buttons] = FIRST_STEPS[step.id];
   return `<li class="first-step ${step.state}" data-nav-key="step:${step.id}">
       <span class="first-step-mark" role="img" aria-label="${STEP_STATES[step.state]}"></span>
-      <div class="first-step-text"><strong>${title}</strong>${step.state === "optional" ? " <em>Optional</em>" : ""}<p>${escapeHtml(step.text)}</p></div>
+      <div class="first-step-text"><strong>${title}</strong>${step.state === "optional" ? ` <em>${tr`Optional`}</em>` : ""}<p>${escapeHtml(ts(step.text))}</p></div>
       <div class="first-step-buttons">${["done", "working"].includes(step.state) ? "" : buttons(step)}</div>
     </li>`;
 }
@@ -5196,8 +5224,8 @@ function renderFirstSteps() {
   if (!box) return;
   const steps = data && (full || !data.finished) ? data.steps : [];
   const needed = steps.filter(s => s.state !== "optional" && s.id !== "devices");
-  const [title, text, away] = data && data.finished ? ["You are all set", "That was all of it. Have fun!", "Close"]
-    : ["First Steps", `${needed.filter(s => s.state === "done").length} of ${needed.length} done. This goes away when you are through.`, "Hide"];
+  const [title, text, away] = data && data.finished ? [tr`You are all set`, tr`That was all of it. Have fun!`, tr`Close`]
+    : [tr`First Steps`, tr`${needed.filter(s => s.state === "done").length} of ${needed.length} done. This goes away when you are through.`, tr`Hide`];
   const parts = data ? [`<div class="first-steps-head">
       <div><h3>${title}</h3><p>${text}</p></div>
       <button type="button" class="btn-secondary compact" data-nav-key="tool-steps:hide" onclick="hideFirstSteps()">${away}</button>
@@ -5252,7 +5280,7 @@ async function hideFirstSteps() {
   const finished = state.firstSteps.data && state.firstSteps.data.finished;
   try {
     takeFirstSteps(await apiPost("/api/first-steps", { show: false }));
-    if (!finished) showToast("First Steps are hidden. Show First Steps under System brings them back.", "info");
+    if (!finished) showToast(tr`First Steps are hidden. Show First Steps under System brings them back.`, "info");
   } catch (e) {
     showToast(e.message, "error");
   }
@@ -5274,6 +5302,13 @@ window.hideFirstSteps = hideFirstSteps;
 window.showFirstSteps = showFirstSteps;
 
 // === Phone & PC access ===
+function pairedWhen(device) {
+  const day = seconds => new Date(seconds * 1000).toLocaleDateString(LOCALE);
+  return !device.last_seen ? tr`paired ${day(device.created)}`
+    : device.address ? tr`paired ${day(device.created)}, last used ${day(device.last_seen)} from ${device.address}`
+      : tr`paired ${day(device.created)}, last used ${day(device.last_seen)}`;
+}
+
 async function loadAccess() {
   const list = document.getElementById("access-devices");
   const button = document.getElementById("btn-access-code");
@@ -5284,20 +5319,21 @@ async function loadAccess() {
     if (button) button.style.display = data.local ? "" : "none";
     if (address) {
       const urls = (data.addresses || []).map(a => a.url);
+      const strong = url => `<strong class="access-url">${escapeHtml(url)}</strong>`;
       address.innerHTML = !data.local
-        ? "You are connected from another device. New devices are approved on the headset."
+        ? tr`You are connected from another device. New devices are approved on the headset.`
         : urls.length
-          ? `On your phone or PC, open <strong class="access-url">${urls.map(escapeHtml).join("</strong> or <strong class=\"access-url\">")}</strong> in a browser on the same network.`
-            + (data.name_url ? ` Easier to type, and most devices find it too: <strong class="access-url">${escapeHtml(data.name_url)}</strong>.` : "")
-          : "This headset is not connected to a network right now. Connect it to Wi-Fi to open FrameLoad from another device.";
+          ? tr`On your phone or PC, open ${urls.map(strong).join(` ${tr`or`} `)} in a browser on the same network.`
+            + (data.name_url ? ` ${tr`Easier to type, and most devices find it too: ${strong(data.name_url)}.`}` : "")
+          : tr`This headset is not connected to a network right now. Connect it to Wi-Fi to open FrameLoad from another device.`;
     }
     list.innerHTML = (data.devices || []).length
       ? data.devices.map(d => `
           <div class="doctor-row" data-nav-key="device:${escapeHtml(d.id)}" style="grid-template-columns:1fr auto;">
-            <span><span class="doctor-name">${escapeHtml(d.label)}</span><br><span class="doctor-detail">paired ${new Date(d.created * 1000).toLocaleDateString()}${d.last_seen ? `, last used ${new Date(d.last_seen * 1000).toLocaleDateString()}${d.address ? ` from ${escapeHtml(d.address)}` : ""}` : ""}</span></span>
-            ${data.local ? `<button class="btn-secondary compact" onclick="removePairedDevice(${jsArg(d.id)})">Remove</button>` : ""}
+            <span><span class="doctor-name">${escapeHtml(d.label)}</span><br><span class="doctor-detail">${escapeHtml(pairedWhen(d))}</span></span>
+            ${data.local ? `<button class="btn-secondary compact" onclick="removePairedDevice(${jsArg(d.id)})">${tr`Remove`}</button>` : ""}
           </div>`).join("")
-      : `<p class="tuning-micro-note">No other device is paired.</p>`;
+      : `<p class="tuning-micro-note">${tr`No other device is paired.`}</p>`;
     if (window.gamepadNav) window.gamepadNav.updateFocusables();
   } catch (e) {
     list.textContent = "";
@@ -5309,13 +5345,13 @@ async function showPairingCode() {
     const res = await apiPost("/api/access/code");
     const until = Date.now() + res.expires_in * 1000;
     document.getElementById("access-code").textContent = res.code.replace(/^(\d{3})(\d{3})$/, "$1 $2");  // easier to keep in mind
-    document.getElementById("access-code-note").textContent = "Enter this code on the other device. It works once.";
+    document.getElementById("access-code-note").textContent = tr`Enter this code on the other device. It works once.`;
     document.getElementById("access-code-box").style.display = "block";
     clearInterval(state.accessTimer);  // the code before this one: its end must not hide the new one
     let seconds = 0;
     const countDown = () => {
       const left = Math.ceil((until - Date.now()) / 1000);
-      document.getElementById("access-code-left").textContent = left > 0 ? `It works for another ${formatDuration(left)}.` : "";
+      document.getElementById("access-code-left").textContent = left > 0 ? tr`It works for another ${formatDuration(left)}.` : "";
       if (left > 0) {
         if (seconds++ % 3 === 2) watchPairingCode();
         return;
@@ -5342,17 +5378,17 @@ async function watchPairingCode() {
   const note = document.getElementById("access-code-note");
   if (code.active) {
     if (code.refused.length) {
-      note.textContent = `Too many wrong codes were entered from ${code.refused.join(", ")}. That device needs a new code; others can still use this one.`;
+      note.textContent = tr`Too many wrong codes were entered from ${code.refused.join(", ")}. That device needs a new code; others can still use this one.`;
     }
     return;
   }
   clearInterval(state.accessTimer);
   if (code.withdrawn) {
     document.getElementById("access-code").textContent = document.getElementById("access-code-left").textContent = "";
-    note.textContent = `Too many wrong codes were entered, the last one from ${code.withdrawn}, so this code no longer works. If that was not you, someone on your network is trying to get in. Press Show Pairing Code for a new one.`;
+    note.textContent = tr`Too many wrong codes were entered, the last one from ${ts(code.withdrawn)}, so this code no longer works. If that was not you, someone on your network is trying to get in. Press Show Pairing Code for a new one.`;
   } else {
     document.getElementById("access-code-box").style.display = "none";
-    if (code.used) showToast(`Connected: ${code.used}. It is in the list now.`, "success");
+    if (code.used) showToast(tr`Connected: ${code.used}. It is in the list now.`, "success");
   }
   loadAccess();
 }
@@ -5379,19 +5415,19 @@ async function openFileBrowser(path = "") {
   try {
     const data = await apiGet(`/api/files?path=${encodeURIComponent(path)}`);
     state.files.path = data.path;
-    document.getElementById("files-path").textContent = data.path || "Places";
+    document.getElementById("files-path").textContent = data.path || tr`Places`;
     document.getElementById("files-use-folder").style.display = data.path ? "" : "none";
     const rows = [];
     if (data.path) {
-      rows.push(`<button type="button" class="file-row is-dir" onclick="openFileBrowser(${jsArg(data.parent || "")})"><span class="file-kind">Up</span><span class="file-name">..</span></button>`);
+      rows.push(`<button type="button" class="file-row is-dir" onclick="openFileBrowser(${jsArg(data.parent || "")})"><span class="file-kind">${tr`Up`}</span><span class="file-name">..</span></button>`);
     }
     data.entries.forEach(e => {
       rows.push(e.is_dir
-        ? `<button type="button" class="file-row is-dir" onclick="openFileBrowser(${jsArg(e.path)})"><span class="file-kind">Folder</span><span class="file-name">${escapeHtml(e.name)}</span></button>`
-        : `<button type="button" class="file-row" onclick="chooseBrowsedFile(${jsArg(e.path)})"><span class="file-kind">${escapeHtml(e.name.split(".").pop())}</span><span class="file-name">${escapeHtml(e.name)}</span><span class="file-size">${formatBytes(e.size)}</span></button>`);
+        ? `<button type="button" class="file-row is-dir" onclick="openFileBrowser(${jsArg(e.path)})"><span class="file-kind">${tr`Folder`}</span><span class="file-name">${escapeHtml(data.path ? e.name : ts(e.name))}</span></button>`
+        : `<button type="button" class="file-row" onclick="chooseBrowsedFile(${jsArg(e.path)})"><span class="file-kind">${escapeHtml(e.name.split(".").pop())}</span><span class="file-name">${escapeHtml(e.name)}</span><span class="file-size">${tn(formatBytes(e.size))}</span></button>`);
     });
-    list.innerHTML = rows.join("") || `<p class="tuning-micro-note" style="padding:14px;">Nothing installable here.</p>`;
-    if (data.truncated) list.insertAdjacentHTML("beforeend", `<p class="tuning-micro-note" style="padding:10px 14px;">Only the first 500 entries are shown.</p>`);
+    list.innerHTML = rows.join("") || `<p class="tuning-micro-note" style="padding:14px;">${tr`Nothing installable here.`}</p>`;
+    if (data.truncated) list.insertAdjacentHTML("beforeend", `<p class="tuning-micro-note" style="padding:10px 14px;">${tr`Only the first 500 entries are shown.`}</p>`);
     list.scrollTop = 0;
     const found = list.querySelectorAll(".file-row");
     openDialog("files-modal", found[data.path && found[1] ? 1 : 0]);  // the first entry, not the way up
@@ -5422,9 +5458,9 @@ function uploadOneFile(session, file, onProgress) {
     xhr.onload = () => {
       let data = {};
       try { data = JSON.parse(xhr.responseText); } catch (_) { /* not JSON */ }
-      if (xhr.status === 200) resolve(data); else reject(new Error(data.error || `Upload failed (${xhr.status})`));
+      if (xhr.status === 200) resolve(data); else reject(new Error(ts(data.error) || tr`Upload failed (${xhr.status})`));
     };
-    xhr.onerror = () => reject(new Error("The connection to the headset was lost."));
+    xhr.onerror = () => reject(new Error(tr`The connection to the headset was lost.`));
     xhr.send(file);
   });
 }
@@ -5445,11 +5481,11 @@ async function uploadSelectedFiles(fileList) {
       last = await uploadOneFile(session, file, (loaded) => {
         const pct = Math.round(((done + loaded) / Math.max(total, 1)) * 100);
         if (fill) fill.style.width = `${pct}%`;
-        if (status) status.textContent = `Uploading ${file.name}... ${pct}%`;
+        if (status) status.textContent = tr`Uploading ${file.name}... ${pct}%`;
       });
       done += file.size;
     }
-    if (status) status.textContent = `Received ${countOf(files.length, "file")}, ${formatBytes(total)}.`;
+    if (status) status.textContent = tr`Received ${countOf(files.length, "file")}, ${formatBytes(total)}.`;
     // One file: install that file. Several (an APK with its OBB): install the folder they landed in.
     document.getElementById("sideload-apk-path").value = files.length === 1 ? last.path : last.folder;
     inspectSideloadPath();
@@ -5480,13 +5516,13 @@ async function openLogModal(pkg, options = {}) {
   try {
     const log = await apiGet(`/api/sessions/${encodeURIComponent(pkg)}${source === "live" ? "?source=live" : ""}`);
     const game = (state.installed || []).find(g => g.package === pkg);
-    document.getElementById("log-modal-title").textContent =
-      `${game ? game.title : pkg} - Launch Log${log.session ? " (last session)" : ""}`;
+    const name = game ? game.title : pkg;
+    document.getElementById("log-modal-title").textContent = log.session ? tr`${name} - Launch Log (last session)` : tr`${name} - Launch Log`;
     document.getElementById("log-findings").innerHTML = (log.findings || []).map(f =>
-      `<div class="log-finding ${escapeHtml(f.severity)}"><strong>${escapeHtml(f.title)}</strong><span>${escapeHtml(f.advice)}</span></div>`).join("");
+      `<div class="log-finding ${escapeHtml(f.severity)}"><strong>${escapeHtml(ts(f.title))}</strong><span>${escapeHtml(ts(f.advice))}</span></div>`).join("");
     const lines = document.getElementById("log-lines");
     lines.style.display = log.exists ? "" : "none";
-    lines.textContent = (log.truncated ? "(earlier lines not shown)\n" : "") + (log.lines || []).join("\n");
+    lines.textContent = (log.truncated ? `${tr`(earlier lines not shown)`}\n` : "") + (log.lines || []).join("\n");
     state.logView = { pkg, source, text: log.copy_text || "", local: !!log.client_local };
     setLogGameButtons(true);
     openDialog("log-modal", ".session-actions button");  // findings first; the scroll arrows go down the log
