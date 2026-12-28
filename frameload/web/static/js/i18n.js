@@ -15,7 +15,7 @@ const LOCALE = PSEUDO ? "en" : (navigator.languages || []).find((l) => l.split("
 const missed = (text) => window.missedTexts && LANG !== "en" && /\p{L}{2}/u.test(text) && window.missedTexts.add(text);  // tests, too
 
 const COMMA = LANG !== "en" && !PSEUDO && (1.5).toLocaleString(LOCALE).includes(",");
-const UNIT = "\\s?(?:[KMGT]i?B(?:/s)?|%|[xhs]|min|MP|Hz|°C|fps)(?![\\w.])";
+const UNIT = "\\s?(?:[KMGT]i?B(?:/s)?|%|[xhs]|min|MP|Hz|°C|fps)(?!\\w|\\.\\d)";
 const number = (text, after = "") => (COMMA && new RegExp(`^\\d+\\.\\d+${UNIT}`).test(text + after) && !/ .* /.test(text) ? text.replace(".", ",") : text);
 
 function tn(text) {
@@ -41,7 +41,7 @@ const countOf = (n, thing) => (n === 1 ? tr(`1 ${thing}`) : tr(`{0} ${thing}s`, 
 const patterns = new Map();
 const begins = (text) => text.slice(0, 5);
 for (const key of Object.keys(TEXTS)) {
-  if (!/\{\d+\}/.test(key)) continue;
+  if (!/\{\d+\}/.test(key) || key.replace(/\{\d+\}|\P{L}/gu, "").length < 6) continue;  // "{0} of {1}" would fit anything
   const order = [];
   const source = (hole) => key.split(/(\{\d+\})/).map((part) => {
     if (!/^\{\d+\}$/.test(part)) return part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -59,28 +59,40 @@ patterns.forEach((list) => list.sort((a, b) => b.fixed - a.fixed));  // the one 
 
 function lookUp(text, how) {
   if (Object.hasOwn(TEXTS, text)) return TEXTS[text];
+  let best = null;
   for (const group of [begins(text), ""]) {
     for (const pattern of patterns.get(group) || []) {
       const found = pattern[how].exec(text);
-      if (!found) continue;
-      const values = [];
-      pattern.order.forEach((n, i) => { values[n] = found[i + 1]; });
-      return fill(TEXTS[pattern.key], values);
+      if (!found || (best && best.found[1].length <= found[1].length)) continue;
+      best = { pattern, found };
+      if (group) break;
     }
+    if (best) break;  // for the ones that begin with a name: the shortest name, the rest of the text belongs to what follows it
   }
-  return null;
+  if (!best) return null;
+  const values = [];
+  best.pattern.order.forEach((n, i) => { values[n] = best.found[i + 1]; });
+  return fill(TEXTS[best.pattern.key], values);
 }
 
 function translated(text) {
   const whole = lookUp(text, "strict");
   if (whole !== null) return whole;
   const parts = text.replace(/([.!?:)])(\s+)(?=[^\s\p{Ll}])/gu, "$1\0$2\0").split("\0");
-  const said = parts.map((part) => (/\p{L}{2}/u.test(part) ? lookUp(part, "strict") : part));
-  if (!said.includes(null)) return said.join("");
+  const said = [], unknown = [];  // parts: a sentence, the space behind it, a sentence ...
+  for (let from = 0, to, found; from < parts.length; from = to + 1) {
+    for (to = parts.length; ; to -= 2) {  // as many sentences as are one text of the list
+      found = lookUp(parts.slice(from, to).join(""), "strict");
+      if (found !== null || to === from + 1) break;
+    }
+    if (found === null && /\p{L}{2}/u.test(parts[from])) unknown.push(parts[from]);
+    said.push(found ?? parts[from], parts[to] ?? "");
+  }
+  if (!unknown.length) return said.join("");
   const loosely = lookUp(text, "loose");  // a name with a full stop in it: Dr. Example
   if (loosely !== null) return loosely;
-  parts.forEach((part, n) => said[n] === null && missed(part));
-  return said.map((part, n) => part ?? parts[n]).join("");
+  unknown.forEach(missed);
+  return said.join("");
 }
 
 const known = new Map();

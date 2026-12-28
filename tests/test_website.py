@@ -27,6 +27,7 @@ sys.path.insert(0, ROOT)
 import tests  # noqa: F401 - first: a throwaway home folder and no network
 
 from frameload.manager import compat_reports  # noqa: E402
+from tests.test_dashboard_ui import SPEAK  # noqa: E402
 
 SITE = "https://frameload.crypto90.de"  # what the site calls itself, whatever address it is asked under
 TEAM = "com.VerticalRobot.RedMatter2"  # in website/app/seed.php: working, foveation off
@@ -560,7 +561,7 @@ class TestWebsite(unittest.TestCase):
     def test_a_game_nobody_tested_is_no_team_test_in_the_dashboard(self):
         with open(os.path.join(ROOT, "frameload", "web", "static", "js", "app.js"), encoding="utf-8") as f:
             source = f.read()
-        code = "".join(re.search(rf"^function {name}\(.*?^}}\n", source, re.M | re.S).group()
+        code = SPEAK + "".join(re.search(rf"^function {name}\(.*?^}}\n", source, re.M | re.S).group()
                        for name in ("escapeHtml", "renderCommunityNotice"))
         code += """const titles = JSON.parse(process.argv[1]).map(game => {
             const el = { style: {} }; renderCommunityNotice(el, game); return el.innerHTML.split(/<[^>]*>/)[1]; });

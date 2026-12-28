@@ -88,6 +88,12 @@ def f(name, e):
 
 
 class TestChoice(_ServerCase):
+    def setUp(self):
+        super().setUp()
+        cfg = Config.get()
+        self.addCleanup(cfg.raw.__setitem__, "ui", dict(cfg.raw.get("ui", {})))
+        self.patch(Config, "save")
+
     def page(self, path="/", **headers):
         return self.request("GET", path, headers={k.replace("_", "-"): v for k, v in headers.items()})[2].decode()
 
@@ -98,7 +104,6 @@ class TestChoice(_ServerCase):
         for asked, lang in (("de-DE,de;q=0.9,en;q=0.8", "de"), ("en-US,en;q=0.9,de;q=0.8", "en"), ("fr-FR, de;q=0.7", "de"),
                             ("fr", "en"), ("", "en"), ("de;q=0, en", "en"), ("de;q=x,;;=,", "en"), ("en;q=0.3,de;q=0.4", "de")):
             self.assertEqual(self.language(Accept_Language=asked), lang, asked)
-        self.addCleanup(Config.get()["ui"].pop, "language", None)
         self.assertEqual(self.request("POST", "/api/ui/language", body={"language": "en"})[0], 200)
         self.assertEqual(self.language(Accept_Language="de"), "en")
         self.assertEqual(self.language("/?lang=de"), "de")

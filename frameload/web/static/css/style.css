@@ -631,6 +631,8 @@ body::before {
   display: flex;
   gap: 8px;
 }
+html:not([lang="en"]) .card-actions { flex-wrap: wrap; }  /* words are longer in other languages */
+html:not([lang="en"]) .card-actions .card-btn { padding-inline: 8px; }
 
 .card-btn {
   flex: 1;
@@ -3824,7 +3826,8 @@ html[data-remote="1"] .headset-only { display: none !important; }
   #batch-move-group, #batch-uninstall-btn { grid-column: 1 / -1; }
   #batch-move-group { flex-wrap: wrap; }
   #batch-move-group > * { flex: 1 1 100%; min-width: 0; }
-  .dropdown-menu { right: auto; left: 50%; transform: translateX(-50%); }
+  .dropdown-menu { right: auto; left: 50%; transform: translateX(-50%); max-width: calc(100vw - 32px); }
+  .language-row .mode-switch { flex-wrap: wrap; border-radius: 24px; }
   body:has(.storage-batch-bar.visible) .main-content { padding-bottom: 260px; }
 }
 /* A finger scrolls the page by itself, and the arrows would stand on top of its buttons. In the headset the laser reports a

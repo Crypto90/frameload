@@ -324,7 +324,7 @@
             <label for="sideload-apk-path" style="display:block; margin-bottom:8px; font-weight:600;">Path on Steam Frame (File or Folder):</label>
             <div style="display:flex; gap:10px;">
               <input type="text" id="sideload-apk-path" class="search-input" placeholder="Pick a file with Browse, or type a path" required style="flex:1; border-radius:var(--radius-sm); padding-left:14px;">
-              <button type="button" class="btn-secondary compact" onclick="openFileBrowser()">Browse</button>
+              <button type="button" class="btn-secondary compact" onclick="openFileBrowser()">Browse...</button>
               <button type="button" class="btn-secondary compact" onclick="inspectSideloadPath()" title="Inspect package metadata">Inspect</button>
             </div>
             <div class="upload-row">
@@ -1291,10 +1291,10 @@
         <p class="github-look">FrameLoad has taken out what it recognises as personal. Look through the text before you send it: what a game writes in a form of its own can remain.</p>
         <div id="github-report-named">
           <h3 class="session-subhead">Title</h3>
-          <p id="github-report-title"></p>
+          <p id="github-report-title" translate="no"></p>
         </div>
         <h3 class="session-subhead">Text</h3>
-        <pre id="github-report-text" class="job-log session-excerpt"></pre>
+        <pre id="github-report-text" translate="no" class="job-log session-excerpt"></pre>
       </div>
       <div class="session-actions github-actions">
         <button type="button" id="github-cancel" class="btn-secondary" data-back onclick="closeGithubDialog()">Don't Send</button>

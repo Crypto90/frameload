@@ -20,6 +20,14 @@ def read(*parts):
         return f.read()
 
 
+# What i18n.js gives the page, in English.
+SPEAK = """
+const LANG = "en", LOCALE = "en", ts = m => String(m ?? ""), tn = ts;
+const tr = (parts, ...values) => (typeof parts === "string" ? parts : parts.reduce((all, part, n) => all + values[n - 1] + part));
+const countOf = (n, thing) => `${n} ${thing}${n === 1 ? "" : "s"}`;
+"""
+
+
 def declaration(source, name):
     """One top-level function or const of app.js; each ends with a brace in the first column."""
     match = re.search(rf"^(?:async )?function {name}\(.*?^\}}$|^const {name} = .*?^\}};$", source, re.M | re.S)
@@ -117,7 +125,7 @@ process.stdout.write(els["storage-drives-list"].innerHTML);
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "cards.js")
             with open(path, "w", encoding="utf-8") as f:
-                f.write(script)
+                f.write(SPEAK + script)
             html = subprocess.run(["node", path], capture_output=True, text=True, encoding="utf-8",
                                   check=True, timeout=60).stdout
         badges = re.findall(r'class="badge drive-type (\w+)">([^<]+)<', html)
@@ -138,8 +146,8 @@ class TestGamePage(unittest.TestCase):
         body = declaration(self.app, "moveCurrentModalGame")
         self.assertIn("/api/storage/move-targets", body)
         self.assertIn("pickDrive(", body)
-        self.assertIn('okLabel: "Move"', body)
-        self.assertIn("title: `Move ${name}`", body)
+        self.assertIn('okLabel: tr`Move`', body)
+        self.assertIn("title: tr`Move ${name}`", body)
         self.assertNotIn("otherDevices[0]", body)
         self.assertNotIn("confirmDialog(", body)  # the drive dialog is the one question
         # The install dialog and the move dialog are the same markup.
@@ -161,7 +169,7 @@ def run_node(script):
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "check.js")
         with open(path, "w", encoding="utf-8") as f:
-            f.write(script)
+            f.write(SPEAK + script)
         return subprocess.run(["node", path], capture_output=True, text=True, encoding="utf-8",
                               check=True, timeout=60).stdout
 
@@ -252,7 +260,7 @@ class TestSessionDialog(unittest.TestCase):
     def test_game_page_offers_what_happened_after_an_abnormal_end(self):
         body = declaration(self.app, "openGameModal")
         self.assertIn("game.last_session.abnormal", body)
-        self.assertIn("openSessionDialog(${arg})\">What Happened</button>", body)
+        self.assertIn("openSessionDialog(${arg})\">${tr`What Happened`}</button>", body)
         self.assertIn("openSessionDialog(", read(WEB, "static", "js", "skins", "e.js"))
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")

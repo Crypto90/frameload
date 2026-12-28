@@ -523,6 +523,7 @@ a { color: inherit; }
   color: #ffffff;
 }
 .dropdown-item svg { vertical-align: -2px; margin-right: 10px; }
+@media (max-width: 720px) { .dropdown-item { white-space: normal; } }
 .dropdown-item:hover { background: rgba(255, 255, 255, 0.12); color: #ffffff; }
 #tab-library > .control-bar > div { flex-wrap: wrap; justify-content: flex-end; }
 #tab-library > .control-bar button, #tab-library > .control-bar select { white-space: nowrap; }

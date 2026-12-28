@@ -59,7 +59,7 @@ class Attributes(HTMLParser):
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class TestNamesStayText(unittest.TestCase):
     def draw(self, test):
-        files = [os.path.join(JS, "app.js")] + sorted(glob.glob(os.path.join(JS, "skins", "*.js")))
+        files = [os.path.join(JS, "i18n.js"), os.path.join(JS, "app.js")] + sorted(glob.glob(os.path.join(JS, "skins", "*.js")))
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "draw.js")
             with open(path, "w", encoding="utf-8") as f:
@@ -223,7 +223,7 @@ class TestNamesStayText(unittest.TestCase):
 class TestInlineHandlers(unittest.TestCase):
     def test_no_value_is_put_into_a_handler_between_quotes(self):
         # jsArg() writes its own quotes; '${...}' inside a handler is only for the fixed names listed here.
-        fixed = {"id", "k.id", "key", "k", "j.key", "SORTABLE[key]", "spec.key", "p.id"}
+        fixed = {"id", "k.id", "key", "k", "j.key", "SORTABLE[key]", "spec.key", "p.id", "code"}
         for path in [os.path.join(JS, "app.js"), os.path.join(JS, "gamepad.js")] + glob.glob(os.path.join(JS, "skins", "*.js")):
             with open(path, encoding="utf-8") as f:
                 source = f.read()

@@ -45,6 +45,7 @@ from frameload.installer.package_loader import PackageLoader  # noqa: E402
 from frameload.manager.installed import InstalledManager  # noqa: E402
 from frameload.server import FrameLoadApiHandler  # noqa: E402
 from frameload.system import access  # noqa: E402
+from tests.test_dashboard_ui import SPEAK  # noqa: E402
 
 FIXTURES = os.path.join(HERE, "fixtures", "fdroid_repo")
 FIXTURE_FINGERPRINT = "93a24cd3d79c799f00a8861dfb05c4ab073107964e49374787a6dbd51a52baab"
@@ -848,7 +849,7 @@ class TestDashboard(unittest.TestCase):
             body = declaration(self.app, name)
             self.assertIsNone(re.search(r"(?<![\w.])(confirm|alert)\(", body), name)
             self.assertNotIn("window.confirm", body)
-        self.assertIn("confirmDialog(\"Add this repository?\"", declaration(self.app, "checkAppRepository"))
+        self.assertIn("confirmDialog(tr`Add this repository?`", declaration(self.app, "checkAppRepository"))
         self.assertIn("REPOSITORY_WARNING", declaration(self.app, "checkAppRepository"))
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
@@ -859,7 +860,7 @@ class TestDashboard(unittest.TestCase):
             {"id": "u12345678", "name": "<b>Mine</b>", "url": "https://example.org/repo", "builtin": False, "enabled": False,
              "fingerprint": "", "last_sync": "", "app_count": 0, "size_hint": ""},
         ]
-        script = "\n".join(declaration(self.app, n) for n in ("escapeHtml", "jsArg", "groupedFingerprint", "renderAppSourcesList"))
+        script = SPEAK + "\n".join(declaration(self.app, n) for n in ("escapeHtml", "jsArg", "groupedFingerprint", "renderAppSourcesList"))
         script += """
 const els = {};
 ["app-sources-list", "app-sources-readonly", "app-sources-add"].forEach(id => els[id] = { innerHTML: "", style: {} });
