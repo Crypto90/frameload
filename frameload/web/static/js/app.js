@@ -277,11 +277,11 @@ window.SteamOSK = {
     const badge = document.getElementById("sys-keyboard-badge");
     if (badge) {
       if (this.enabled) {
-        badge.textContent = "Auto-Trigger Active";
+        badge.textContent = tr`Auto-Trigger Active`;
         badge.style.background = "rgb(var(--ok-rgb) / 0.15)";
         badge.style.color = "var(--accent-emerald)";
       } else {
-        badge.textContent = "Manual Only (Steam + X)";
+        badge.textContent = tr`Manual Only (Steam + X)`;
         badge.style.background = "rgb(var(--fg-rgb) / 0.1)";
         badge.style.color = "var(--text-muted)";
       }
@@ -294,10 +294,10 @@ window.SteamOSK = {
     this.updateUI();
     apiPost("/api/system/keyboard", { auto_trigger: this.enabled }).catch(e => {
       if (e.status === 200) return;  // saved; the answer is about the keyboard itself
-      window.showToast(`The keyboard setting is kept on this device only. ${e.message}`, "warning");
+      window.showToast(tr`The keyboard setting is kept on this device only. ${e.message}`, "warning");
     });
     if (window.showToast) {
-      window.showToast(this.enabled ? "⌨️ Steam Frame Keyboard: Auto-trigger on focus enabled" : "⌨️ Steam Frame Keyboard: Auto-trigger disabled (Manual mode)", "info");
+      window.showToast(this.enabled ? tr`⌨️ Steam Frame Keyboard: Auto-trigger on focus enabled` : tr`⌨️ Steam Frame Keyboard: Auto-trigger disabled (Manual mode)`, "info");
     }
   },
 
@@ -375,7 +375,7 @@ async function loadLibraryFirst() {
 }
 
 // --- Tab Switching ---
-const SEARCH_HINTS = { library: "Search your library...", catalog: "Search games and apps..." };
+const SEARCH_HINTS = { library: tr`Search your library...`, catalog: tr`Search games and apps...` };
 
 function syncSearchBox() {
   const input = document.getElementById("search-input");
@@ -534,7 +534,7 @@ function applyCatalogKind() {
     if (el) el.style.display = isFlat ? "" : "none";
   });
   updateCatalogHint();
-  SEARCH_HINTS.catalog = isFlat ? "Search apps..." : "Search games and apps...";
+  SEARCH_HINTS.catalog = isFlat ? tr`Search apps...` : tr`Search games and apps...`;
   if (search) search.placeholder = SEARCH_HINTS[state.activeTab] || SEARCH_HINTS.catalog;
   if (sortSelect) {
     Array.from(sortSelect.options).forEach(opt => {
@@ -578,21 +578,21 @@ function updateCatalogHint() {
   const mirrorOff = state.catalog.kind !== "flat" && !state.mirrorEnabled;
   const syncBtn = document.getElementById("sync-catalog-btn");
   if (syncBtn) syncBtn.style.display = mirrorOff ? "none" : "";  // nothing to sync; the empty list says why
-  if (state.catalog.kind !== "flat") { hint.textContent = mirrorOff ? "The VR game mirror is off" : "VR games from the mirror"; return; }
+  if (state.catalog.kind !== "flat") { hint.textContent = mirrorOff ? tr`The VR game mirror is off` : tr`VR games from the mirror`; return; }
   const src = currentAppSource();
-  hint.textContent = state.catalog.source === "all" ? "Apps from all your sources, shown as 2D windows"
-    : src ? `${src.blurb}, shown as 2D windows` : "Android apps, shown as 2D windows";
+  hint.textContent = state.catalog.source === "all" ? tr`Apps from all your sources, shown as 2D windows`
+    : src ? tr`${ts(src.blurb)}, shown as 2D windows` : tr`Android apps, shown as 2D windows`;
 }
 
 function appSourceLabel(src) {
-  return `${src.name} (${src.app_count ? `${Number(src.app_count).toLocaleString()} apps` : "not downloaded"})`;
+  return src.app_count ? tr`${src.name} (${Number(src.app_count).toLocaleString(LOCALE)} apps)` : tr`${src.name} (not downloaded)`;
 }
 
 function renderAppSourceSelect() {
   const select = document.getElementById("catalog-source-select");
   if (!select) return;
   const shown = state.appSources.list.filter(s => s.enabled);
-  select.innerHTML = '<option value="all">All sources</option>' + shown.map(s =>
+  select.innerHTML = `<option value="all">${tr`All sources`}</option>` + shown.map(s =>
     `<option value="${escapeHtml(s.id)}">${escapeHtml(appSourceLabel(s))}</option>`).join("");
   select.value = state.catalog.source;
 }
@@ -629,7 +629,7 @@ async function loadAppUpdates() {
     const data = await apiGet("/api/catalog/updates");
     const count = (data.updates || []).length;
     btn.style.display = count && state.catalog.kind === "flat" ? "" : "none";
-    btn.textContent = count === 1 ? "Update 1 App" : `Update ${count} Apps`;
+    btn.textContent = count === 1 ? tr`Update 1 App` : tr`Update ${count} Apps`;
     btn.title = (data.updates || []).map(u =>
       `${u.title} (${u.source_name || u.source}): ${u.installed_version} -> ${u.new_version}`).join("\n");
   } catch (e) {
@@ -640,7 +640,7 @@ async function loadAppUpdates() {
 async function updateAllApps() {
   try {
     const res = await apiPost("/api/catalog/update-all", {});
-    showToast(res.queued ? `Updating ${countOf(res.queued, "app")}...` : "Everything is up to date.", "info");
+    showToast(!res.queued ? tr`Everything is up to date.` : res.queued === 1 ? tr`Updating 1 app...` : tr`Updating ${res.queued} apps...`, "info");
     loadAppUpdates();
   } catch (e) {
     showToast(e.message, "error");
@@ -649,9 +649,7 @@ async function updateAllApps() {
 window.updateAllApps = updateAllApps;
 
 // --- Browse > Sources: the list of app sources and adding a repository (changes only at the headset) ---
-const REPOSITORY_WARNING = "Anyone can run a repository. F-Droid, IzzyOnDroid and Guardian Project review what " +
-  "they publish; this one may not. FrameLoad checks that the list is signed by the same key every time and that " +
-  "every app matches its checksum, but it cannot tell whether an app is safe. Add it only if you trust the people who run it.";
+const REPOSITORY_WARNING = tr`Anyone can run a repository. F-Droid, IzzyOnDroid and Guardian Project review what they publish; this one may not. FrameLoad checks that the list is signed by the same key every time and that every app matches its checksum, but it cannot tell whether an app is safe. Add it only if you trust the people who run it.`;
 
 function groupedFingerprint(fingerprint) {
   return (String(fingerprint || "").toUpperCase().match(/.{1,4}/g) || []).join(" ");
@@ -662,23 +660,23 @@ function renderAppSourcesList() {
   if (!list) return;
   const { local, loaded } = state.appSources;
   const sources = state.appSources.list || [];
-  list.innerHTML = !sources.length ? `<p class="tuning-micro-note">${loaded ? "No sources." : "Loading sources..."}</p>`
+  list.innerHTML = !sources.length ? `<p class="tuning-micro-note">${loaded ? tr`No sources.` : tr`Loading sources...`}</p>`
     : sources.map(src => {
-      const meta = src.syncing ? "Downloading its app list now..."
-        : src.last_sync ? `${Number(src.app_count || 0).toLocaleString()} apps, last synced ${new Date(src.last_sync).toLocaleString()}`
-        : `Not downloaded yet${src.size_hint ? ` (about ${src.size_hint})` : ""}`;
+      const meta = src.syncing ? tr`Downloading its app list now...`
+        : src.last_sync ? tr`${Number(src.app_count || 0).toLocaleString(LOCALE)} apps, last synced ${new Date(src.last_sync).toLocaleString(LOCALE)}`
+        : src.size_hint ? tr`Not downloaded yet (about ${src.size_hint})` : tr`Not downloaded yet`;
       return `
         <div class="source-row${src.enabled ? "" : " off"}" data-nav-key="source:${escapeHtml(src.id)}">
           <div class="source-main">
-            <div class="source-name">${escapeHtml(src.name)} <span class="badge source-tag">${src.builtin ? "Built in" : "Added by you"}</span></div>
+            <div class="source-name">${escapeHtml(src.name)} <span class="badge source-tag">${src.builtin ? tr`Built in` : tr`Added by you`}</span></div>
             <div class="source-url">${escapeHtml(src.url)}</div>
             <div class="source-meta">${escapeHtml(meta)}</div>
-            <div class="source-fp" title="Fingerprint of the key that signs this source's app list">Key ${escapeHtml(groupedFingerprint(src.fingerprint)) || "not known yet"}</div>
+            <div class="source-fp" title="${tr`Fingerprint of the key that signs this source's app list`}">${src.fingerprint ? tr`Key ${escapeHtml(groupedFingerprint(src.fingerprint))}` : tr`Key not known yet`}</div>
           </div>
           <div class="source-actions">
             <label class="check-row"><input type="checkbox" ${src.enabled ? "checked" : ""} ${local ? "" : "disabled"}
-              onchange="setAppSourceEnabled(${jsArg(src.id)}, this.checked, this)"> <span>Show in Browse</span></label>
-            ${!src.builtin && local ? `<button type="button" class="btn-secondary compact" onclick="removeAppSource(${jsArg(src.id)})">Remove</button>` : ""}
+              onchange="setAppSourceEnabled(${jsArg(src.id)}, this.checked, this)"> <span>${tr`Show in Browse`}</span></label>
+            ${!src.builtin && local ? `<button type="button" class="btn-secondary compact" onclick="removeAppSource(${jsArg(src.id)})">${tr`Remove`}</button>` : ""}
           </div>
         </div>`;
     }).join("");
@@ -723,13 +721,13 @@ window.setAppSourceEnabled = setAppSourceEnabled;
 async function removeAppSource(id) {
   const src = (state.appSources.list || []).find(s => s.id === id);
   if (!src) return;
-  if (!await confirmDialog(`Remove ${src.name}?`, "Its app list is deleted from the headset. Apps you installed from it stay installed, but they get no more updates.",
-    { yes: "Remove", danger: true })) return;
+  if (!await confirmDialog(tr`Remove ${src.name}?`, tr`Its app list is deleted from the headset. Apps you installed from it stay installed, but they get no more updates.`,
+    { yes: tr`Remove`, danger: true })) return;
   try {
     const res = await apiPost("/api/app-sources/remove", { id });
     const lost = (res.lost_updates || []).length;
-    showToast(lost ? `${src.name} removed. ${lost === 1 ? "1 installed app" : `${lost} installed apps`} from it no longer get updates.`
-      : `${src.name} removed.`, "success");
+    showToast(!lost ? tr`${src.name} removed.` : lost === 1 ? tr`${src.name} removed. 1 installed app from it no longer get updates.`
+      : tr`${src.name} removed. ${lost} installed apps from it no longer get updates.`, "success");
   } catch (e) {
     showToast(e.message, "error");
     return;
@@ -757,13 +755,13 @@ async function checkAppRepository() {
   };
   const url = urlInput.value.trim();
   if (!url) {
-    show("Enter the repository's address first.", true);
+    show(tr`Enter the repository's address first.`, true);
     urlInput.focus();
     return;
   }
   btn.disabled = true;
-  btn.textContent = "Checking...";
-  show("Downloading the repository's app list and checking its signature...", false);
+  btn.textContent = tr`Checking...`;
+  show(tr`Downloading the repository's app list and checking its signature...`, false);
   let info;
   try {
     info = await apiPost("/api/app-sources/probe", { url, fingerprint: fpInput.value.trim() });
@@ -772,13 +770,13 @@ async function checkAppRepository() {
     return;
   } finally {
     btn.disabled = false;
-    btn.textContent = "Check Repository";
+    btn.textContent = tr`Check Repository`;
   }
-  const summary = `${info.name} lists ${Number(info.apps).toLocaleString()} apps; ${Number(info.compatible).toLocaleString()} of them can run on the Steam Frame. `
-    + (info.pinned ? "Its app list is signed with the key you entered."
-      : `Its app list is signed with the key ${groupedFingerprint(info.fingerprint)}; from now on FrameLoad accepts lists from it only with this key.`);
+  const signed = info.pinned ? tr`Its app list is signed with the key you entered.`
+    : tr`Its app list is signed with the key ${groupedFingerprint(info.fingerprint)}; from now on FrameLoad accepts lists from it only with this key.`;
+  const summary = `${tr`${info.name} lists ${Number(info.apps).toLocaleString(LOCALE)} apps; ${Number(info.compatible).toLocaleString(LOCALE)} of them can run on the Steam Frame.`} ${signed}`;
   show(summary, false);
-  if (!await confirmDialog("Add this repository?", `${summary} ${REPOSITORY_WARNING}`, { yes: "Add repository", danger: true })) return;
+  if (!await confirmDialog(tr`Add this repository?`, `${summary} ${REPOSITORY_WARNING}`, { yes: tr`Add repository`, danger: true })) return;
   let added;
   try {
     added = await apiPost("/api/app-sources/add", { url: info.url, fingerprint: info.fingerprint, name: info.name });
@@ -807,7 +805,7 @@ async function loadCatalogCategories() {
     const data = await apiGet(`/api/catalog/categories?source=${encodeURIComponent(wanted)}`);
     if (wanted !== state.catalog.source) return;  // another source was picked meanwhile
     const current = state.catalog.category || "";
-    select.innerHTML = '<option value="">All categories</option>' + (data.categories || []).map(c =>
+    select.innerHTML = `<option value="">${tr`All categories`}</option>` + (data.categories || []).map(c =>
       `<option value="${escapeHtml(c.name)}">${escapeHtml(c.name)} (${c.count})</option>`).join("");
     select.value = current;
   } catch (e) {
@@ -821,16 +819,16 @@ function buildGameCardHTML(game, installedPkgs) {
   const isInstalled = game.is_installed || installedPkgs.has(game.package_name);
   const thumbUrl = game.thumbnail_url || `/api/thumbnail/${encodeURIComponent(game.package_name)}`;
   const version = game.version_name || (game.version_code ? "v" + game.version_code : "");
-  const meta = game.downloads ? `${Number(game.downloads).toLocaleString()} downloads` : version;
+  const meta = game.downloads ? tr`${Number(game.downloads).toLocaleString(LOCALE)} downloads` : version;
 
-  let action = `<button class="card-btn download" onclick="event.stopPropagation(); queueDownload(${jsArg(game.id)})">${isFlat ? "Install" : "Download"}</button>`;
+  let action = `<button class="card-btn download" onclick="event.stopPropagation(); queueDownload(${jsArg(game.id)})">${isFlat ? tr`Install` : tr`Download`}</button>`;
   if (isInstalled && game.update_available) {
-    action = `<button class="card-btn update" onclick="event.stopPropagation(); queueDownload(${jsArg(game.id)})">Update</button>`;
+    action = `<button class="card-btn update" onclick="event.stopPropagation(); queueDownload(${jsArg(game.id)})">${tr`Update`}</button>`;
   } else if (isInstalled) {
     // An app installed from another source is opened here; it is updated from where it came from.
     const elsewhere = game.installed_source && game.source && game.installed_source !== game.source;
     const start = startAction((state.installed || []).find(g => g.package === game.package_name) || { package: game.package_name, is_vr: !isFlat });
-    const tip = elsewhere ? `Installed from ${game.installed_source_name}` : start.title;
+    const tip = elsewhere ? tr`Installed from ${game.installed_source_name}` : start.title;
     action = `<button class="card-btn ${start.blocked ? "download" : "play"}" title="${escapeHtml(tip)}" onclick="event.stopPropagation(); ${start.press}">${escapeHtml(start.label)}</button>`;
   }
   const sourceBadge = isFlat && state.catalog.source === "all" && game.source_name
@@ -842,7 +840,7 @@ function buildGameCardHTML(game, installedPkgs) {
         <img src="${escapeHtml(thumbUrl)}" alt="" draggable="false" loading="lazy" decoding="async" data-fallback>
         <div class="badge-overlay">
           <span class="badge ${isFlat ? "flat" : "vr"}">${isFlat ? "2D" : "VR"}</span>
-          ${isInstalled ? '<span class="badge installed">Installed</span>' : ""}
+          ${isInstalled ? `<span class="badge installed">${tr`Installed`}</span>` : ""}
           ${sourceBadge}
         </div>
       </div>
@@ -850,7 +848,7 @@ function buildGameCardHTML(game, installedPkgs) {
         <div class="card-title" title="${escapeHtml(game.name)}">${escapeHtml(game.name)}</div>
         ${isFlat && game.summary ? `<div class="card-summary">${escapeHtml(game.summary)}</div>` : ""}
         <div class="card-meta">
-          <span>${escapeHtml(game.size_formatted)}</span>
+          <span>${escapeHtml(tn(game.size_formatted))}</span>
           <span>${escapeHtml(meta)}</span>
         </div>
         <div class="card-actions">${action}</div>
@@ -940,7 +938,7 @@ async function loadCatalog(page = 1, append = false) {
     state.catalog.failed = false;
     state.catalog.choice = catalogChoice();
     showCatalogLoader("");
-    container.innerHTML = `<div class="loading-state">${state.catalog.kind === "flat" ? "Loading apps..." : "Loading games..."}</div>`;
+    container.innerHTML = `<div class="loading-state">${state.catalog.kind === "flat" ? tr`Loading apps...` : tr`Loading games...`}</div>`;
   }
 
   try {
@@ -988,8 +986,8 @@ async function loadCatalog(page = 1, append = false) {
       state.catalog.failed = true;
       state.catalog.hasMore = false;
       container.innerHTML = `<div class="error-state">
-        <p>Could not load the catalog. ${escapeHtml(err.message)}</p>
-        <div class="empty-actions"><button type="button" class="btn-primary" onclick="loadCatalog()">Try Again</button></div>
+        <p>${tr`Could not load the catalog. ${escapeHtml(err.message)}`}</p>
+        <div class="empty-actions"><button type="button" class="btn-primary" onclick="loadCatalog()">${tr`Try Again`}</button></div>
       </div>`;
     }
     console.error("Error loading catalog:", err);
@@ -1006,36 +1004,37 @@ function showCatalogLoader(what) {
   if (!loader) return;
   loader.style.display = what ? "flex" : "none";
   loader.querySelector(".spinner").style.display = what === "loading" ? "inline-block" : "none";
-  document.getElementById("catalog-loader-text").textContent = what === "failed" ? "Could not load more." : "Loading more titles...";
+  document.getElementById("catalog-loader-text").textContent = what === "failed" ? tr`Could not load more.` : tr`Loading more titles...`;
   document.getElementById("catalog-loader-retry").style.display = what === "failed" ? "" : "none";
 }
 
 function catalogEmptyMessage(data) {
   if (state.catalog.kind !== "flat" && !state.mirrorEnabled) {
-    return `<h3>The VR game mirror is off</h3>
-      <p>VR games are listed here only after you turn the mirror on under System &gt; Mirror Manager. You can install games you already have from Install File, and 2D apps from the 2D Apps catalog.</p>
+    return `<h3>${tr`The VR game mirror is off`}</h3>
+      <p>${tr`VR games are listed here only after you turn the mirror on under System &gt; Mirror Manager. You can install games you already have from Install File, and 2D apps from the 2D Apps catalog.`}</p>
       <div class="empty-actions">
-        <button type="button" class="btn-primary" onclick="browseFlatApps()">Browse 2D Apps</button>
-        <button type="button" class="btn-secondary" onclick="goToTab('sideload')">Install File</button>
-        <button type="button" class="btn-secondary" onclick="showMirrorManager()">Mirror Manager</button>
+        <button type="button" class="btn-primary" onclick="browseFlatApps()">${tr`Browse 2D Apps`}</button>
+        <button type="button" class="btn-secondary" onclick="goToTab('sideload')">${tr`Install File`}</button>
+        <button type="button" class="btn-secondary" onclick="showMirrorManager()">${tr`Mirror Manager`}</button>
       </div>`;
   }
   const failed = state.catalog.syncError && state.catalog.syncError.choice === catalogSyncChoice()
-    ? `<br>The last try did not work: ${escapeHtml(state.catalog.syncError.text)}` : "";
+    ? `<br>${tr`The last try did not work: ${escapeHtml(state.catalog.syncError.text)}`}` : "";
   if (state.catalog.kind !== "flat") {
     // Without a search, or with no titles in the mirror's list at all, there is nothing yet to search in.
-    return state.catalog.query && state.mirrorGames !== 0 ? "No VR games match your search."
-      : `The list of VR games has not been downloaded yet. Press "Sync Catalog" to fetch it.${failed}`;
+    return state.catalog.query && state.mirrorGames !== 0 ? tr`No VR games match your search.`
+      : tr`The list of VR games has not been downloaded yet. Press "Sync Catalog" to fetch it.` + failed;
   }
   if (!data.last_sync) {
     if (state.catalog.source === "all") {
-      return 'None of your app sources has been downloaded yet. Press "Sync Catalog" to fetch them, one after another.' + failed;
+      return tr`None of your app sources has been downloaded yet. Press "Sync Catalog" to fetch them, one after another.` + failed;
     }
     const src = currentAppSource();
-    const size = src && src.size_hint ? ` (about ${escapeHtml(src.size_hint)})` : "";
-    return `The ${escapeHtml(src ? src.name : "app")} catalog has not been downloaded yet. Press "Sync Catalog" to fetch it${size}.${failed}`;
+    return (!src ? tr`The app catalog has not been downloaded yet. Press "Sync Catalog" to fetch it.`
+      : src.size_hint ? tr`The ${escapeHtml(src.name)} catalog has not been downloaded yet. Press "Sync Catalog" to fetch it (about ${escapeHtml(src.size_hint)}).`
+      : tr`The ${escapeHtml(src.name)} catalog has not been downloaded yet. Press "Sync Catalog" to fetch it.`) + failed;
   }
-  return "No apps match your search.";
+  return tr`No apps match your search.`;
 }
 
 // Which list "Sync Catalog" fetches right now.
@@ -1137,19 +1136,20 @@ async function syncCatalog() {
   const choice = catalogSyncChoice();
   state.catalog.syncError = null;
   const src = currentAppSource();
-  showToast(!isFlat ? "Syncing the VR catalog from the mirror..."
-    : state.catalog.source === "all" ? "Downloading the catalogs of all your app sources, one after another..."
-    : `Downloading the ${src ? src.name : "app"} catalog${src && src.size_hint ? ` (about ${src.size_hint})` : ""}...`, "info");
+  showToast(!isFlat ? tr`Syncing the VR catalog from the mirror...`
+    : state.catalog.source === "all" ? tr`Downloading the catalogs of all your app sources, one after another...`
+    : !src ? tr`Downloading the app catalog...`
+    : src.size_hint ? tr`Downloading the ${src.name} catalog (about ${src.size_hint})...` : tr`Downloading the ${src.name} catalog...`, "info");
 
   try {
     const data = await apiPost("/api/catalog/sync", isFlat ? { kind: "flat", source: state.catalog.source } : { kind: state.catalog.kind });
-    showToast(isFlat ? (data.message || `${data.total_games} apps available.`) : `Catalog synced: ${data.total_games} games available.`, "success");
+    showToast(isFlat ? (ts(data.message) || tr`${data.total_games} apps available.`) : tr`Catalog synced: ${data.total_games} games available.`, "success");
     if (isFlat) loadCatalogCategories();
     else await loadMirrorStatus();  // how many games the list has now
     loadCatalog(1, false);
   } catch (err) {
     const text = err.status === 200 && !err.data.message && !err.data.error
-      ? "Could not download the catalog. Check the network connection." : err.message;
+      ? tr`Could not download the catalog. Check the network connection.` : err.message;
     showToast(text, "error");
     state.catalog.syncError = { choice, text };
     if (choice === catalogSyncChoice() && !state.catalog.items.length && !state.catalog.failed) renderCatalogGrid();
@@ -1168,13 +1168,13 @@ async function queueDownload(gameId) {
   const installed = game && (state.installed || []).find(g => g.package === game.package_name);
   let deviceId;
   if (!installed) {
-    deviceId = await chooseInstallDrive(game ? game.name : "this game", game ? game.size_bytes : 0);
+    deviceId = await chooseInstallDrive(game ? game.name : tr`this game`, game ? game.size_bytes : 0);
     if (deviceId === null) return;  // cancelled, or no drive has room
   }
-  showToast("Adding game to download queue...", "info");
+  showToast(tr`Adding game to download queue...`, "info");
   try {
     await apiPost("/api/downloads/queue", deviceId ? { game_id: gameId, device_id: deviceId } : { game_id: gameId });
-    showToast("Download queued.", "success");
+    showToast(tr`Download queued.`, "success");
     pollDownloadsOnce();
   } catch (err) {
     // A different signing key, or the same app already downloading from another source, is not a fault.
@@ -1195,17 +1195,17 @@ async function changeDownload(action, taskId, done, no) {
 }
 
 function cancelDownload(taskId) {
-  return changeDownload("cancel", taskId, () => showToast("Task cancelled", "info"),
-    () => showToast("Too late to cancel: it is already being installed. You can uninstall it from the Library.", "warning"));
+  return changeDownload("cancel", taskId, () => showToast(tr`Task cancelled`, "info"),
+    () => showToast(tr`Too late to cancel: it is already being installed. You can uninstall it from the Library.`, "warning"));
 }
 
 function pauseDownload(taskId) {
-  return changeDownload("pause", taskId, () => showToast("Download paused.", "info"), () => {});  // it is done: its card says so
+  return changeDownload("pause", taskId, () => showToast(tr`Download paused.`, "info"), () => {});  // it is done: its card says so
 }
 
 function resumeDownload(taskId) {
-  return changeDownload("resume", taskId, () => showToast("Download resumed.", "info"),
-    () => showToast("This app is already being downloaded.", "info"));
+  return changeDownload("resume", taskId, () => showToast(tr`Download resumed.`, "info"),
+    () => showToast(tr`This app is already being downloaded.`, "info"));
 }
 
 function removeDownload(taskId) {
@@ -1215,7 +1215,7 @@ function removeDownload(taskId) {
 async function clearCompletedDownloads() {
   try {
     const data = await apiPost("/api/downloads/clear");
-    showToast(`Cleared ${countOf(data.cleared || 0, "finished download")}.`, "info");
+    showToast(data.cleared === 1 ? tr`Cleared 1 finished download.` : tr`Cleared ${data.cleared || 0} finished downloads.`, "info");
   } catch (err) {
     showToast(err.message, "error");
   }
@@ -1263,7 +1263,7 @@ async function pollDownloads() {
   seenDownloads = new Map(state.downloads.map(t => [t.id, t.status]));
   const finished = before ? state.downloads.filter(t => t.status === "completed" && before.get(t.id) !== "completed") : [];
   if (!finished.length) return;
-  finished.forEach(t => showToast(`${t.game.name} is installed.`, "success"));
+  finished.forEach(t => showToast(tr`${t.game.name} is installed.`, "success"));
   loadInstalled();
   loadSteamStatus();
   if (state.catalog.kind === "flat") loadAppUpdates();
@@ -1300,28 +1300,30 @@ function renderDownloadsDrawer() {
 
   if (statusEl) {
     if (activeTask.status === "decompressing") {
-      statusEl.textContent = `EXTRACTING • ${activeTask.status_detail || (activeTask.progress_percent + '%')}`;
+      statusEl.textContent = tr`EXTRACTING • ${ts(activeTask.status_detail) || tn(`${activeTask.progress_percent}%`)}`;
     } else if (activeTask.status === "installing") {
-      statusEl.textContent = `INSTALLING • ${activeTask.status_detail || 'Setting up Lepton container...'}`;
+      statusEl.textContent = tr`INSTALLING • ${ts(activeTask.status_detail) || tr`Setting up Lepton container...`}`;
     } else if (activeTask.status === "paused") {
-      statusEl.textContent = `PAUSED • ${activeTask.downloaded_formatted} / ${activeTask.total_formatted}`;
+      statusEl.textContent = tr`PAUSED • ${activeTask.downloaded_formatted} / ${activeTask.total_formatted}`;
     } else if (activeTask.status === "waiting_for_game") {
-      statusEl.textContent = `READY • ${activeTask.status_detail}`;
+      statusEl.textContent = tr`READY • ${ts(activeTask.status_detail)}`;
     } else if (activeTask.status === "waiting" || activeTask.retries) {
-      statusEl.textContent = `INTERRUPTED • ${activeTask.status_detail}`;
+      statusEl.textContent = tr`INTERRUPTED • ${ts(activeTask.status_detail)}`;
     } else {
-      statusEl.textContent = `DOWNLOADING • ${activeTask.speed_formatted} • ${activeTask.downloaded_formatted} / ${activeTask.total_formatted}${activeTask.eta_seconds ? ` • ${formatDuration(activeTask.eta_seconds)} left` : ""}`;
+      statusEl.textContent = activeTask.eta_seconds
+        ? tr`DOWNLOADING • ${activeTask.speed_formatted} • ${activeTask.downloaded_formatted} / ${activeTask.total_formatted} • ${formatDuration(activeTask.eta_seconds)} left`
+        : tr`DOWNLOADING • ${activeTask.speed_formatted} • ${activeTask.downloaded_formatted} / ${activeTask.total_formatted}`;
     }
   }
 
   if (pauseBtn) {
     if (activeTask.status === "downloading" || activeTask.status === "waiting") {
       pauseBtn.style.display = "inline-flex";
-      pauseBtn.textContent = "Pause";
+      pauseBtn.textContent = tr`Pause`;
       pauseBtn.onclick = () => pauseDownload(activeTask.id);
     } else if (activeTask.status === "paused") {
       pauseBtn.style.display = "inline-flex";
-      pauseBtn.textContent = "Resume";
+      pauseBtn.textContent = tr`Resume`;
       pauseBtn.onclick = () => resumeDownload(activeTask.id);
     } else {
       pauseBtn.style.display = "none";
@@ -1331,69 +1333,73 @@ function renderDownloadsDrawer() {
 
 function formatDuration(seconds) {
   const sec = Math.max(0, Math.round(Number(seconds) || 0));
-  if (sec < 60) return `${sec}s`;
-  if (sec < 3600) return `${Math.floor(sec / 60)}m ${String(sec % 60).padStart(2, "0")}s`;
-  return `${Math.floor(sec / 3600)}h ${String(Math.floor((sec % 3600) / 60)).padStart(2, "0")}m`;
+  const [h, m, s] = [tr`h`, tr`m`, tr`s`];  // the units alone: "{0}s" in the list would fit any word that ends with an s (ts)
+  if (sec < 60) return `${sec}${s}`;
+  if (sec < 3600) return `${Math.floor(sec / 60)}${m} ${String(sec % 60).padStart(2, "0")}${s}`;
+  return `${Math.floor(sec / 3600)}${h} ${String(Math.floor((sec % 3600) / 60)).padStart(2, "0")}${m}`;
 }
 
 function downloadState(t) {
   const percent = t.status === "completed" ? 100 : Math.max(0, Math.min(100, Number(t.progress_percent) || 0));
   switch (t.status) {
     case "waiting":  // the server or the network is away; the downloader tries again by itself
-      return { label: "Interrupted", fill: "", percent, detail: `${t.downloaded_formatted} of ${t.total_formatted} · ${t.status_detail}` };
+      return { label: tr`Interrupted`, fill: "", percent, detail: tr`${t.downloaded_formatted} of ${t.total_formatted} · ${ts(t.status_detail)}` };
     case "waiting_for_game":  // it is running; the install starts by itself once it is closed
-      return { label: "Ready", fill: "completed", percent: 100, detail: t.status_detail };
+      return { label: tr`Ready`, fill: "completed", percent: 100, detail: ts(t.status_detail) };
     case "downloading":
-      if (t.retries) return { label: "Downloading", fill: "", percent, detail: t.status_detail };
-      return { label: "Downloading", fill: "", percent,
-        detail: `${t.downloaded_formatted} of ${t.total_formatted} · ${t.speed_formatted}${t.eta_seconds ? ` · ${formatDuration(t.eta_seconds)} left` : ""}` };
+      if (t.retries) return { label: tr`Downloading`, fill: "", percent, detail: ts(t.status_detail) };
+      return { label: tr`Downloading`, fill: "", percent,
+        detail: t.eta_seconds ? tr`${t.downloaded_formatted} of ${t.total_formatted} · ${t.speed_formatted} · ${formatDuration(t.eta_seconds)} left`
+          : tr`${t.downloaded_formatted} of ${t.total_formatted} · ${t.speed_formatted}` };
     case "decompressing":
-      return { label: "Unpacking", fill: "extracting", percent, detail: t.status_detail || `${percent}%` };
+      return { label: tr`Unpacking`, fill: "extracting", percent, detail: ts(t.status_detail) || tn(`${percent}%`) };
     case "installing":
-      return { label: "Installing", fill: "installing", percent, detail: t.status_detail || "Setting up the game" };
+      return { label: tr`Installing`, fill: "installing", percent, detail: ts(t.status_detail) || tr`Setting up the game` };
     case "completed":
-      return { label: "Installed", fill: "completed", percent, detail: "Ready to play" };
+      return { label: tr`Installed`, fill: "completed", percent, detail: tr`Ready to play` };
     case "paused":
-      return { label: "Paused", fill: "", percent,  // or why FrameLoad paused it at its start
-        detail: /^FrameLoad /.test(t.status_detail) ? t.status_detail : `${t.downloaded_formatted} of ${t.total_formatted}` };
+      return { label: tr`Paused`, fill: "", percent,  // or why FrameLoad paused it at its start
+        detail: /^FrameLoad /.test(t.status_detail) ? ts(t.status_detail) : tr`${t.downloaded_formatted} of ${t.total_formatted}` };
     case "error":
-      return { label: "Failed", fill: "error", percent, detail: t.error_message || "The download failed" };
+      return { label: tr`Failed`, fill: "error", percent, detail: ts(t.error_message) || tr`The download failed` };
     case "ready_to_install":
-      return { label: "Downloaded", fill: "completed", percent: 100, detail: "Not installed: automatic installs are switched off in config.json" };
+      return { label: tr`Downloaded`, fill: "completed", percent: 100, detail: tr`Not installed: automatic installs are switched off in config.json` };
     case "queued":
-      return { label: "Waiting", fill: "", percent, detail: "Starts when the current download is done" };
+      return { label: tr`Waiting`, fill: "", percent, detail: tr`Starts when the current download is done` };
+    case "canceled":
+      return { label: tr`Canceled`, fill: "", percent, detail: ts(t.status_detail) };
     default:
-      return { label: t.status ? t.status.charAt(0).toUpperCase() + t.status.slice(1) : "", fill: "", percent, detail: t.status_detail || "" };
+      return { label: t.status ? t.status.charAt(0).toUpperCase() + t.status.slice(1) : "", fill: "", percent, detail: ts(t.status_detail) };
   }
 }
 
 function downloadActions(t) {
   const id = jsArg(t.id);
   if (t.status === "downloading") {
-    return `<button class="btn-secondary compact" onclick="pauseDownload(${id})">Pause</button>
-            <button class="btn-secondary compact" onclick="cancelDownload(${id})">Cancel</button>`;
+    return `<button class="btn-secondary compact" onclick="pauseDownload(${id})">${tr`Pause`}</button>
+            <button class="btn-secondary compact" onclick="cancelDownload(${id})">${tr`Cancel`}</button>`;
   }
   if (t.status === "waiting") {
-    return `<button class="btn-primary compact" onclick="resumeDownload(${id})">Try Now</button>
-            <button class="btn-secondary compact" onclick="pauseDownload(${id})">Pause</button>
-            <button class="btn-secondary compact" onclick="cancelDownload(${id})">Cancel</button>`;
+    return `<button class="btn-primary compact" onclick="resumeDownload(${id})">${tr`Try Now`}</button>
+            <button class="btn-secondary compact" onclick="pauseDownload(${id})">${tr`Pause`}</button>
+            <button class="btn-secondary compact" onclick="cancelDownload(${id})">${tr`Cancel`}</button>`;
   }
   if (t.status === "installing") return "";  // an install that has begun is always finished
   if (t.status === "paused") {
-    return `<button class="btn-primary compact" onclick="resumeDownload(${id})">Resume</button>
-            <button class="btn-secondary compact" onclick="cancelDownload(${id})">Cancel</button>`;
+    return `<button class="btn-primary compact" onclick="resumeDownload(${id})">${tr`Resume`}</button>
+            <button class="btn-secondary compact" onclick="cancelDownload(${id})">${tr`Cancel`}</button>`;
   }
   if (t.status === "completed") {
     const pkg = (t.game && t.game.package_name) || "";
     const start = startAction((state.installed || []).find(g => g.package === pkg) || { package: pkg, is_vr: t.game.kind !== "flat" });
     return `${pkg ? `<button class="btn-${start.blocked ? "secondary" : "primary"} compact" onclick="${start.press}">${escapeHtml(start.label)}</button>` : ""}
-            <button class="btn-secondary compact" onclick="removeDownload(${id})">Dismiss</button>`;
+            <button class="btn-secondary compact" onclick="removeDownload(${id})">${tr`Dismiss`}</button>`;
   }
   if (t.status === "error") {
-    return `<button class="btn-primary compact" onclick="resumeDownload(${id})">Retry</button>
-            <button class="btn-secondary compact" onclick="removeDownload(${id})">Dismiss</button>`;
+    return `<button class="btn-primary compact" onclick="resumeDownload(${id})">${tr`Retry`}</button>
+            <button class="btn-secondary compact" onclick="removeDownload(${id})">${tr`Dismiss`}</button>`;
   }
-  return `<button class="btn-secondary compact" onclick="cancelDownload(${id})">Cancel</button>`;
+  return `<button class="btn-secondary compact" onclick="cancelDownload(${id})">${tr`Cancel`}</button>`;
 }
 
 // Cards are updated in place: rebuilding the list on every poll (1.2 s) reloaded each cover and
@@ -1407,9 +1413,9 @@ function renderDownloadsTab() {
       container.dataset.empty = "1";
       container.innerHTML = `
         <div class="empty-state">
-          <h3>Nothing is downloading</h3>
-          <p>Games and apps you install from Browse show their progress here.</p>
-          <div class="empty-actions"><button class="btn-primary" onclick="goToTab('catalog')">Browse Apps</button></div>
+          <h3>${tr`Nothing is downloading`}</h3>
+          <p>${tr`Games and apps you install from Browse show their progress here.`}</p>
+          <div class="empty-actions"><button class="btn-primary" onclick="goToTab('catalog')">${tr`Browse Apps`}</button></div>
         </div>`;
       if (window.gamepadNav) window.gamepadNav.updateFocusables();
     }
@@ -1505,14 +1511,14 @@ function librarySignature() {
 function libraryNotLoaded(err) {
   console.error("Error loading installed library:", err);
   if (state.installedLoaded) {
-    if (!err.offline) showToast(`Your library could not be read again: ${err.message}`, "warning");
+    if (!err.offline) showToast(tr`Your library could not be read again: ${err.message}`, "warning");
     return;
   }
   state.libraryDrawn = null;
   document.getElementById("library-view").innerHTML = `
       <div class="error-state" style="padding:40px; text-align:center;">
-        <p style="margin-bottom:12px; font-weight:600;">Your library could not be loaded. ${escapeHtml(err.message)}</p>
-        <button class="btn-primary compact" onclick="loadInstalled()">Try Again</button>
+        <p style="margin-bottom:12px; font-weight:600;">${tr`Your library could not be loaded. ${escapeHtml(err.message)}`}</p>
+        <button class="btn-primary compact" onclick="loadInstalled()">${tr`Try Again`}</button>
       </div>
     `;
 }
@@ -1528,7 +1534,7 @@ window.loadCatalog = loadCatalog;
 window.loadMoreCatalog = loadMoreCatalog;
 window.loadInstalled = loadInstalled;
 
-const LIBRARY_LOADING = '<div class="loading-state">Loading your library...</div>';
+const LIBRARY_LOADING = `<div class="loading-state">${tr`Loading your library...`}</div>`;
 
 function renderInstalledGrid() {
   const view = document.getElementById("library-view");
@@ -1557,11 +1563,11 @@ function renderInstalledGrid() {
   if (state.installed.length === 0) {
     const nothing = skin && skin.empty ? skin.empty(ctx) : `
       <div class="empty-state">
-        <h3>Your library is empty</h3>
-        <p>Install something from Browse, or a file you already have. Everything you install appears here and in your Steam library.</p>
+        <h3>${tr`Your library is empty`}</h3>
+        <p>${tr`Install something from Browse, or a file you already have. Everything you install appears here and in your Steam library.`}</p>
         <div class="empty-actions">
-          <button class="btn-primary" onclick="goToTab('catalog')">Browse Apps</button>
-          <button class="btn-secondary" onclick="goToTab('sideload')">Install a File</button>
+          <button class="btn-primary" onclick="goToTab('catalog')">${tr`Browse Apps`}</button>
+          <button class="btn-secondary" onclick="goToTab('sideload')">${tr`Install a File`}</button>
         </div>
       </div>`;
     const { data, asking } = state.firstSteps;  // the checklist above says what to do, or whether it is there is not known yet
@@ -1569,10 +1575,10 @@ function renderInstalledGrid() {
   } else if (games.length === 0) {
     view.innerHTML = skin && skin.noMatch ? skin.noMatch(ctx) : `
       <div class="empty-state">
-        <h3>Nothing in your library matches &ldquo;${escapeHtml(state.libraryQuery)}&rdquo;</h3>
+        <h3>${tr`Nothing in your library matches &ldquo;${escapeHtml(state.libraryQuery)}&rdquo;`}</h3>
         <div class="empty-actions">
-          <button class="btn-secondary" onclick="clearLibrarySearch()">Clear Search</button>
-          <button class="btn-primary" onclick="searchCatalogInstead()">Search Browse Instead</button>
+          <button class="btn-secondary" onclick="clearLibrarySearch()">${tr`Clear Search`}</button>
+          <button class="btn-primary" onclick="searchCatalogInstead()">${tr`Search Browse Instead`}</button>
         </div>
       </div>`;
   } else if (skin && skin.library) {
@@ -1588,10 +1594,10 @@ function renderInstalledGrid() {
 function defaultLibraryView(ctx) {
   ctx.root.innerHTML = `
     ${ctx.recent.length ? `
-      <section class="library-recent" aria-label="Recently played">
-        <h2 class="section-title">Recently Played</h2>
+      <section class="library-recent" aria-label="${tr`Recently played`}">
+        <h2 class="section-title">${tr`Recently Played`}</h2>
         <div class="recent-grid">${ctx.recent.map(recentCardHtml).join("")}</div>
-        <h2 class="section-title">All Games</h2>
+        <h2 class="section-title">${tr`All Games`}</h2>
       </section>` : ""}
     <div id="library-grid" class="games-grid">${ctx.games.map(libraryCardHtml).join("")}</div>`;
 }
@@ -1607,22 +1613,22 @@ function libraryCardHtml(game) {
         <img src="${escapeHtml(libraryArt(game))}" alt="" draggable="false" decoding="async" data-fallback>
         <div class="badge-overlay">
           <span class="badge ${game.is_vr ? 'vr' : 'flat'}">${game.is_vr ? 'VR' : '2D'}</span>
-          ${game.is_external ? '<span class="badge badge-external" title="Installed on a microSD card or USB drive">External</span>' : ''}
-          ${game.is_running ? '<span class="badge installed">Running</span>' : ''}
-          ${updateInfo ? '<span class="badge update" title="New update available on mirror">Update Available</span>' : ''}
-          ${needsAttention ? `<span class="badge compat-${escapeHtml(level)}" title="${escapeHtml(game.compat.label)}">${level === "blocked" ? "Cannot run" : "Needs porting"}</span>` : ''}
+          ${game.is_external ? `<span class="badge badge-external" title="${tr`Installed on a microSD card or USB drive`}">${tr`External`}</span>` : ''}
+          ${game.is_running ? `<span class="badge installed">${tr`Running`}</span>` : ''}
+          ${updateInfo ? `<span class="badge update" title="${tr`New update available on mirror`}">${tr`Update Available`}</span>` : ''}
+          ${needsAttention ? `<span class="badge compat-${escapeHtml(level)}" title="${escapeHtml(ts(game.compat.label))}">${level === "blocked" ? tr`Cannot run` : tr`Needs porting`}</span>` : ''}
           ${!needsAttention && communityStatus(game) ? `<span class="badge community-${escapeHtml(game.community.status)}" title="${escapeHtml(communityStatus(game).note)}">${escapeHtml(communityStatus(game).label)}</span>` : ''}
         </div>
       </div>
       <div class="card-body">
         <div class="card-title" title="${escapeHtml(game.title)}">${escapeHtml(game.title)}</div>
         <div class="card-meta">
-          <span>${game.is_external ? 'External' : 'Internal'}</span>
+          <span>${game.is_external ? tr`External` : tr`Internal`}</span>
           <span>${escapeHtml(playedLabel(game))}</span>
         </div>
         <div class="card-actions${libraryUpdateButton(game) ? " has-update" : ""}">
           ${libraryPrimaryButton(game)}
-          <button class="card-btn download" onclick="event.stopPropagation(); openSettingsModal(${pkg})">Settings</button>
+          <button class="card-btn download" onclick="event.stopPropagation(); openSettingsModal(${pkg})">${tr`Settings`}</button>
           ${libraryUpdateButton(game)}
         </div>
       </div>
@@ -1660,13 +1666,15 @@ function libraryUpdateFor(game) {
 function libraryUpdateTitle(game) {
   const u = libraryUpdateFor(game);
   if (!u) return "";
-  const size = u.size_formatted ? ` (${u.size_formatted})` : "";
-  return `Update to ${u.new_version || "the newest version"}${size}. Saves are kept. Play starts the version you have.`;
+  const [version, size] = [u.new_version, u.size_formatted];
+  const what = version ? (size ? tr`Update to ${version} (${size}).` : tr`Update to ${version}.`)
+    : size ? tr`Update to the newest version (${size}).` : tr`Update to the newest version.`;
+  return `${what} ${tr`Saves are kept. Play starts the version you have.`}`;
 }
 
 // Update beside Play, never instead of it: the player decides whether to play the version they have first.
 // Nothing while the game runs (an update replaces its APK).
-function libraryUpdateButton(game, cls = "card-btn update", inner = "Update") {
+function libraryUpdateButton(game, cls = "card-btn update", inner = tr`Update`) {
   if (!libraryUpdateFor(game) || game.is_running) return "";
   return `<button type="button" class="${cls}" title="${escapeHtml(libraryUpdateTitle(game))}" onclick="event.stopPropagation(); updateGame(${jsArg(game.package)})">${inner}</button>`;
 }
@@ -1678,19 +1686,19 @@ function startAction(game) {
   const pkg = jsArg(game.package);
   const level = (game.compat && game.compat.level) || "";
   if (level === "blocked") {
-    return { blocked: true, label: "Why?", icon: "why", title: "Why it cannot run on the Steam Frame", press: `openGameModal(${pkg}, 'installed')` };
+    return { blocked: true, label: tr`Why?`, icon: "why", title: tr`Why it cannot run on the Steam Frame`, press: `openGameModal(${pkg}, 'installed')` };
   }
   if (level === "needs_port" && game.kind === "quest") {
-    return game.port_failed ? { label: "Port Again", icon: "port", title: "Tries again to port the game for the Steam Frame", press: `portGame(${pkg})` }
-      : { label: "Port & Play", icon: "port", title: "Ports the game for the Steam Frame, then starts it", press: `launchGame(${pkg})` };
+    return game.port_failed ? { label: tr`Port Again`, icon: "port", title: tr`Tries again to port the game for the Steam Frame`, press: `portGame(${pkg})` }
+      : { label: tr`Port & Play`, icon: "port", title: tr`Ports the game for the Steam Frame, then starts it`, press: `launchGame(${pkg})` };
   }
-  return { label: game.is_vr ? "Play" : "Open", icon: "play", title: "", press: `launchGame(${pkg})` };
+  return { label: game.is_vr ? tr`Play` : tr`Open`, icon: "play", title: "", press: `launchGame(${pkg})` };
 }
 
 // The one button a game's card leads with: Stop while it runs, otherwise what starts it.
 function libraryPrimaryButton(game) {
   if (game.is_running) {
-    return `<button class="card-btn stop" onclick="event.stopPropagation(); stopGame(${jsArg(game.package)})">Stop</button>`;
+    return `<button class="card-btn stop" onclick="event.stopPropagation(); stopGame(${jsArg(game.package)})">${tr`Stop`}</button>`;
   }
   const start = startAction(game);
   return `<button class="card-btn ${start.blocked ? "download" : "play"}" title="${escapeHtml(start.title)}" onclick="event.stopPropagation(); ${start.press}">${escapeHtml(start.label)}</button>`;
@@ -1698,28 +1706,28 @@ function libraryPrimaryButton(game) {
 
 function timeAgo(epochSeconds) {
   const seconds = Math.max(0, Date.now() / 1000 - epochSeconds);
-  if (seconds < 90) return "just now";
-  if (seconds < 3600) return `${Math.round(seconds / 60)} minutes ago`;
+  if (seconds < 90) return tr`just now`;
+  if (seconds < 3600) return tr`${Math.round(seconds / 60)} minutes ago`;
   if (seconds < 86400) {
     const hours = Math.round(seconds / 3600);
-    return hours === 1 ? "an hour ago" : `${hours} hours ago`;
+    return hours === 1 ? tr`an hour ago` : tr`${hours} hours ago`;
   }
   const days = Math.floor(seconds / 86400);
-  if (days === 1) return "yesterday";
-  if (days < 7) return `${days} days ago`;
-  return new Date(epochSeconds * 1000).toLocaleDateString();
+  if (days === 1) return tr`yesterday`;
+  if (days < 7) return tr`${days} days ago`;
+  return new Date(epochSeconds * 1000).toLocaleDateString(LOCALE);
 }
 
 function formatPlaytime(seconds) {
   const s = Number(seconds) || 0;
   if (s < 60) return "";
-  if (s < 3600) return `${Math.round(s / 60)} min played`;
-  return `${(s / 3600).toFixed(s < 36000 ? 1 : 0)} h played`;
+  if (s < 3600) return tr`${Math.round(s / 60)} min played`;
+  return tr`${(s / 3600).toFixed(s < 36000 ? 1 : 0)} h played`;
 }
 
 function playedLabel(game) {
-  if (game.is_running) return "Playing now";
-  return game.last_played ? `Played ${timeAgo(game.last_played)}` : "Not played yet";
+  if (game.is_running) return tr`Playing now`;
+  return game.last_played ? tr`Played ${timeAgo(game.last_played)}` : tr`Not played yet`;
 }
 
 state.librarySort = (() => {
@@ -1764,26 +1772,27 @@ async function launchGame(pkg) {
       state.porting.launchAfter = pkg;
       openPortingModal();
       showToast(port.reason === "setting_up"
-        ? `${name} has to be ported first. Getting the porting tools (one time), then porting and starting it...`
-        : `${name} has to be ported first. Porting it now, then starting it...`, "info");
+        ? tr`${name} has to be ported first. Getting the porting tools (one time), then porting and starting it...`
+        : tr`${name} has to be ported first. Porting it now, then starting it...`, "info");
     } else if (port && port.reason === "failed") {
-      showToast(`${name} could not be ported: ${port.error || "see its launch log"}. Open the game and press Port Again to retry.`, "error");
+      showToast(port.error ? tr`${name} could not be ported: ${ts(port.error)}. Open the game and press Port Again to retry.`
+        : tr`${name} could not be ported: see its launch log. Open the game and press Port Again to retry.`, "error");
     } else if (port && port.needed) {
-      showToast(`${name} needs porting before it can start. Open the game and press Port & Play.`, "warning");
+      showToast(tr`${name} needs porting before it can start. Open the game and press Port & Play.`, "warning");
     } else if (data.success) {
       // A VR game appears when it shows its first picture; until then (or if Steam's menu stays
       // over it) it can only be heard, and Resume (Show) brings it to the front.
       const direct = !data.launched_via_steam && data.in_steam_library === false;
       if (state.play.pkg === pkg && state.play.launch) state.play.launch.direct = direct;
       if (playOverlayOpen()) renderPlayOverlay();
-      else showToast(direct ? "Starting directly: Steam has not loaded this game yet. Use Stop in FrameLoad to close it." : `Starting ${name}...`, "success");
+      else showToast(direct ? tr`Starting directly: Steam has not loaded this game yet. Use Stop in FrameLoad to close it.` : tr`Starting ${name}...`, "success");
       loadInstalled();
       [4000, 12000, 25000].forEach(delay => setTimeout(refreshRunningGames, delay));
-    } else if (!playOverlayFailed(pkg, data.error || "FrameLoad could not start it.")) {
-      showToast(data.error || "Failed to launch game", "error");
+    } else if (!playOverlayFailed(pkg, ts(data.error) || tr`FrameLoad could not start it.`)) {
+      showToast(ts(data.error) || tr`Failed to launch game`, "error");
     }
   } catch (err) {
-    if (!playOverlayFailed(pkg, err.message)) showToast(`Error: ${err.message}`, "error");
+    if (!playOverlayFailed(pkg, err.message)) showToast(tr`Error: ${err.message}`, "error");
   }
 }
 
@@ -1794,19 +1803,19 @@ function renderStopChip() {
   const chip = document.getElementById("header-stop-game");
   if (chip) {
     chip.style.display = running.length ? "" : "none";
-    chip.textContent = running.length === 1 ? `Stop ${running[0].title}` : `Stop ${running.length} Games`;
+    chip.textContent = running.length === 1 ? tr`Stop ${running[0].title}` : tr`Stop ${running.length} Games`;
   }
   // The running game's screen has Resume; the header offers it back while that screen is closed.
   const playing = document.getElementById("header-now-playing");
   const screenOpen = playOverlayOpen();
   if (playing) {
     playing.style.display = running.length && !screenOpen ? "" : "none";
-    playing.innerHTML = `${icon("play")}${running.length === 1 ? escapeHtml(running[0].title) : `${running.length} Games Running`}`;
+    playing.innerHTML = `${icon("play")}${running.length === 1 ? escapeHtml(running[0].title) : tr`${running.length} Games Running`}`;
   }
   if (window.gamepadNav) window.gamepadNav.updateFocusables();  // Stop may have been what was pressed
 }
 
-const MENU_LEFT_OPEN = "Steam's menu could not be closed from here. Press the Steam button on your controller.";
+const MENU_LEFT_OPEN = tr`Steam's menu could not be closed from here. Press the Steam button on your controller.`;
 
 // Show <game>: a VR game draws behind SteamVR's dashboard, where this window lives, until the
 // dashboard is closed. The server closes it through Steam's own interface, as Steam's Resume does.
@@ -1825,23 +1834,23 @@ async function showGame(pkg) {
     return;
   }
   if (res.running === false) {
-    showToast(res.error || `${name} is not running.`, "warning");
+    showToast(ts(res.error) || tr`${name} is not running.`, "warning");
     refreshRunningGames();
     return;
   }
   if (res.success && !again) {
     state.showWorked[pkg] = Date.now();
-    showToast(`${name} is in front now. Still only hear it? Press Show again.`, "success");
+    showToast(tr`${name} is in front now. Still only hear it? Press Show again.`, "success");
     return;
   }
   if (!res.window_open) {
-    showToast(res.error || MENU_LEFT_OPEN, "error");
+    showToast(ts(res.error) || MENU_LEFT_OPEN, "error");
     return;
   }
-  const why = res.success ? `Steam's menu closed, but ${name} still did not come to the front.` : (res.error || MENU_LEFT_OPEN);
-  const close = await confirmDialog("Close FrameLoad's Window?",
-    `${why} Closing FrameLoad's window leaves ${name} alone in front. The game keeps running; open FrameLoad again from your Steam library to stop it.`,
-    { yes: "Close Window", no: "Keep Open" });
+  const why = res.success ? tr`Steam's menu closed, but ${name} still did not come to the front.` : (ts(res.error) || MENU_LEFT_OPEN);
+  const close = await confirmDialog(tr`Close FrameLoad's Window?`,
+    `${why} ${tr`Closing FrameLoad's window leaves ${name} alone in front. The game keeps running; open FrameLoad again from your Steam library to stop it.`}`,
+    { yes: tr`Close Window`, no: tr`Keep Open` });
   if (!close) return;
   try {
     await apiPost("/api/window/close");
@@ -1855,8 +1864,8 @@ window.showGame = showGame;
 // The button a running VR game gets next to Stop on its card, page or a look's "playing now" area.
 function showButtonHtml(game, cls, opts = {}) {
   if (!game.is_running || !game.is_vr) return "";
-  const label = opts.short ? "Show" : `Show ${escapeHtml(game.title)}`;
-  return `<button type="button" class="${cls}" title="Close Steam's menu so ${escapeHtml(game.title)} is in front"${opts.short ? ` aria-label="Show ${escapeHtml(game.title)}"` : ""} onclick="event.stopPropagation(); showGame(${jsArg(game.package)})">${opts.icon || ""}${label}</button>`;
+  const label = opts.short ? tr`Show` : tr`Show ${escapeHtml(game.title)}`;
+  return `<button type="button" class="${cls}" title="${tr`Close Steam's menu so ${escapeHtml(game.title)} is in front`}"${opts.short ? ` aria-label="${tr`Show ${escapeHtml(game.title)}`}"` : ""} onclick="event.stopPropagation(); showGame(${jsArg(game.package)})">${opts.icon || ""}${label}</button>`;
 }
 
 let libraryPoll = null;
@@ -1877,10 +1886,10 @@ async function readLibraryAgain() {
 
 async function stopGame(pkg) {
   const game = (state.installed || []).find(g => g.package === pkg);
-  showToast(`Stopping ${game ? game.title : pkg}...`, "info");
+  showToast(tr`Stopping ${game ? game.title : pkg}...`, "info");
   try {
     const res = await apiPost("/api/installed/stop", { package: pkg });
-    showToast(res.stopped ? "Stopped." : res.message, "success");
+    showToast(res.stopped ? tr`Stopped.` : ts(res.message), "success");
   } catch (e) {
     showToast(e.message, "error");
   }
@@ -1888,12 +1897,12 @@ async function stopGame(pkg) {
 }
 
 async function stopRunningGames() {
-  showToast("Stopping...", "info");
+  showToast(tr`Stopping...`, "info");
   try {
     const res = await apiPost("/api/installed/stop-all");
-    showToast(`Stopped ${countOf(res.stopped, "game")}.`, "success");
+    showToast(res.stopped === 1 ? tr`Stopped 1 game.` : tr`Stopped ${res.stopped} games.`, "success");
   } catch (e) {
-    showToast(e.status === 200 ? "Some games could not be stopped." : e.message, "error");
+    showToast(e.status === 200 ? tr`Some games could not be stopped.` : e.message, "error");
   }
   refreshRunningGames();
 }
@@ -1907,7 +1916,7 @@ state.play = { pkg: null, phase: "", error: "", launch: null, guard: null, perf:
   polls: 0, missing: 0, closeTimer: null, dismissed: new Set(), seenRunning: false };
 
 const PLAY_STATS = [
-  ["fps", "Frame rate"], ["gpu", "GPU"], ["cpu", "CPU"], ["mem", "Memory"], ["temp", "Temperature"], ["battery", "Battery"],
+  ["fps", tr`Frame rate`], ["gpu", "GPU"], ["cpu", "CPU"], ["mem", tr`Memory`], ["temp", tr`Temperature`], ["battery", tr`Battery`],
 ];
 
 function playGame() {
