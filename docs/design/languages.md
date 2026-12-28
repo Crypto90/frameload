@@ -16,6 +16,12 @@ read the same, whoever sends it), the names of FrameLoad's shortcuts in Steam, t
 **Which language:** System > Appearance, `ui.language`: `auto` or not there means what the browser asks for
 (`Accept-Language`), for each device its own; a chosen one is for all of them. `server.page_language()` decides,
 `server.in_language()` writes it into the page, `static/js/i18n.js` does the rest. `?lang=xx` looks at another one.
+Qt WebEngine asks for no language by itself (measured with Qt 5.15 and 6: no `Accept-Language` at all), so `web/window.py` gives
+it the system's; WebKit2GTK asks by itself.
+
+**Where it runs:** `i18n.js` has to work in the oldest engine FrameLoad's window can have, Qt 5's Chromium 83: no
+`Object.hasOwn`, no `replaceChildren()`. A page in another language is hidden until it is translated, at most 2 seconds
+(`data-translating` in `style.css`); no look may switch that off.
 
 ### In the scripts
 
@@ -45,6 +51,15 @@ The server goes on speaking English and knows no language. It sends whole senten
 their pattern (`"{0} was moved."` from `f"{name} was moved."`), then sentence by sentence. So a message is a plain string or
 an f-string, not put together with `+=` from parts of a sentence, and a sentence that carries another one ends with it
 (`f"Could not move {name}: {e}"`). In its translation that place is `{1!}`: it is translated, too.
+
+- A new sentence begins behind `.`, `!`, `?`, `:` or `)` and a space, but not with a small letter.
+- A pattern needs six characters of its own, spaces and digits not counted: `{0} (copy)` is found, `{0} Hz` is not.
+- What stands in a hole can be anything, also 5,000 letters from a store. Patterns are therefore compared piece by piece
+  (`inHoles()`), never with a regular expression: one with several holes tried for minutes, and the page stood still. More than 60
+  sentences are not looked through one by one. `test_no_text_keeps_the_page_waiting` measures it.
+- A message that is not FrameLoad's own (a tool's, Python's) can still fit a short pattern: "Queue 5 is closed". So only
+  FrameLoad's own sentences go through `ts()`.
+
 `scripts/texts_by_hand.txt` has what `scripts/texts.py` cannot tell by itself.
 
 ### The lists
@@ -55,8 +70,9 @@ for every language when `{0}` or a tag got lost. Whoever changes an English text
 language is a new file; as long as it is not complete, the rest is English.
 
 `?lang=zz` marks every text that went through here; `tests/dashboard_browser.js` ("every text can be translated") opens each
-place in each look that way and fails for one that did not. "German is complete and fits" does the same with German and
-looks for texts that are cut off or lie over each other.
+place in each look that way and fails for one that did not. "German is complete and fits" does the same with German: no text
+that is missing from the list, no control that is too low, too narrow or off the page. It does not see a text that ends in "…"
+because it is too long for its place: look at tiles, tabs and chips yourself.
 
 ### German
 

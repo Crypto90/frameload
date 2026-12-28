@@ -5,6 +5,8 @@ import tests  # noqa: F401 - first: a throwaway home folder and no network
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import unittest
 
@@ -87,6 +89,62 @@ def f(name, e):
         self.assertEqual(texts.server_texts(code), ["Ready", "Could not move {0}: {1}", "In two parts for {0}"])
 
 
+# i18n.js without a browser: takes [list, [texts]] and answers what ts() makes of each and how long it took.
+RUN = """const vm = require("vm"), fs = require("fs");
+const [file, list, said] = JSON.parse(fs.readFileSync(0, "utf8"));
+const page = { document: { documentElement: { lang: "de" } }, navigator: { languages: ["de-DE"] }, FRAMELOAD_TEXTS: list };
+page.window = page;
+vm.runInNewContext(fs.readFileSync(file, "utf8") + ";window.ts = ts;", page);
+console.log(JSON.stringify(said.map((text) => { const from = Date.now(); return [page.ts(text), Date.now() - from]; })));"""
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class TestServerTexts(unittest.TestCase):
+    """What ts() makes of a message of the server."""
+    LIST = {"{0} was moved.": "{0} wurde verschoben.", "Press Stop.": "Drück auf Beenden.", "{0} (copy)": "{0} (Kopie)",
+            "Could not move {0}: {1}": "{0} konnte nicht verschoben werden: {1!}", "The drive is full.": "Das Laufwerk ist voll.",
+            "{0} of {1}": "{0} von {1}", "It takes {0}. Then press Stop.": "Es dauert {0}. Drück dann auf Beenden."}
+
+    def ts(self, said, texts=None):
+        given = json.dumps([os.path.join(JS, "i18n.js"), self.LIST if texts is None else texts, said])
+        run = subprocess.run(["node", "-e", RUN], input=given, capture_output=True, text=True, encoding="utf-8", timeout=100)
+        self.assertEqual(run.returncode, 0, run.stderr[-1000:])
+        return json.loads(run.stdout)
+
+    def test_whole_by_its_pattern_or_sentence_by_sentence(self):
+        cases = {"Press Stop.": "Drück auf Beenden.", "Alpha Arena was moved.": "Alpha Arena wurde verschoben.",
+                 "Could not move Alpha: The drive is full.": "Alpha konnte nicht verschoben werden: Das Laufwerk ist voll.",
+                 "Dr. Example was moved.  Press Stop.": "Dr. Example wurde verschoben.  Drück auf Beenden.",
+                 "It takes 5 s. Then press Stop. The drive is full.": "Es dauert 5 s. Drück dann auf Beenden. Das Laufwerk ist voll.",
+                 "Alpha (copy)": "Alpha (Kopie)", "Half of it": "Half of it", "Not in the list": "Not in the list",
+                 "constructor": "constructor", "": ""}
+        self.assertEqual({text: said for text, (said, _) in zip(cases, self.ts(list(cases)))}, cases)
+
+    def test_a_name_comes_out_as_it_went_in(self):
+        names = ["$&", "$1", "{0}", "{1!}", "<b>x</b>", "a\0b", "A\nB", "Was? Nein! (Ja) Gut", "  ", "😀"]
+        for name, (said, _) in zip(names, self.ts([f"{name} was moved." for name in names])):
+            self.assertEqual(said, f"{name} wurde verschoben.", repr(name))
+
+    def test_no_text_keeps_the_page_waiting(self):
+        # A game, a store or a file can be called anything, and the page stands still while it looks for the text.
+        german = texts.read_list("de")
+        many = [". ", "A. ", ": A ", ") B", ".", " ", "Ab cd. ", "A line.\n", " of ", "x"]
+        said = [bit * (5000 // len(bit)) for bit in many]
+        said += [f"{name} was uninstalled. The drive is full" for name in said]
+        for key in german:
+            around = texts.HOLE.split(key)[::2]
+            if len(around) > 2:  # a name made of the words between the names
+                said.append(around[0] + ("x" + "x".join(around[1:-1])) * (2000 // len(key)) + "y".join(around[1:]) + " no")
+        slow = [(ms, text[:60]) for text, (_, ms) in zip(said, self.ts(said, german)) if ms > 1000]
+        self.assertEqual(slow, [])
+
+    def test_no_text_has_more_sentences_than_are_put_together(self):
+        with open(os.path.join(JS, "i18n.js"), encoding="utf-8") as f:
+            together = int(re.search(r"const TOGETHER = (\d+);", f.read())[1])
+        most = max(len(re.findall(r"[.!?:)]\s+(?=[^\sa-z])", key)) + 1 for key in texts.read_list("de"))
+        self.assertLessEqual(most + 4, together, "and as many brackets and colons in names")
+
+
 class TestChoice(_ServerCase):
     def setUp(self):
         super().setUp()
@@ -102,7 +160,8 @@ class TestChoice(_ServerCase):
 
     def test_the_browser_decides_until_one_is_chosen(self):
         for asked, lang in (("de-DE,de;q=0.9,en;q=0.8", "de"), ("en-US,en;q=0.9,de;q=0.8", "en"), ("fr-FR, de;q=0.7", "de"),
-                            ("fr", "en"), ("", "en"), ("de;q=0, en", "en"), ("de;q=x,;;=,", "en"), ("en;q=0.3,de;q=0.4", "de")):
+                            ("fr", "en"), ("", "en"), ("de;q=0, en", "en"), ("de;q=x,;;=,", "en"), ("en;q=0.3,de;q=0.4", "de"),
+                            ("fr, de; q=0.7, en ; q=0.5", "de"), ("*", "en"), ("de-Latn-DE,de-DE,de-Latn,de", "de")):
             self.assertEqual(self.language(Accept_Language=asked), lang, asked)
         self.assertEqual(self.request("POST", "/api/ui/language", body={"language": "en"})[0], 200)
         self.assertEqual(self.language(Accept_Language="de"), "en")
@@ -114,6 +173,26 @@ class TestChoice(_ServerCase):
         for language in ("fr", "../de", "", None, 5, ["de"], "zz"):
             self.assertEqual(self.request("POST", "/api/ui/language", body={"language": language})[0], 400, language)
         self.assertNotIn("/i18n/fr.js", self.page("/?lang=fr"))
+
+    def test_a_kept_page_is_asked_for_again_when_the_language_changed(self):
+        _, headers, german = self.request("GET", "/", headers={"Accept-Language": "de"})
+        self.assertEqual(headers["Cache-Control"], "no-cache")
+        kept = {"If-None-Match": headers["ETag"]}
+        self.assertEqual(self.request("GET", "/", headers={"Accept-Language": "de", **kept})[0], 304)
+        self.request("POST", "/api/ui/language", body={"language": "en"})
+        status, _, english = self.request("GET", "/", headers={"Accept-Language": "de", **kept})
+        self.assertEqual(status, 200)
+        self.assertNotEqual(german, english)
+
+    def test_a_device_without_a_code_is_asked_for_it_in_its_language(self):
+        for path in ("/", "/live"):
+            page = self.request("GET", path, headers={"Accept-Language": "de"}, address="127.0.0.2")[2].decode()
+            self.assertIn('<html lang="de" data-translating="1"', page)
+            self.assertIn('id="pairing-code"', page)
+            self.assertNotIn("/static/js/app.js", page)
+        self.assertEqual(self.request("GET", "/static/i18n/de.js", address="127.0.0.2")[0], 200)
+        self.assertEqual(self.request("POST", "/api/ui/language", body={"language": "de"}, address="127.0.0.2")[0], 401)
+        self.assertNotEqual(Config.get()["ui"].get("language"), "de")
 
     def test_english_is_served_as_it_was(self):
         page = self.page()

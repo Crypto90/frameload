@@ -7116,6 +7116,9 @@ function renderLanguage() {
 async function chooseLanguage(code) {
   try {
     await apiPost("/api/ui/language", { language: code });
+    const address = new URL(location.href);
+    address.searchParams.delete("lang");  // a language only looked at until now
+    history.replaceState(null, "", address);
     location.reload();
   } catch (e) {
     showToast(e.message, "error");

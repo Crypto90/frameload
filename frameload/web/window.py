@@ -24,7 +24,7 @@ def try_qt(url: str, fullscreen: bool = False, width: int = 1280, height: int = 
     qt_flavor = None
 
     try:
-        from PyQt6.QtCore import QUrl
+        from PyQt6.QtCore import QLocale, QUrl
         from PyQt6.QtGui import QIcon
         from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
         from PyQt6.QtWebEngineWidgets import QWebEngineView
@@ -32,7 +32,7 @@ def try_qt(url: str, fullscreen: bool = False, width: int = 1280, height: int = 
         qt_flavor = "PyQt6"
     except ImportError:
         try:
-            from PySide6.QtCore import QUrl
+            from PySide6.QtCore import QLocale, QUrl
             from PySide6.QtGui import QIcon
             from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
             from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -40,14 +40,14 @@ def try_qt(url: str, fullscreen: bool = False, width: int = 1280, height: int = 
             qt_flavor = "PySide6"
         except ImportError:
             try:
-                from PyQt5.QtCore import QUrl
+                from PyQt5.QtCore import QLocale, QUrl
                 from PyQt5.QtGui import QIcon
                 from PyQt5.QtWebEngineWidgets import QWebEnginePage, QWebEngineProfile, QWebEngineSettings, QWebEngineView
                 from PyQt5.QtWidgets import QApplication
                 qt_flavor = "PyQt5"
             except ImportError:
                 try:
-                    from PySide2.QtCore import QUrl
+                    from PySide2.QtCore import QLocale, QUrl
                     from PySide2.QtGui import QIcon
                     from PySide2.QtWebEngineWidgets import QWebEnginePage, QWebEngineProfile, QWebEngineSettings, QWebEngineView
                     from PySide2.QtWidgets import QApplication
@@ -72,6 +72,10 @@ def try_qt(url: str, fullscreen: bool = False, width: int = 1280, height: int = 
     profile = QWebEngineProfile("frameload", app)
     profile.setPersistentStoragePath(os.path.join(DATA_DIR, "window"))
     profile.setCachePath(os.path.join(DATA_DIR, "window", "cache"))
+    # By itself Qt asks for pages in no language at all, and FrameLoad would always be English here ("Automatic").
+    wanted = [name for name in QLocale.system().uiLanguages() if name != "C"]
+    if wanted:
+        profile.setHttpAcceptLanguage(",".join(wanted))
     view.setPage(QWebEnginePage(profile, view))
 
     # Configure optimal WebEngine settings for VR web UI
