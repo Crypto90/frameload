@@ -1,3 +1,13 @@
 # The server's texts that scripts/texts.py cannot tell for sure, one JSON string a line, {0} for what the code puts in:
 #   - "..."  reads like something for the player and never reaches the page (a log line, a file's content, the terminal)
 #   + "..."  reaches the page and does not read like it (a single word, a part of a sentence)
++ "another device"
++ "Cameras"
++ "Device"
++ "Downloads"
++ "Finishing"
++ "Home"
++ "Installing"
++ "Sharper"
++ "Signing"
++ "Storage"
