@@ -301,21 +301,21 @@ class SpatialGamepadNavigator {
       hud.id = "vr-controller-hud";
       hud.className = "vr-controller-hud";
       hud.innerHTML = `
-        <div class="vr-hud-item"><span class="vr-hud-key">A</span> Select</div>
+        <div class="vr-hud-item"><span class="vr-hud-key">A</span> ${tr`Select`}</div>
         <div class="vr-hud-divider"></div>
-        <div class="vr-hud-item"><span class="vr-hud-key">B</span> Back</div>
+        <div class="vr-hud-item"><span class="vr-hud-key">B</span> ${tr`Back`}</div>
         <div class="vr-hud-divider"></div>
-        <div class="vr-hud-item"><span class="vr-hud-key">X</span> Action</div>
+        <div class="vr-hud-item"><span class="vr-hud-key">X</span> ${tr`Action`}</div>
         <div class="vr-hud-divider"></div>
-        <div class="vr-hud-item"><span class="vr-hud-key">Y</span> Search</div>
+        <div class="vr-hud-item"><span class="vr-hud-key">Y</span> ${tr`Search`}</div>
         <div class="vr-hud-divider"></div>
-        <div class="vr-hud-item"><span class="vr-hud-key">LB / RB</span> Tabs</div>
+        <div class="vr-hud-item"><span class="vr-hud-key" translate="no">LB / RB</span> ${tr`Tabs`}</div>
         <div class="vr-hud-divider"></div>
-        <div class="vr-hud-item"><span class="vr-hud-key">R-Stick</span> Scroll</div>
+        <div class="vr-hud-item"><span class="vr-hud-key">${tr`R-Stick`}</span> ${tr`Scroll`}</div>
         <div class="vr-hud-divider"></div>
-        <div class="vr-hud-item"><span class="vr-hud-key">LT / RT</span> Page</div>
+        <div class="vr-hud-item"><span class="vr-hud-key" translate="no">LT / RT</span> ${tr`Page`}</div>
         <div class="vr-hud-divider"></div>
-        <div class="vr-hud-item"><span class="vr-hud-key">Stick Click</span> Top</div>
+        <div class="vr-hud-item"><span class="vr-hud-key">${tr`Stick Click`}</span> ${tr`Top`}</div>
       `;
       document.body.appendChild(hud);
     }
@@ -334,7 +334,7 @@ class SpatialGamepadNavigator {
   bindEvents() {
     window.addEventListener("gamepadconnected", (e) => {
       console.log(`[FrameLoad VR] Gamepad/Controller connected: ${e.gamepad.id}`);
-      this.showToast(`🎮 Controller connected: ${e.gamepad.id.split("(")[0]}`);
+      this.showToast(tr`🎮 Controller connected: ${e.gamepad.id.split("(")[0]}`);
       this.showHUD();
       this.refreshFocus();
     });
@@ -1037,13 +1037,13 @@ class ScrollAssist {
     this.rail = document.createElement("div");
     this.rail.className = "scroll-rail";
     this.rail.innerHTML = `
-      <button type="button" data-nav-skip data-scroll="top" aria-label="Back to top" title="Back to top">
+      <button type="button" data-nav-skip data-scroll="top" aria-label="${tr`Back to top`}" title="${tr`Back to top`}">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="4" x2="19" y2="4"></line><polyline points="6 14 12 8 18 14"></polyline><line x1="12" y1="8" x2="12" y2="21"></line></svg>
       </button>
-      <button type="button" data-nav-skip data-scroll="up" aria-label="Scroll up" title="Scroll up (hold)">
+      <button type="button" data-nav-skip data-scroll="up" aria-label="${tr`Scroll up`}" title="${tr`Scroll up (hold)`}">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 15 12 9 18 15"></polyline></svg>
       </button>
-      <button type="button" data-nav-skip data-scroll="down" aria-label="Scroll down" title="Scroll down (hold)">
+      <button type="button" data-nav-skip data-scroll="down" aria-label="${tr`Scroll down`}" title="${tr`Scroll down (hold)`}">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
       </button>`;
     document.body.appendChild(this.rail);

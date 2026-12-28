@@ -36,11 +36,11 @@
 
   // ---------------------------------------------------------------- the hero
   function eyebrow(ctx, g) {
-    if (g.is_running) return `<p class="c-eyebrow live"><i></i>Playing now</p>`;
-    if (level(g) === "needs_port") return `<p class="c-eyebrow warn"><i></i>Needs porting</p>`;
-    if (level(g) === "blocked") return `<p class="c-eyebrow bad"><i></i>Cannot run here</p>`;
-    if (g.last_played) return `<p class="c-eyebrow">Last played ${ctx.esc(ctx.ago(g.last_played))}</p>`;
-    return `<p class="c-eyebrow">Not played yet</p>`;
+    if (g.is_running) return `<p class="c-eyebrow live"><i></i>${tr`Playing now`}</p>`;
+    if (level(g) === "needs_port") return `<p class="c-eyebrow warn"><i></i>${tr`Needs porting`}</p>`;
+    if (level(g) === "blocked") return `<p class="c-eyebrow bad"><i></i>${tr`Cannot run here`}</p>`;
+    if (g.last_played) return `<p class="c-eyebrow">${ctx.esc(tr`Last played ${ctx.ago(g.last_played)}`)}</p>`;
+    return `<p class="c-eyebrow">${tr`Not played yet`}</p>`;
   }
 
   function meta(ctx, g) {
@@ -49,19 +49,19 @@
     if (time) parts.push(`<span>${ctx.esc(time)}</span>`);
     const lv = level(g);
     if (lv === "needs_port") {
-      parts.push(`<span class="warn">${ctx.icon("port")}${g.port_failed ? "Porting failed, try again" : "Needs porting for Steam Frame"}</span>`);
+      parts.push(`<span class="warn">${ctx.icon("port")}${g.port_failed ? tr`Porting failed, try again` : tr`Needs porting for Steam Frame`}</span>`);
     } else if (lv === "blocked") {
-      parts.push(`<span class="bad">${ctx.esc((g.compat && g.compat.label) || "Cannot run on Steam Frame")}</span>`);
+      parts.push(`<span class="bad">${ctx.esc((g.compat && ts(g.compat.label)) || tr`Cannot run on Steam Frame`)}</span>`);
     } else if (g.framebridge) {
-      parts.push(`<span>${ctx.icon("check")}Ported for Steam Frame</span>`);
+      parts.push(`<span>${ctx.icon("check")}${tr`Ported for Steam Frame`}</span>`);
     } else if (g.compat && g.compat.label) {
-      parts.push(`<span>${ctx.icon("check")}${ctx.esc(g.compat.label)}</span>`);
+      parts.push(`<span>${ctx.icon("check")}${ctx.esc(ts(g.compat.label))}</span>`);
     }
-    if (g.is_external) parts.push(`<span>${ctx.icon("drive")}${ctx.esc(g.device_name || "External drive")}</span>`);
-    if (ctx.updateFor(g)) parts.push(`<span class="upd">${ctx.icon("update")}Update available</span>`);
+    if (g.is_external) parts.push(`<span>${ctx.icon("drive")}${ctx.esc(ts(g.device_name) || tr`External drive`)}</span>`);
+    if (ctx.updateFor(g)) parts.push(`<span class="upd">${ctx.icon("update")}${tr`Update available`}</span>`);
     const c = ctx.community(g);
     if (c && lv !== "blocked") {
-      parts.push(`<span class="compat ${ctx.esc(c.status)}" title="${ctx.esc(c.note)}"><i></i>Compatibility list: ${ctx.esc(c.label)}</span>`);
+      parts.push(`<span class="compat ${ctx.esc(c.status)}" title="${ctx.esc(c.note)}"><i></i>${ctx.esc(tr`Compatibility list: ${c.label}`)}</span>`);
     }
     return parts.join("");
   }
@@ -72,17 +72,17 @@
     if (g.is_running) {
       // A VR game resumes by closing Steam's menu over it (Show); a 2D app is a window of its own.
       out.push(g.is_vr ? ctx.showButton(g, "c-play", { short: true, icon: ctx.icon("play") })
-        : `<button type="button" class="c-play" onclick="launchGame(${pkg})">${ctx.icon("play")}Resume</button>`);
-      out.push(`<button type="button" class="c-glass" onclick="stopGame(${pkg})">${ctx.icon("stop")}Stop</button>`);
+        : `<button type="button" class="c-play" onclick="launchGame(${pkg})">${ctx.icon("play")}${tr`Resume`}</button>`);
+      out.push(`<button type="button" class="c-glass" onclick="stopGame(${pkg})">${ctx.icon("stop")}${tr`Stop`}</button>`);
     } else {
       const start = ctx.start(g);
       out.push(`<button type="button" class="${start.blocked ? "c-glass" : "c-play"}" title="${ctx.esc(start.title)}" onclick="${start.press}">${ctx.icon(start.icon)}${ctx.esc(start.label)}</button>`);
     }
     if (ctx.updateFor(g) && !g.is_running) {
-      out.push(`<button type="button" class="c-glass" onclick="updateGame(${pkg})">${ctx.icon("update")}Update</button>`);
+      out.push(`<button type="button" class="c-glass" onclick="updateGame(${pkg})">${ctx.icon("update")}${tr`Update`}</button>`);
     }
-    out.push(`<button type="button" class="c-glass" onclick="openSettingsModal(${pkg})">${ctx.icon("settings")}Settings</button>`);
-    out.push(`<button type="button" class="c-glass c-round" onclick="openGameModal(${pkg}, 'installed')" aria-label="More about ${ctx.esc(g.title)}" title="Game page">${ctx.icon("dots")}</button>`);
+    out.push(`<button type="button" class="c-glass" onclick="openSettingsModal(${pkg})">${ctx.icon("settings")}${tr`Settings`}</button>`);
+    out.push(`<button type="button" class="c-glass c-round" onclick="openGameModal(${pkg}, 'installed')" aria-label="${tr`More about ${ctx.esc(g.title)}`}" title="${tr`Game page`}">${ctx.icon("dots")}</button>`);
     return out.join("");
   }
 
@@ -114,9 +114,9 @@
 
   // ---------------------------------------------------------------- the shelf
   function badge(ctx, g) {
-    if (level(g) === "needs_port") return `<i class="port">Port</i>`;
-    if (level(g) === "blocked") return `<i class="bad">Blocked</i>`;
-    if (ctx.updateFor(g)) return `<i class="upd">Update</i>`;
+    if (level(g) === "needs_port") return `<i class="port">${tr`Port`}</i>`;
+    if (level(g) === "blocked") return `<i class="bad">${tr`Blocked`}</i>`;
+    if (ctx.updateFor(g)) return `<i class="upd">${tr`Update`}</i>`;
     const c = ctx.community(g);
     if (c) return `<i class="compat ${ctx.esc(c.status)}"><b></b>${ctx.esc(c.label)}</i>`;
     if (!g.is_vr) return `<i>2D</i>`;
@@ -126,7 +126,7 @@
   function tileHtml(ctx, g, on) {
     return `
       <button type="button" class="c-tile${on ? " on" : ""}${g.is_running ? " running" : ""}" data-pkg="${ctx.esc(g.package)}" data-nav-key="tile:${ctx.esc(g.package)}"
-        aria-label="${ctx.esc(g.title)}${g.is_running ? ", playing now" : ""}" aria-current="${on ? "true" : "false"}">
+        aria-label="${ctx.esc(g.title)}${g.is_running ? `, ${tr`playing now`}` : ""}" aria-current="${on ? "true" : "false"}">
         <img src="${ctx.esc(ctx.art(g, "icon"))}" alt="" draggable="false" decoding="async" loading="lazy"
           data-fallback>
         ${g.is_running ? `<b class="c-live" aria-hidden="true"></b>` : ""}${badge(ctx, g)}
@@ -136,7 +136,7 @@
   function hintsHtml() {
     return `
       <div class="c-hints" aria-hidden="true">
-        <span><b>A</b>Select</span><span><b>B</b>Back</span><span><b>Y</b>Search</span><span><b>LB</b><b>RB</b>Sections</span>
+        <span><b>A</b>${tr`Select`}</span><span><b>B</b>${tr`Back`}</span><span><b>Y</b>${tr`Search`}</span><span><b translate="no">LB</b><b translate="no">RB</b>${tr`Sections`}</span>
       </div>`;
   }
 
@@ -152,14 +152,14 @@
       <div class="c-show${g.is_running ? " c-hero-running" : ""}" style="${colours(g)}">
         <div class="c-art" aria-hidden="true">${artHtml(ctx, g)}</div>
         <div class="c-stage"><div class="c-copy" aria-live="polite">${copyHtml(ctx, g)}</div></div>
-        <section class="c-shelf" aria-label="Your library">
+        <section class="c-shelf" aria-label="${tr`Your library`}">
           <div class="c-shelf-head">
-            <h2>Your library <span>${ctx.games.length < ctx.state.installed.length ? `${ctx.games.length} of ${ctx.state.installed.length}` : ctx.state.installed.length}</span></h2>
+            <h2>${tr`Your library`} <span>${ctx.games.length < ctx.state.installed.length ? tr`${ctx.games.length} of ${ctx.state.installed.length}` : ctx.state.installed.length}</span></h2>
             <div class="c-shelf-tools">
-              <button type="button" class="c-arrow" data-shelf="-1" data-nav-key="tool-shelf:left" aria-label="Scroll the shelf left">${ctx.icon("chevron")}</button>
-              <button type="button" class="c-arrow" data-shelf="1" data-nav-key="tool-shelf:right" aria-label="Scroll the shelf right">${ctx.icon("chevron")}</button>
+              <button type="button" class="c-arrow" data-shelf="-1" data-nav-key="tool-shelf:left" aria-label="${tr`Scroll the shelf left`}">${ctx.icon("chevron")}</button>
+              <button type="button" class="c-arrow" data-shelf="1" data-nav-key="tool-shelf:right" aria-label="${tr`Scroll the shelf right`}">${ctx.icon("chevron")}</button>
               ${ctx.sortSelect()}
-              <button type="button" class="c-pill" data-nav-key="tool:updates" aria-label="Check for updates" onclick="checkForUpdates(true)">${ctx.icon("update")}<span>Check for updates</span></button>
+              <button type="button" class="c-pill" data-nav-key="tool:updates" aria-label="${tr`Check for updates`}" onclick="checkForUpdates(true)">${ctx.icon("update")}<span>${tr`Check for updates`}</span></button>
             </div>
           </div>
           <div class="c-row" role="list">${ctx.games.map(x => tileHtml(ctx, x, x.package === g.package)).join("")}</div>
@@ -257,12 +257,12 @@
       <div class="c-show c-empty">
         <div class="c-art" aria-hidden="true"></div>
         <div class="c-stage"><div class="c-copy">
-          <p class="c-eyebrow">Welcome to FrameLoad</p>
-          <h2 class="c-title" style="--c-scale:0.7">Your library is empty</h2>
-          <p class="c-lede">Install something from Browse, or a file you already have. Everything you install appears here and in your Steam library.</p>
+          <p class="c-eyebrow">${tr`Welcome to FrameLoad`}</p>
+          <h2 class="c-title" style="--c-scale:0.7">${tr`Your library is empty`}</h2>
+          <p class="c-lede">${tr`Install something from Browse, or a file you already have. Everything you install appears here and in your Steam library.`}</p>
           <div class="c-btns">
-            <button type="button" class="c-play" onclick="goToTab('catalog')">${ctx.icon("search")}Browse apps</button>
-            <button type="button" class="c-glass" onclick="goToTab('sideload')">${ctx.icon("download")}Install a file</button>
+            <button type="button" class="c-play" onclick="goToTab('catalog')">${ctx.icon("search")}${tr`Browse apps`}</button>
+            <button type="button" class="c-glass" onclick="goToTab('sideload')">${ctx.icon("download")}${tr`Install a file`}</button>
           </div>
         </div></div>
         ${hintsHtml()}
@@ -274,7 +274,7 @@
     const el = document.getElementById("c-clock");
     if (!el) return;
     const now = new Date();
-    el.textContent = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    el.textContent = now.toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
     el.setAttribute("datetime", now.toISOString());
   }
 
@@ -285,14 +285,14 @@
     if (!box) return;
     const act = ctx.activity.port || ctx.activity.move || ctx.activity.download;
     const pct = act ? (act.queued ? 0 : Math.round(act.percent)) : 0;
-    const label = act ? `${act.label}${act.queued ? ", waiting" : `, ${pct}%`}` : "";
+    const label = act ? `${act.label}, ${act.queued ? tr`waiting` : `${pct}%`}` : "";
     const dev = ctx.device;
     const shape = [!!act, dev.freeGb != null, dev.cpu != null, dev.ramUsedGb != null, dev.battery != null].join();
     if (box.dataset.shape !== shape || !box.firstElementChild) {
       box.dataset.shape = shape;
       box.innerHTML = `
         ${act ? `<button type="button" class="c-act" onclick="openActivity()"><span class="c-ring"></span><span data-f="act"></span></button>` : ""}
-        ${dev.freeGb == null ? "" : `<button type="button" class="c-stat c-free" onclick="openStorageTab()" title="Free space · open Storage">${ctx.icon("drive")}<span data-f="free"></span></button>`}
+        ${dev.freeGb == null ? "" : `<button type="button" class="c-stat c-free" onclick="openStorageTab()" title="${tr`Free space · open Storage`}">${ctx.icon("drive")}<span data-f="free"></span></button>`}
         ${dev.cpu == null ? "" : `<button type="button" class="c-stat" data-f="perf" onclick="openPerformanceCard()">${ctx.icon("cpu")}<span data-f="cpu"></span>${dev.ramUsedGb == null ? "" : `<span class="c-ram">${ctx.icon("memory")}<span data-f="ram"></span></span>`}</button>`}
         ${dev.battery == null ? "" : `<span class="c-bat">${ctx.icon("battery")}<span data-f="bat"></span></span>`}
         <time class="c-clock" id="c-clock"></time>`;
@@ -303,18 +303,18 @@
       button.title = label;
       button.setAttribute("aria-label", label);
       box.querySelector(".c-ring").style.setProperty("--p", act.queued ? 100 : pct);
-      set("act", act.queued ? "Waiting" : pct + "%");
+      set("act", act.queued ? tr`Waiting` : pct + "%");
     }
     if (dev.freeGb != null) set("free", `${Math.round(dev.freeGb)} GB`);
     if (dev.cpu != null) {
       set("cpu", `${dev.cpu}%`);
-      if (dev.ramUsedGb != null) set("ram", `${dev.ramUsedGb} GB`);
+      if (dev.ramUsedGb != null) set("ram", tn(`${dev.ramUsedGb} GB`));
       box.querySelector('[data-f="perf"]').title = `CPU ${dev.cpu}%` +
-        (dev.ramUsedGb == null ? "" : ` · RAM ${dev.ramUsedGb} of ${dev.ramTotalGb} GB used`);
+        (dev.ramTitle && ` · ${dev.ramTitle}`);
     }
     if (dev.battery != null) {
       set("bat", `${dev.battery}%`);
-      box.querySelector(".c-bat").title = `Battery${dev.plugged ? ", charging" : ""}`;
+      box.querySelector(".c-bat").title = dev.plugged ? tr`Battery, charging` : tr`Battery`;
     }
     clock();
   }

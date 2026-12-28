@@ -5558,28 +5558,34 @@ async function openAppLog() {
     return;
   }
   const unit = log.unit || {};
-  const findings = [];
+  const findings = [];  // copied: what Copy Log takes instead, a report is always English
   if (unit.ActiveState) {
-    const restarts = Number(unit.NRestarts || 0);
+    const restarts = Number(unit.NRestarts || 0), since = unit.ExecMainStartTimestamp;
+    const result = unit.Result || "unknown";
     findings.push({ severity: unit.Result && unit.Result !== "success" ? "warn" : "ok",
-      title: `FrameLoad's service is ${unit.ActiveState}${unit.ExecMainStartTimestamp ? `, running since ${unit.ExecMainStartTimestamp}` : ""}`,
-      advice: `Last result: ${unit.Result || "unknown"}${restarts ? `; systemd restarted it ${countOf(restarts, "time")}` : ""}.` });
+      title: since ? tr`FrameLoad's service is ${unit.ActiveState}, running since ${since}` : tr`FrameLoad's service is ${unit.ActiveState}`,
+      advice: !restarts ? tr`Last result: ${result}.` : restarts === 1 ? tr`Last result: ${result}; systemd restarted it 1 time.`
+        : tr`Last result: ${result}; systemd restarted it ${restarts} times.`,
+      copied: `FrameLoad's service is ${unit.ActiveState}${since ? `, running since ${since}` : ""}\n`
+        + `Last result: ${result}${restarts ? `; systemd restarted it ${restarts} time${restarts === 1 ? "" : "s"}` : ""}.` });
   }
   if ((log.oom || []).length) {
-    findings.push({ severity: "error", title: "The system ran out of memory and killed processes",
-      advice: log.oom.slice(-4).join("\n") });
+    const killed = log.oom.slice(-4).join("\n");
+    findings.push({ severity: "error", title: tr`The system ran out of memory and killed processes`, advice: killed,
+      copied: `The system ran out of memory and killed processes\n${killed}` });
   }
   if ((log.lifecycle || []).length) {
-    findings.push({ severity: "info", title: "Starts and stops of FrameLoad", advice: log.lifecycle.slice(-8).join("\n") });
+    const starts = log.lifecycle.slice(-8).join("\n");
+    findings.push({ severity: "info", title: tr`Starts and stops of FrameLoad`, advice: starts, copied: `Starts and stops of FrameLoad\n${starts}` });
   }
-  document.getElementById("log-modal-title").textContent = "FrameLoad Log";
+  document.getElementById("log-modal-title").textContent = tr`FrameLoad Log`;
   document.getElementById("log-findings").innerHTML = findings.map(f =>
     `<div class="log-finding ${escapeHtml(f.severity)}"><strong>${escapeHtml(f.title)}</strong><span style="white-space:pre-line;">${escapeHtml(f.advice)}</span></div>`).join("");
   const lines = document.getElementById("log-lines");
   const text = (log.lines || []).join("\n");
   lines.style.display = text ? "" : "none";
   lines.textContent = text;
-  state.logView = { pkg: "", source: "app", text: findings.map(f => `${f.title}\n${f.advice}`).join("\n\n") + "\n\n" + text, local: false };
+  state.logView = { pkg: "", source: "app", text: findings.map(f => f.copied).join("\n\n") + "\n\n" + text, local: false };
   setLogGameButtons(false);
   openDialog("log-modal", ".session-actions button");
 }
@@ -5639,20 +5645,20 @@ function copyWithSelection(text) {
 
 async function copyReport(button, text, fallbackEl) {
   if (!text) {
-    showToast("There is no log to copy yet.", "info");
+    showToast(tr`There is no log to copy yet.`, "info");
     return;
   }
   if (await copyText(text)) {
     if (button) {
       const label = button.dataset.label || button.textContent;  // a second press within 2 s keeps the real label
       button.dataset.label = label;
-      button.textContent = "Copied";
+      button.textContent = tr`Copied`;
       setTimeout(() => { button.textContent = label; }, 2000);
     }
-    showToast(`Copied the report (${Math.max(1, Math.round(text.length / 1024))} KB).`, "success");
+    showToast(tr`Copied the report (${Math.max(1, Math.round(text.length / 1024))} KB).`, "success");
     return;
   }
-  showToast("This browser blocked copying. Use Save Log.", "warning");
+  showToast(tr`This browser blocked copying. Use Save Log.`, "warning");
   if (fallbackEl) {  // selected, so the browser's own Copy works
     const range = document.createRange();
     range.selectNodeContents(fallbackEl);
@@ -5676,7 +5682,7 @@ async function saveReport(pkg, source, local) {
   }
   try {
     const res = await apiPost("/api/sessions/save", { package: pkg, source });
-    showToast(`Saved on the headset: Downloads/${res.name}`, "success");
+    showToast(tr`Saved on the headset: Downloads/${res.name}`, "success");
   } catch (e) {
     showToast(e.message, "error");
   }
@@ -5686,7 +5692,7 @@ async function saveReport(pkg, source, local) {
 state.sessions = { current: null, text: "", local: false, handled: new Set() };
 
 const SESSION_SEVERITY = { quit: "ok", stopped_player: "ok", closed_by_steam: "ok", stopped_frameload: "ok" };
-// Launch log findings that only say again what the cause already says.
+// Launch log findings that only say again what the cause already says: the server's own words, before ts().
 const SESSION_SAME_FINDING = { crashed: "The game crashed", gpu_hang: "The graphics processor hung" };
 
 // Alerts come with /api/system. One opens by itself only when no other dialog is open and no game runs,
@@ -5712,17 +5718,17 @@ function sessionMeta(rec) {
   if (rec.end) {
     const end = new Date(rec.end * 1000);
     const sameDay = end.toDateString() === new Date().toDateString();
-    const time = end.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    parts.push(`Ended ${sameDay ? `today at ${time}` : `${end.toLocaleDateString()} ${time}`}`);
+    const time = end.toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
+    parts.push(sameDay ? tr`Ended today at ${time}` : tr`Ended ${end.toLocaleDateString(LOCALE)} ${time}`);
   }
   if (rec.duration) {
     const minutes = Math.floor(rec.duration / 60);
-    parts.push(minutes ? `after ${minutes} min ${rec.duration % 60} s` : `after ${rec.duration} s`);
+    parts.push(minutes ? tr`after ${minutes} min ${rec.duration % 60} s` : tr`after ${rec.duration} s`);
   }
   const frames = rec.frames || {};
   if (frames.fps) parts.push(`${Math.round(frames.fps)} fps`);
   if (frames.last_frame_age !== null && frames.last_frame_age !== undefined && frames.last_frame_age > 8) {
-    parts.push(`last new picture ${frames.last_frame_age} s before the end`);
+    parts.push(tr`last new picture ${frames.last_frame_age} s before the end`);
   }
   return parts.join(" · ");
 }
@@ -5742,7 +5748,7 @@ async function openSessionDialog(pkg, options = {}) {
   }
   const rec = data.record;
   if (!rec) {
-    if (!options.auto) showToast("FrameLoad has no record of how this game's last session ended.", "info");
+    if (!options.auto) showToast(tr`FrameLoad has no record of how this game's last session ended.`, "info");
     return;
   }
   // Something opened, or a game started, meanwhile: the next poll offers it again.
@@ -5751,16 +5757,16 @@ async function openSessionDialog(pkg, options = {}) {
   state.sessions.current = rec;
   state.sessions.text = data.copy_text || "";
   state.sessions.local = !!data.client_local;
-  document.getElementById("session-title").textContent = rec.headline || "What Happened";
+  document.getElementById("session-title").textContent = ts(rec.headline) || tr`What Happened`;
   document.getElementById("session-meta").textContent = sessionMeta(rec);
   const cause = rec.cause ? [{ severity: SESSION_SEVERITY[rec.outcome] || "error", title: rec.cause, advice: rec.advice || "" }] : [];
   const others = (rec.findings || []).filter(f => (f.severity === "error" || f.severity === "warn")
     && f.title !== rec.cause && f.title !== SESSION_SAME_FINDING[rec.outcome]).slice(0, 3);
   document.getElementById("session-findings").innerHTML = cause.concat(others).map(f =>
-    `<div class="log-finding ${escapeHtml(f.severity)}"><strong>${escapeHtml(f.title)}</strong>${f.advice ? `<span>${escapeHtml(f.advice)}</span>` : ""}</div>`).join("");
+    `<div class="log-finding ${escapeHtml(f.severity)}"><strong>${escapeHtml(ts(f.title))}</strong>${f.advice ? `<span>${escapeHtml(ts(f.advice))}</span>` : ""}</div>`).join("");
   const excerpt = document.getElementById("session-excerpt");
-  excerpt.textContent = (data.excerpt || []).join("\n") || "The log of this session was not kept.";
-  document.getElementById("session-mute").textContent = rec.muted ? "Show Again for This Game" : "Don't Show for This Game";
+  excerpt.textContent = (data.excerpt || []).join("\n") || tr`The log of this session was not kept.`;
+  document.getElementById("session-mute").textContent = rec.muted ? tr`Show Again for This Game` : tr`Don't Show for This Game`;
   openDialog("session-modal", "#session-copy");  // the headline stays in view, also where Copy Log is below the fold
 }
 
@@ -5776,8 +5782,8 @@ async function closeSessionDialog(mute = null) {
   } catch (e) {
     /* shown again next time, at worst */
   }
-  if (mute === true) showToast(`FrameLoad will not open this by itself for ${rec.title} again. Its page still has What Happened.`, "info");
-  if (mute === false) showToast(`FrameLoad will tell you again when ${rec.title} crashes or is stopped.`, "info");
+  if (mute === true) showToast(tr`FrameLoad will not open this by itself for ${rec.title} again. Its page still has What Happened.`, "info");
+  if (mute === false) showToast(tr`FrameLoad will tell you again when ${rec.title} crashes or is stopped.`, "info");
 }
 
 function toggleSessionMute() {
@@ -5813,7 +5819,7 @@ function renderGithubReports(info) {
   renderGithubButtons();
   const badge = document.getElementById("github-reports-badge");
   if (badge) {
-    badge.textContent = info.configured ? `On · token ${info.hint}` : "Off";
+    badge.textContent = info.configured ? tr`On · token ${info.hint}` : tr`Off`;
     badge.classList.toggle("badge-on", !!info.configured);
   }
   const repo = document.getElementById("github-repo");
@@ -5823,6 +5829,8 @@ function renderGithubReports(info) {
 }
 
 // --- Compatibility list (manager/compat_reports.py) ---
+const COMPAT_RATINGS = { working: tr`working`, partial: tr`partial`, broken: tr`broken` };  // what a session was rated
+
 function renderCompatList(info) {
   const show = document.getElementById("compat-show-check");
   const share = document.getElementById("compat-share-check");
@@ -5832,13 +5840,13 @@ function renderCompatList(info) {
   if (show) show.checked = !!info.show;
   if (recommended) recommended.checked = info.recommended !== false;
   if (share) share.checked = !!info.share;
-  if (badge) badge.textContent = info.share ? "Sharing" : info.show ? "Showing" : "Off";
+  if (badge) badge.textContent = info.share ? tr`Sharing` : info.show ? tr`Showing` : tr`Off`;
   if (status) {
     const last = info.last_report;
     status.textContent = last
-      ? (last.error ? `Last report (${last.package}) could not be sent: ${last.error}`
-                    : `Last report sent ${timeAgo(last.time)}: ${last.package} rated ${last.rating}.`)
-      : info.list_updated ? `List updated ${timeAgo(info.list_updated)}.` : "";
+      ? (last.error ? tr`Last report (${last.package}) could not be sent: ${ts(last.error)}`
+                    : tr`Last report sent ${timeAgo(last.time)}: ${last.package} rated ${COMPAT_RATINGS[last.rating] || last.rating}.`)
+      : info.list_updated ? tr`List updated ${timeAgo(info.list_updated)}.` : "";
   }
 }
 
@@ -5865,10 +5873,17 @@ async function saveCompatList() {
   }
 }
 
+// The list's own words, for its translation only: they come from the website (website/app/bootstrap.php STATUSES,
+// status.php settings_text) and stand in no other file of FrameLoad's. ts() finds them.
+const COMPAT_WORDS = [tr`Working`, tr`Partial`, tr`Not working`, tr`Untested`, tr`Foveated rendering: Off`, tr`Graphics driver: direct to memory`,
+  tr`Graphics driver: no concurrent binning`, tr`Graphics driver: no depth pre-pass`, tr`Graphics driver: no compressed images`,
+  tr`Graphics driver: flush after every pass`, tr`Resolution ${1}x`, tr`FrameLoad ${1} or newer`];
+
+// The label is in the page's language already, the note is somebody's text.
 function communityStatus(game) {
   const c = game && game.community;
   if (!c || !["working", "partial", "broken"].includes(c.status)) return null;
-  return { status: c.status, label: c.label || c.status, note: c.note || "Compatibility list" };
+  return { status: c.status, label: ts(c.label || c.status), note: c.note || tr`Compatibility list` };
 }
 
 // What players report about a game (the community list), on its page.
@@ -5879,17 +5894,17 @@ function renderCommunityNotice(el, community) {
     el.innerHTML = "";
     return;
   }
-  const tips = (community.settings_text || []).map(t => `<li>${escapeHtml(t)}</li>`).join("");
-  const reports = (community.version ? ` for version ${community.version}` : "")
-    + (community.reports ? ` · ${community.reports} report${community.reports === 1 ? "" : "s"}`
-      : community.status === "untested" ? "" : " · team test");
+  const tips = (community.settings_text || []).map(t => `<li>${escapeHtml(ts(t))}</li>`).join("");
+  const label = ts(community.label || community.status);
+  const verdict = community.version ? tr`Compatibility list: ${label} for version ${community.version}` : tr`Compatibility list: ${label}`;
+  const basis = community.reports ? countOf(community.reports, "report") : community.status === "untested" ? "" : tr`team test`;
   el.className = `compat-notice community-${escapeHtml(community.status)}`;
   // Only the site's own address is linked, whatever the cached list says.
   const url = typeof community.url === "string" && community.url.startsWith("https://frameload.crypto90.de/") ? community.url : "";
-  el.innerHTML = `<div class="compat-title">Compatibility list: ${escapeHtml(community.label || community.status)}${escapeHtml(reports)}</div>
+  el.innerHTML = `<div class="compat-title">${escapeHtml(basis ? `${verdict} · ${basis}` : verdict)}</div>
     ${community.note ? `<p style="margin:6px 0 0;">${escapeHtml(community.note)}</p>` : ""}
     ${tips ? `<ul>${tips}</ul>` : ""}
-    ${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener" style="display:inline-block; margin-top:8px; color:var(--accent-cyan);">Open on frameload.crypto90.de</a>` : ""}`;
+    ${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener" style="display:inline-block; margin-top:8px; color:var(--accent-cyan);">${tr`Open on frameload.crypto90.de`}</a>` : ""}`;
   el.style.display = "block";
 }
 
@@ -5917,18 +5932,18 @@ async function saveGithubReports() {
     const res = await apiPost("/api/reports/github/settings", body);
     if (token) token.value = "";
     renderGithubReports(res);
-    githubStatus(res.configured ? `Saved. Reports go to ${res.repo}. Press Test to check the token.` : `Saved. Add a token to send reports to ${res.repo}.`, "ok");
+    githubStatus(res.configured ? tr`Saved. Reports go to ${res.repo}. Press Test to check the token.` : tr`Saved. Add a token to send reports to ${res.repo}.`, "ok");
   } catch (e) {
     githubStatus(e.message, "error");
   }
 }
 
 async function checkGithubReports() {
-  githubStatus("Asking GitHub...");
+  githubStatus(tr`Asking GitHub...`);
   try {
     const res = await apiPost("/api/reports/github/check");
     renderGithubReports(res);
-    githubStatus(`${res.message} The first report shows whether the token may create issues.`, "ok");
+    githubStatus(`${ts(res.message)} ${tr`The first report shows whether the token may create issues.`}`, "ok");
   } catch (e) {
     if (e.status === 200) renderGithubReports(e.data);
     githubStatus(e.message, "error");
@@ -5936,12 +5951,12 @@ async function checkGithubReports() {
 }
 
 async function removeGithubToken() {
-  const yes = await confirmDialog("Remove the GitHub Token?", "Send to GitHub disappears until you add a token again. The token itself stays valid on GitHub until you delete it there.",
-    { yes: "Remove", no: "Keep", danger: true });
+  const yes = await confirmDialog(tr`Remove the GitHub Token?`, tr`Send to GitHub disappears until you add a token again. The token itself stays valid on GitHub until you delete it there.`,
+    { yes: tr`Remove`, no: tr`Keep`, danger: true });
   if (!yes) return;
   try {
     renderGithubReports(await apiPost("/api/reports/github/settings", { clear: true }));
-    githubStatus("The token is removed from this headset.", "ok");
+    githubStatus(tr`The token is removed from this headset.`, "ok");
   } catch (e) {
     githubStatus(e.message, "error");
   }
@@ -5966,36 +5981,37 @@ function askGithub(pkg, source) {
 async function sendToGithub(pkg, source, local, changed = "") {
   if (!pkg) return;
   const report = state.githubReport = { pkg, source, local };
-  drawGithubDialog([{ title: "Asking GitHub...", advice: "FrameLoad looks for an open issue about the same problem. Nothing is sent yet." }], report);
+  drawGithubDialog([{ title: tr`Asking GitHub...`, advice: tr`FrameLoad looks for an open issue about the same problem. Nothing is sent yet.` }], report);
   let facts;
   try {
     Object.assign(report, await askGithub(pkg, source));
     facts = githubFacts(report);
   } catch (e) {
-    facts = [{ severity: "error", title: "The report cannot be sent", advice: e.message }];
+    facts = [{ severity: "error", title: tr`The report cannot be sent`, advice: e.message }];
   }
   if (state.githubReport !== report) return;  // closed meanwhile
   report.asked = true;
-  if (changed) facts.unshift({ severity: "warn", title: changed, advice: report.id ? "Below is what would be sent now. Look through it again." : "" });
+  if (changed) facts.unshift({ severity: "warn", title: changed, advice: report.id ? tr`Below is what would be sent now. Look through it again.` : "" });
   drawGithubDialog(facts, report);
 }
 
 function githubFacts(report) {
-  const issue = `issue #${report.number}`;
+  const { number, repo } = report;
   if (report.already) {
-    return [{ severity: "ok", title: "Already sent",
-      advice: `This session was already sent as ${report.comment ? `a comment on ${issue}` : issue} in ${report.repo}. There is nothing to send.` }];
+    return [{ severity: "ok", title: tr`Already sent`,
+      advice: report.comment ? tr`This session was already sent as a comment on issue #${number} in ${repo}. There is nothing to send.`
+        : tr`This session was already sent as issue #${number} in ${repo}. There is nothing to send.` }];
   }
   return [{
-    severity: report.public === false ? "ok" : "warn", title: `It goes to ${report.repo}`,
-    advice: report.public ? "This repository is public: anybody can read what you send."
-      : report.public === false ? "This repository is private: only people with access to it can read what you send."
-      : "FrameLoad could not find out who can read this repository. It may be public, and then anybody can read what you send.",
+    severity: report.public === false ? "ok" : "warn", title: tr`It goes to ${repo}`,
+    advice: report.public ? tr`This repository is public: anybody can read what you send.`
+      : report.public === false ? tr`This repository is private: only people with access to it can read what you send.`
+      : tr`FrameLoad could not find out who can read this repository. It may be public, and then anybody can read what you send.`,
   }, report.comment ? {
-    title: `It becomes a comment on ${issue}`, advice: "That issue is open and about the same problem.",
+    title: tr`It becomes a comment on issue #${number}`, advice: tr`That issue is open and about the same problem.`,
   } : {
-    title: "It becomes a new issue",
-    advice: `${report.again_of ? `Issue #${report.again_of} about the same problem is closed.` : "FrameLoad found no open issue about the same problem."} Labels: ${report.labels.join(", ")}.`,
+    title: tr`It becomes a new issue`,
+    advice: `${report.again_of ? tr`Issue #${report.again_of} about the same problem is closed.` : tr`FrameLoad found no open issue about the same problem.`} ${tr`Labels: ${report.labels.join(", ")}.`}`,
   }];
 }
 
@@ -6011,8 +6027,8 @@ function drawGithubDialog(facts, report) {
   const post = document.getElementById("github-post");
   post.hidden = !report.id;
   post.disabled = false;
-  post.textContent = "Send";
-  document.getElementById("github-cancel").textContent = report.id || !report.asked ? "Don't Send" : "Close";
+  post.textContent = tr`Send`;
+  document.getElementById("github-cancel").textContent = report.id || !report.asked ? tr`Don't Send` : tr`Close`;
   openDialog("github-modal", "#github-cancel");  // Send publishes something: never where the focus is
   document.querySelector("#github-modal .modal-content").scrollTop = 0;
 }
@@ -6029,8 +6045,8 @@ async function postGithubReport() {
   const cancel = document.getElementById("github-cancel");
   openDialog("github-modal", cancel);  // Send is switched off now
   post.disabled = true;
-  post.textContent = "Sending...";
-  cancel.textContent = "Close";
+  post.textContent = tr`Sending...`;
+  cancel.textContent = tr`Close`;
   let res;
   try {
     res = await apiPost("/api/reports/github/send", { id: report.id });
@@ -6040,14 +6056,14 @@ async function postGithubReport() {
   const open = state.githubReport === report;  // closed meanwhile: a message says how it went
   if (res.success) {
     if (open) closeGithubDialog();
-    if (res.already) showToast(`This session was already sent: issue #${res.number} in ${res.repo}.`, "info");
-    else showToast(res.comment ? `Added to issue #${res.number} in ${res.repo}.` : `Sent as issue #${res.number} in ${res.repo}.`, "success");
+    if (res.already) showToast(tr`This session was already sent: issue #${res.number} in ${res.repo}.`, "info");
+    else showToast(res.comment ? tr`Added to issue #${res.number} in ${res.repo}.` : tr`Sent as issue #${res.number} in ${res.repo}.`, "success");
   } else if (!open) {
     showToast(res.error, "error");
   } else if (res.look_again) {
     sendToGithub(report.pkg, report.source, report.local, res.error);
   } else {
-    drawGithubDialog([{ severity: "error", title: "Sending did not work", advice: res.error }, ...githubFacts(report)], report);
+    drawGithubDialog([{ severity: "error", title: tr`Sending did not work`, advice: res.error }, ...githubFacts(report)], report);
   }
 }
 
@@ -6082,7 +6098,7 @@ function offerPendingLink(links) {
   if (!next) return;
   state.link.current = next;
   document.getElementById("link-title").textContent = next.title;
-  document.getElementById("link-source").textContent = next.kind === "download" ? `From ${next.host}: ${next.url}` : `File on this headset: ${next.path}`;
+  document.getElementById("link-source").textContent = next.kind === "download" ? tr`From ${next.host}: ${next.url}` : tr`File on this headset: ${next.path}`;
   openDialog("link-modal", ".btn-secondary");  // it opens by itself: a press meant for something else must not install
 }
 
@@ -6101,13 +6117,13 @@ async function answerLink(install) {
         state.porting.jobId = port.job.id;
         openPortingModal();
         showToast(port.reason === "setting_up"
-          ? "Installed. Getting the porting tools first (one time), then porting it..."
-          : port.reason === "merging" ? "Making one app of its parts. It is installed when that is done."
-          : "Installed. Porting it for the Steam Frame now...", "info");
+          ? tr`Installed. Getting the porting tools first (one time), then porting it...`
+          : port.reason === "merging" ? tr`Making one app of its parts. It is installed when that is done.`
+          : tr`Installed. Porting it for the Steam Frame now...`, "info");
       } else if (port.needed) {
-        showToast("Installed. It needs porting before it starts: open it in the library and press Port & Play.", "warning");
+        showToast(tr`Installed. It needs porting before it starts: open it in the library and press Port & Play.`, "warning");
       } else {
-        showToast(res.action === "sideload" ? "Installed." : "Download started.", "success");
+        showToast(res.action === "sideload" ? tr`Installed.` : tr`Download started.`, "success");
       }
       loadInstalled();
       loadSteamStatus();
@@ -6130,8 +6146,8 @@ function confirmDialog(title, text = "", options = {}) {
   const body = document.getElementById("confirm-text");
   body.textContent = text;
   body.style.display = text ? "" : "none";
-  yes.textContent = options.yes || "OK";
-  no.textContent = options.no || "Cancel";
+  yes.textContent = options.yes || tr`OK`;
+  no.textContent = options.no || tr`Cancel`;
   yes.className = options.danger ? "btn-danger" : "btn-primary";
   return new Promise(resolve => {
     const finish = (answer) => {
@@ -6184,21 +6200,21 @@ function renderControllerTest() {
   const out = document.getElementById("input-test-output");
   if (!out || !window.FrameLoadInput) return;
   const snap = window.FrameLoadInput.snapshot();
-  const ago = (event) => `${Math.max(0, (Date.now() - event.time) / 1000).toFixed(1)}s ago`;
+  const ago = (event) => tr`${Math.max(0, (Date.now() - event.time) / 1000).toFixed(1)}s ago`;
   const row = (name, value) => `<div class="input-test-row"><span>${name}</span><span>${value}</span></div>`;
   const rows = [];
   if (!snap.gamepads.length) {
-    rows.push(`<p class="tuning-micro-note">No controller is reporting as a gamepad yet. Press any button on a controller: a browser only shows a gamepad after its first button press. If none appears, the headset sends pointer and scroll input only; the arrows at the right edge of the window scroll in that case.</p>`);
+    rows.push(`<p class="tuning-micro-note">${tr`No controller is reporting as a gamepad yet. Press any button on a controller: a browser only shows a gamepad after its first button press. If none appears, the headset sends pointer and scroll input only; the arrows at the right edge of the window scroll in that case.`}</p>`);
   }
   snap.gamepads.forEach((pad, i) => {
-    rows.push(row(`Gamepad ${i + 1}`, `${escapeHtml(pad.id)} (${escapeHtml(pad.mapping)}${pad.hand ? ", " + escapeHtml(pad.hand) : ""})`));
-    rows.push(row("Sticks / axes", pad.axes.map(a => `<code class="${Math.abs(a) > 0.2 ? "on" : ""}">${a.toFixed(2)}</code>`).join(" ") || "none"));
-    rows.push(row("Buttons held", pad.pressed.length ? pad.pressed.map(b => `<code class="on">${b}</code>`).join(" ") : "none"));
+    rows.push(row(tr`Gamepad ${i + 1}`, `${escapeHtml(pad.id)} (${escapeHtml(pad.mapping)}${pad.hand ? ", " + escapeHtml(pad.hand) : ""})`));
+    rows.push(row(tr`Sticks / axes`, pad.axes.map(a => `<code class="${Math.abs(a) > 0.2 ? "on" : ""}">${a.toFixed(2)}</code>`).join(" ") || tr`none`));
+    rows.push(row(tr`Buttons held`, pad.pressed.length ? pad.pressed.map(b => `<code class="on">${b}</code>`).join(" ") : tr`none`));
   });
   const last = snap.last;
-  rows.push(row("Last scroll", last.wheel ? `x ${last.wheel.deltaX}, y ${last.wheel.deltaY} (${ago(last.wheel)})` : "none yet"));
-  rows.push(row("Last key", last.key ? `${escapeHtml(last.key.key)} (${ago(last.key)})` : "none yet"));
-  rows.push(row("Last pointer press", last.pointer ? `${escapeHtml(last.pointer.type)} (${ago(last.pointer)})` : "none yet"));
+  rows.push(row(tr`Last scroll`, last.wheel ? `x ${last.wheel.deltaX}, y ${last.wheel.deltaY} (${ago(last.wheel)})` : tr`none yet`));
+  rows.push(row(tr`Last key`, last.key ? `${escapeHtml(last.key.key)} (${ago(last.key)})` : tr`none yet`));
+  rows.push(row(tr`Last pointer press`, last.pointer ? `${escapeHtml(last.pointer.type)} (${ago(last.pointer)})` : tr`none yet`));
   out.innerHTML = rows.join("");
 }
 
@@ -6208,8 +6224,8 @@ function stopControllerTest() {
   state.inputTest.timer = null;
   const btn = document.getElementById("btn-input-test");
   const badge = document.getElementById("input-test-badge");
-  if (btn) btn.textContent = "Start Test";
-  if (badge) { badge.textContent = "Off"; badge.style.color = "var(--text-muted)"; }
+  if (btn) btn.textContent = tr`Start Test`;
+  if (badge) { badge.textContent = tr`Off`; badge.style.color = "var(--text-muted)"; }
 }
 
 function toggleControllerTest() {
@@ -6218,8 +6234,8 @@ function toggleControllerTest() {
   const btn = document.getElementById("btn-input-test");
   const badge = document.getElementById("input-test-badge");
   if (out) out.style.display = "";
-  if (btn) btn.textContent = "Stop Test";
-  if (badge) { badge.textContent = "Live"; badge.style.color = "var(--accent-emerald)"; }
+  if (btn) btn.textContent = tr`Stop Test`;
+  if (badge) { badge.textContent = tr`Live`; badge.style.color = "var(--accent-emerald)"; }
   renderControllerTest();
   state.inputTest.timer = setInterval(renderControllerTest, 150);
 }
@@ -6238,7 +6254,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
 // --- Install location: asked like Steam does, but only when there is a real choice ---
 function driveIcon(dev) {
-  return dev.device_type === "microsd" ? "microSD" : dev.device_type === "usb" ? "USB" : "Internal";
+  return dev.device_type === "microsd" ? tr`microSD` : dev.device_type === "usb" ? "USB" : tr`Internal`;
 }
 
 // Resolves a drive id, undefined when there is nothing to choose (the server's default applies),
@@ -6252,22 +6268,23 @@ async function chooseInstallDrive(title, sizeBytes) {
   }
   const need = Number(sizeBytes) || 0;
   const drives = devices.map(d => ({ ...d,
-    unusable: d.supports_lepton === false ? `Cannot hold games (${d.filesystem || "unsupported format"})`
-      : need && d.free_bytes <= need * 1.1 ? "Not enough free space" : "" }));
+    unusable: d.supports_lepton === false ? (d.filesystem ? tr`Cannot hold games (${d.filesystem})` : tr`Cannot hold games (unsupported format)`)
+      : need && d.free_bytes <= need * 1.1 ? tr`Not enough free space` : "" }));
   const usable = drives.filter(d => !d.unusable);
   if (drives.length && !usable.length) {
     const full = drives.filter(d => d.supports_lepton !== false);
     showToast(full.length
-      ? `Not enough free space for ${title}. It needs about ${formatBytes(need * 1.1)}; ${full.map(d => `${d.name} has ${d.free_formatted} free`).join(", ")}.`
-      : `No connected drive can hold games: ${drives.map(d => `${d.name}, ${d.unusable.toLowerCase()}`).join("; ")}.`, "error");
+      ? tr`Not enough free space for ${title}. It needs about ${formatBytes(need * 1.1)}; ${full.map(d => tr`${ts(d.name)} has ${d.free_formatted} free`).join(", ")}.`
+      : tr`No connected drive can hold games: ${drives.map(d => (d.filesystem ? tr`${ts(d.name)}, cannot hold games (${d.filesystem.toLowerCase()})`
+        : tr`${ts(d.name)}, cannot hold games (unsupported format)`)).join("; ")}.`, "error");
     return null;
   }
   if (usable.length <= 1) return usable.length ? usable[0].id : undefined;
   return pickDrive({
-    title: `Install ${title}`,
-    note: need ? `Needs about ${formatBytes(need * 1.1)} including room to unpack.` : "Choose where to install it.",
-    okLabel: "Install",
-    listLabel: "Install location",
+    title: tr`Install ${title}`,
+    note: need ? tr`Needs about ${formatBytes(need * 1.1)} including room to unpack.` : tr`Choose where to install it.`,
+    okLabel: tr`Install`,
+    listLabel: tr`Install location`,
     drives,
     offerDefault: true,
   });
@@ -6276,7 +6293,7 @@ window.chooseInstallDrive = chooseInstallDrive;
 
 // The drive dialog (#install-drive-modal), for installing and for moving a game. Each drive carries
 // `unusable`: why it cannot be picked, empty when it can. Resolves the chosen drive id, or null
-// when the player cancelled.
+// when the player cancelled. What it is given is shown as it is, in the page's language already.
 function pickDrive({ title, note, okLabel, listLabel, drives, offerDefault }) {
   const modal = document.getElementById("install-drive-modal");
   if (!modal) return Promise.resolve(null);
@@ -6301,9 +6318,9 @@ function pickDrive({ title, note, okLabel, listLabel, drives, offerDefault }) {
               aria-checked="${dev.id === chosen}" data-drive="${escapeHtml(dev.id)}" ${dev.unusable ? "disabled" : ""}>
         <span class="drive-choice-kind">${driveIcon(dev)}</span>
         <span class="drive-choice-main">
-          <span class="drive-choice-name">${escapeHtml(dev.name)}${dev.is_default ? ' <span class="drive-choice-default">Default</span>' : ""}</span>
+          <span class="drive-choice-name">${escapeHtml(ts(dev.name))}${dev.is_default ? ` <span class="drive-choice-default">${tr`Default`}</span>` : ""}</span>
           <span class="drive-choice-bar"><span style="width:${used}%"></span></span>
-          <span class="drive-choice-free">${escapeHtml(dev.unusable) || `${escapeHtml(dev.free_formatted)} free of ${escapeHtml(dev.total_formatted)}`}</span>
+          <span class="drive-choice-free">${escapeHtml(dev.unusable) || escapeHtml(tr`${dev.free_formatted} free of ${dev.total_formatted}`)}</span>
         </span>
       </button>`;
   }).join("");
@@ -6328,7 +6345,7 @@ function pickDrive({ title, note, okLabel, listLabel, drives, offerDefault }) {
         try {
           await apiPost("/api/storage/default", { device_id: answer });
         } catch (e) {
-          showToast(`The install goes on, but your default drive was not changed. ${e.message}`, "warning");
+          showToast(tr`The install goes on, but your default drive was not changed. ${e.message}`, "warning");
         }
       }
       resolve(answer);
@@ -6346,14 +6363,17 @@ function formatBytes(bytes) {
   let value = Number(bytes) || 0;
   let i = 0;
   while (value >= 1024 && i < units.length - 1) { value /= 1024; i++; }
-  return `${value.toFixed(value >= 10 || i === 0 ? 0 : 1)} ${units[i]}`;
+  return tn(`${value.toFixed(value >= 10 || i === 0 ? 0 : 1)} ${units[i]}`);
 }
 
 // === Performance: CPU, memory, temperatures ===
 state.perf = { history: [] };
 
+// A number whose unit does not follow at once ("5.1/15 GB"), which tn() and tr() leave alone.
+const figure = (n) => (COMMA ? String(n).replace(".", ",") : String(n));
+
 function gb(bytes) {
-  return (bytes / 1024 ** 3).toFixed(bytes >= 10 * 1024 ** 3 ? 0 : 1);
+  return figure((bytes / 1024 ** 3).toFixed(bytes >= 10 * 1024 ** 3 ? 0 : 1));
 }
 
 function sparkline(values, max = 100) {
@@ -6385,7 +6405,7 @@ function renderPerf(snap) {
   const body = document.getElementById("perf-body");
   if (!body) return;
   if (!hasData) {
-    body.innerHTML = `<p class="tuning-micro-note">This system does not report CPU and memory use.</p>`;
+    body.innerHTML = `<p class="tuning-micro-note">${tr`This system does not report CPU and memory use.`}</p>`;
     return;
   }
   state.perf.last = snap;
@@ -6394,21 +6414,22 @@ function renderPerf(snap) {
   state.perf.history.push({ cpu: snap.cpu_percent, mem: memPct });
   state.perf.history = state.perf.history.slice(-60);
   const rows = [
-    meter("CPU", snap.cpu_percent, `${Math.round(snap.cpu_percent)}% of ${snap.cores} cores`, state.perf.history.map(h => h.cpu)),
-    meter("Memory", memPct, `${gb(mem.used)} of ${gb(mem.total)} GB`, state.perf.history.map(h => h.mem)),
+    meter("CPU", snap.cpu_percent, tr`${Math.round(snap.cpu_percent)}% of ${snap.cores} cores`, state.perf.history.map(h => h.cpu)),
+    meter(tr`Memory`, memPct, tr`${gb(mem.used)} of ${gb(mem.total)} GB`, state.perf.history.map(h => h.mem)),
   ];
-  if (mem.swap_total) rows.push(meter("Swap", mem.swap_used / mem.swap_total * 100, `${gb(mem.swap_used)} of ${gb(mem.swap_total)} GB`));
+  if (mem.swap_total) rows.push(meter(tr`Swap`, mem.swap_used / mem.swap_total * 100, tr`${gb(mem.swap_used)} of ${gb(mem.swap_total)} GB`));
   if (snap.gpu && snap.gpu.mhz) {
     rows.push(snap.gpu.busy !== undefined
-      ? meter("GPU", snap.gpu.busy, `${snap.gpu.busy}% at ${snap.gpu.mhz} MHz`)
-      : meter("GPU clock", snap.gpu.max_mhz ? snap.gpu.mhz / snap.gpu.max_mhz * 100 : 0, `${snap.gpu.mhz} of ${snap.gpu.max_mhz} MHz`));
+      ? meter("GPU", snap.gpu.busy, tr`${snap.gpu.busy}% at ${snap.gpu.mhz} MHz`)
+      : meter(tr`GPU clock`, snap.gpu.max_mhz ? snap.gpu.mhz / snap.gpu.max_mhz * 100 : 0, tr`${snap.gpu.mhz} of ${snap.gpu.max_mhz} MHz`));
   }
   const temps = snap.temps || {};
-  const names = { cpu: "CPU", gpu: "GPU", memory: "Memory", battery: "Battery" };
+  const names = { cpu: "CPU", gpu: "GPU", memory: tr`Memory`, battery: tr`Battery` };
   const chips = Object.keys(names).filter(k => temps[k] !== undefined)
     .map(k => `<span class="temp-chip ${temps[k] >= 85 ? "hot" : temps[k] >= 70 ? "warm" : ""}">${names[k]} ${Math.round(temps[k])}°C</span>`).join("");
   const pressure = snap.pressure && snap.pressure.some !== undefined
-    ? `<p class="tuning-micro-note">Waiting for memory: ${snap.pressure.some.toFixed(1)}% of the last 10 s${snap.pressure.full >= 5 ? " (the headset is short of memory)" : ""}.</p>` : "";
+    ? `<p class="tuning-micro-note">${snap.pressure.full >= 5 ? tr`Waiting for memory: ${snap.pressure.some.toFixed(1)}% of the last 10 s (the headset is short of memory).`
+      : tr`Waiting for memory: ${snap.pressure.some.toFixed(1)}% of the last 10 s.`}</p>` : "";
   body.innerHTML = rows.join("") + (chips ? `<div class="temp-row">${chips}</div>` : "") + pressure;
 }
 
@@ -6447,24 +6468,24 @@ function noteGuardEvent(event) {
   state.guard.seen = event.id;
   refreshRunningGames();
   const type = event.kind === "info" ? "info" : event.kind === "memory" ? "error" : "warning";
-  showToast(`${event.title || event.package} ${event.message}`, type);
+  showToast(`${event.title || event.package} ${ts(event.message)}`, type);
 }
 
 // One running game in the Freeze Guard card: what the guard sees of it right now.
 function guardGameText(g) {
   const parts = [];
-  if (g.state === "paused" && g.paused) parts.push(`waiting: ${g.paused}`);
+  if (g.state === "paused" && g.paused) parts.push(tr`waiting: ${ts(g.paused)}`);
   if (!g.vr) {
-    parts.push("2D app: not judged by its picture");
+    parts.push(tr`2D app: not judged by its picture`);
   } else if (g.framebridge) {
-    parts.push(g.fps ? `${Math.round(g.fps)} fps` : "no frames yet");
-    if (g.frame_age !== null && g.frame_age > 8) parts.push(`no new frame for ${g.frame_age} s`);
+    parts.push(g.fps ? `${Math.round(g.fps)} fps` : tr`no frames yet`);
+    if (g.frame_age !== null && g.frame_age > 8) parts.push(tr`no new frame for ${g.frame_age} s`);
   } else {
-    parts.push(g.state === "loading" ? "FrameLoad cannot see this game's frames, waiting for it to draw"
-      : "FrameLoad cannot see this game's frames, judged by its graphics work");
+    parts.push(g.state === "loading" ? tr`FrameLoad cannot see this game's frames, waiting for it to draw`
+      : tr`FrameLoad cannot see this game's frames, judged by its graphics work`);
   }
-  if (g.vr && g.gpu !== null && g.gpu !== undefined) parts.push(`graphics ${g.gpu}%`);
-  if (g.memory_limit) parts.push(g.memory_limit === "applied" ? "memory limited" : `limit not set: ${g.memory_limit}`);
+  if (g.vr && g.gpu !== null && g.gpu !== undefined) parts.push(tr`graphics ${g.gpu}%`);
+  if (g.memory_limit) parts.push(g.memory_limit === "applied" ? tr`memory limited` : tr`limit not set: ${g.memory_limit}`);
   return parts.join(" · ");
 }
 
@@ -6480,18 +6501,18 @@ async function loadGuard() {
     document.getElementById("guard-frozen-seconds").value = String(cfg.frozen_seconds);
     document.getElementById("guard-report").checked = cfg.report_crashes;
     const anything = cfg.enabled || cfg.memory_limit || cfg.stop_frozen;
-    badge.textContent = !st.running ? "Not on this system" : anything ? "Watching" : "Reporting only";
+    badge.textContent = !st.running ? tr`Not on this system` : anything ? tr`Watching` : tr`Reporting only`;
     badge.style.color = anything && st.running ? "var(--accent-emerald)" : "var(--text-muted)";
     const games = document.getElementById("guard-games");
     games.innerHTML = (st.games || []).map(g => {
-      const label = g.state === "paused" ? "WAIT" : g.state === "silent" ? "STILL" : "RUN";
+      const label = g.state === "paused" ? tr`WAIT` : g.state === "silent" ? tr`STILL` : tr`RUN`;
       return `<div class="doctor-row"><span class="doctor-state ${g.state === "silent" ? "warn" : "ok"}">${label}</span><span><strong>${escapeHtml(g.title)}</strong> · ${escapeHtml(guardGameText(g))}</span></div>`;
     }).join("");
     const events = document.getElementById("guard-events");
     events.innerHTML = (st.events || []).slice().reverse().slice(0, 4).map(e =>
-      `<div class="log-finding ${e.kind === "memory" ? "error" : e.kind === "info" ? "ok" : "warn"}"><strong>${escapeHtml(e.title || e.package)} · ${escapeHtml(timeAgo(e.time))}</strong><span>${escapeHtml(e.message)}</span></div>`).join("");
+      `<div class="log-finding ${e.kind === "memory" ? "error" : e.kind === "info" ? "ok" : "warn"}"><strong>${escapeHtml(e.title || e.package)} · ${escapeHtml(timeAgo(e.time))}</strong><span>${escapeHtml(ts(e.message))}</span></div>`).join("");
   } catch (e) {
-    badge.textContent = "Unavailable";
+    badge.textContent = tr`Unavailable`;
   }
 }
 
@@ -6504,7 +6525,7 @@ async function saveGuardSettings() {
       frozen_seconds: Number(document.getElementById("guard-frozen-seconds").value) || 30,
       report_crashes: document.getElementById("guard-report").checked,
     });
-    showToast("Freeze guard settings saved.", "success");
+    showToast(tr`Freeze guard settings saved.`, "success");
   } catch (e) {
     showToast(e.message, "error");
   }
@@ -6521,15 +6542,15 @@ function renderKeepAwake(st) {
   document.getElementById("awake-off").style.display = st.manual ? "" : "none";
   if (window.gamepadNav) window.gamepadNav.updateFocusables();  // Allow Sleep goes when it was pressed
   if (!st.available) {
-    badge.textContent = "Not available";
-    text.textContent = "This system has no sleep inhibitor (systemd-inhibit), so FrameLoad cannot keep it awake.";
+    badge.textContent = tr`Not available`;
+    text.textContent = tr`This system has no sleep inhibitor (systemd-inhibit), so FrameLoad cannot keep it awake.`;
     return;
   }
-  badge.textContent = st.held ? "Awake" : "Sleep allowed";
+  badge.textContent = st.held ? tr`Awake` : tr`Sleep allowed`;
   badge.style.color = st.held ? "var(--accent-emerald)" : "var(--text-muted)";
-  text.textContent = st.held
-    ? `Keeping the headset awake: ${st.reason}${st.manual && st.manual_until ? ` (until ${new Date(st.manual_until * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})` : ""}.`
-    : "The headset may sleep as usual. FrameLoad keeps it awake on its own while it downloads, installs or ports.";
+  const until = st.manual && st.manual_until ? new Date(st.manual_until * 1000).toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" }) : "";
+  text.textContent = !st.held ? tr`The headset may sleep as usual. FrameLoad keeps it awake on its own while it downloads, installs or ports.`
+    : until ? tr`Keeping the headset awake: ${ts(st.reason)} (until ${until}).` : tr`Keeping the headset awake: ${ts(st.reason)}.`;
 }
 
 async function loadKeepAwake() {
@@ -6540,7 +6561,7 @@ async function setKeepAwake(hours) {
   try {
     const st = await apiPost("/api/power/keep-awake", { hours });
     renderKeepAwake({ ...st, while_busy: document.getElementById("awake-busy").checked });
-    showToast(hours === 0 ? "The headset may sleep again." : hours < 0 ? "Staying awake until you switch it off." : "Staying awake for an hour.", "success");
+    showToast(hours === 0 ? tr`The headset may sleep again.` : hours < 0 ? tr`Staying awake until you switch it off.` : tr`Staying awake for an hour.`, "success");
   } catch (e) {
     showToast(e.message, "error");
   }
@@ -6575,8 +6596,8 @@ async function setCloseOnVrStart(enabled) {
   try {
     const res = await apiPost("/api/ui/starting", { close_on_vr_start: !!enabled });
     showToast(res.close_on_vr_start
-      ? "FrameLoad's window now closes when a VR game shows its first picture."
-      : "FrameLoad's window now stays open when a game starts.", "success");
+      ? tr`FrameLoad's window now closes when a VR game shows its first picture.`
+      : tr`FrameLoad's window now stays open when a game starts.`, "success");
   } catch (e) {
     showToast(e.message, "error");
     loadStartingGames();
@@ -6587,8 +6608,8 @@ window.setCloseOnVrStart = setCloseOnVrStart;
 async function setCoversOnline(enabled) {
   try {
     const res = await apiPost("/api/artwork/settings", { look_online: !!enabled });
-    showToast(res.look_online ? "FrameLoad looks for missing covers on GitHub again."
-      : "FrameLoad does not look for covers on GitHub any more.", "success");
+    showToast(res.look_online ? tr`FrameLoad looks for missing covers on GitHub again.`
+      : tr`FrameLoad does not look for covers on GitHub any more.`, "success");
   } catch (e) {
     showToast(e.message, "error");
     loadStartingGames();
@@ -6874,7 +6895,7 @@ function renderAppMedia(game) {
     return;
   }
   const videoTile = video ? `
-    <button type="button" class="media-tile media-video" onclick="playAppVideo(this, ${jsArg(video)})" aria-label="Play the trailer">
+    <button type="button" class="media-tile media-video" onclick="playAppVideo(this, ${jsArg(video)})" aria-label="${tr`Play the trailer`}">
       <img src="https://i.ytimg.com/vi/${video}/hqdefault.jpg" alt="" loading="lazy" draggable="false">
       <span class="media-play" aria-hidden="true"></span>
     </button>` : "";
@@ -6882,7 +6903,7 @@ function renderAppMedia(game) {
     <div class="media-strip">
       ${videoTile}
       ${shots.map((url, i) => `
-        <button type="button" class="media-tile" onclick="openMediaViewer(${i})" aria-label="Screenshot ${i + 1}">
+        <button type="button" class="media-tile" onclick="openMediaViewer(${i})" aria-label="${tr`Screenshot ${i + 1}`}">
           <img src="${escapeHtml(url)}" alt="" loading="lazy" draggable="false" onerror="this.closest('.media-tile').remove()">
         </button>`).join("")}
     </div>`;
@@ -6896,7 +6917,7 @@ function playAppVideo(tile, id) {
   frame.src = `https://www.youtube-nocookie.com/embed/${id}?autoplay=1&rel=0`;
   frame.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
   frame.allowFullscreen = true;
-  frame.title = "Trailer";
+  frame.title = tr`Trailer`;
   tile.replaceWith(frame);
 }
 window.playAppVideo = playAppVideo;
@@ -6930,12 +6951,12 @@ window.closeMediaViewer = closeMediaViewer;
 // saved look into <html data-skin> so the page paints in it; ?skin=<id> previews one without saving.
 // ==========================================================================
 const SKINS = [
-  { id: "a", name: "Big Picture", note: "Looks like SteamOS: tabs on top, Steam covers, button hints." },
-  { id: "b", name: "Spatial", note: "A floating glass window with the navigation beside it." },
-  { id: "c", name: "Showcase", note: "Your last game fills the screen, the library sits in one row." },
-  { id: "d", name: "Neon", note: "The original FrameLoad look, refined." },
-  { id: "e", name: "Command Center", note: "A sortable list beside a detail panel, for big libraries." },
-  { id: "f", name: "Daylight", note: "Calm and very legible, in a light and a dark version." },
+  { id: "a", name: "Big Picture", note: tr`Looks like SteamOS: tabs on top, Steam covers, button hints.` },
+  { id: "b", name: "Spatial", note: tr`A floating glass window with the navigation beside it.` },
+  { id: "c", name: "Showcase", note: tr`Your last game fills the screen, the library sits in one row.` },
+  { id: "d", name: "Neon", note: tr`The original FrameLoad look, refined.` },
+  { id: "e", name: "Command Center", note: tr`A sortable list beside a detail panel, for big libraries.` },
+  { id: "f", name: "Daylight", note: tr`Calm and very legible, in a light and a dark version.` },
 ];
 const SKIN_VIEWS = {};
 state.activity = { port: null, move: null, download: null };
@@ -6997,14 +7018,22 @@ function deviceStatus() {
   const sys = state.system || {};
   const perf = (state.perf && state.perf.last) || {};
   const mem = perf.memory;
+  const ramUsedGb = mem ? +(mem.used / 1024 ** 3).toFixed(1) : null, ramTotalGb = mem ? Math.round(mem.total / 1024 ** 3) : null;
   return {
     battery: sys.battery ? sys.battery.percent : null,
     plugged: !!(sys.battery && sys.battery.plugged),
     freeGb: sys.storage ? sys.storage.free_gb : null,
     cpu: typeof perf.cpu_percent === "number" ? Math.round(perf.cpu_percent) : null,
-    ramUsedGb: mem ? +(mem.used / 1024 ** 3).toFixed(1) : null,
-    ramTotalGb: mem ? Math.round(mem.total / 1024 ** 3) : null,
+    ramUsedGb,
+    ramTotalGb,
+    ramTitle: mem ? tr`RAM ${figure(ramUsedGb)} of ${ramTotalGb} GB used` : "",
   };
+}
+
+// "40 min", "1.5 h": how long a game was played, where the word "played" does not fit; "" for less than a minute.
+function playedHours(seconds) {
+  const s = Number(seconds) || 0;
+  return s < 60 ? "" : tn(s < 3600 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(s < 36000 ? 1 : 0)} h`);
 }
 
 // Everything a look's view needs, so looks never reach into app.js's internals.
@@ -7026,6 +7055,7 @@ function skinContext() {
     art: artUrl,
     played: playedLabel,
     playtime: formatPlaytime,
+    hours: playedHours,
     ago: timeAgo,
     primaryButton: libraryPrimaryButton,
     start: startAction,
@@ -7039,8 +7069,8 @@ function skinContext() {
     community: communityStatus,
     cardHtml: libraryCardHtml,
     sortSelect: () => {
-      const options = [["recent", "Recently played"], ["name", "Name"], ["installed", "Recently installed"], ["size", "Size"]];
-      return `<select class="select-styled compact library-sort-select" aria-label="Sort the library" data-nav-key="tool:sort" onchange="setLibrarySort(this.value)">${options.map(([v, l]) => `<option value="${v}"${state.librarySort === v ? " selected" : ""}>${l}</option>`).join("")}</select>`;
+      const options = [["recent", tr`Recently played`], ["name", tr`Name`], ["installed", tr`Recently installed`], ["size", tr`Size`]];
+      return `<select class="select-styled compact library-sort-select" aria-label="${tr`Sort the library`}" data-nav-key="tool:sort" onchange="setLibrarySort(this.value)">${options.map(([v, l]) => `<option value="${v}"${state.librarySort === v ? " selected" : ""}>${l}</option>`).join("")}</select>`;
     },
   };
 }
@@ -7080,7 +7110,7 @@ function renderLanguage() {
   const nameOf = (code) => (window.Intl && Intl.DisplayNames ? new Intl.DisplayNames([code], { type: "language" }).of(code) : code);
   box.innerHTML = ["auto", ...languages.split(" ")].map(code => `
     <button type="button" class="${code === chosen ? "on" : ""}" aria-pressed="${code === chosen}" data-nav-key="language:${code}"${code === "auto" ? "" : ` lang="${code}" translate="no"`}
-      onclick="chooseLanguage('${code}')">${code === "auto" ? tr`Automatic` : escapeHtml(nameOf(code))}</button>`).join("");
+      onclick="chooseLanguage(${jsArg(code)})">${code === "auto" ? tr`Automatic` : escapeHtml(nameOf(code))}</button>`).join("");
 }
 
 async function chooseLanguage(code) {
@@ -7095,27 +7125,27 @@ window.chooseLanguage = chooseLanguage;
 
 async function saveAppearance(skin, mode, message) {
   if (document.documentElement.getAttribute("data-preview") === "1") {
-    showToast("Previewing. Remove ?skin= from the address to keep a look.", "info");
+    showToast(tr`Previewing. Remove ?skin= from the address to keep a look.`, "info");
     return;
   }
   try {
     await apiPost("/api/ui/appearance", { skin, daylight: mode });
     showToast(message, "success");
   } catch (e) {
-    showToast(`Could not save the look: ${e.message}`, "error");
+    showToast(tr`Could not save the look: ${e.message}`, "error");
   }
 }
 
 function chooseSkin(skin) {
   if (skin === currentSkin()) return;
   applySkin(skin, currentMode());
-  saveAppearance(skin, currentMode(), `${skinName(skin)} is now FrameLoad's look.`);
+  saveAppearance(skin, currentMode(), tr`${skinName(skin)} is now FrameLoad's look.`);
 }
 window.chooseSkin = chooseSkin;
 
 function chooseDaylight(mode) {
   applySkin(currentSkin(), mode);
-  saveAppearance(currentSkin(), mode, mode === "dark" ? "Daylight now uses its dark version." : "Daylight now uses its light version.");
+  saveAppearance(currentSkin(), mode, mode === "dark" ? tr`Daylight now uses its dark version.` : tr`Daylight now uses its light version.`);
 }
 window.chooseDaylight = chooseDaylight;
 
@@ -7127,7 +7157,7 @@ function renderAppearance() {
     <button type="button" class="skin-tile${k.id === cur ? " on" : ""}" data-nav-key="look:${k.id}" role="radio" aria-checked="${k.id === cur}" onclick="chooseSkin('${k.id}')">
       <span class="skin-thumb skin-thumb-${k.id}" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
       <span class="skin-text">
-        <span class="skin-name">${escapeHtml(k.name)}${k.id === "a" ? '<em>Default</em>' : ""}</span>
+        <span class="skin-name">${escapeHtml(k.name)}${k.id === "a" ? `<em>${tr`Default`}</em>` : ""}</span>
         <span class="skin-note">${escapeHtml(k.note)}</span>
       </span>
     </button>`).join("");
@@ -7141,10 +7171,13 @@ function renderAppearance() {
 
 function noteDownloadActivity() {
   const active = (state.downloads || []).find(t => ["downloading", "decompressing", "installing"].includes(t.status));
+  const name = (active && active.game && active.game.name) || "";
   state.activity.download = active ? {
-    label: `${active.status === "installing" ? "Installing" : active.status === "decompressing" ? "Unpacking" : "Downloading"} ${(active.game && active.game.name) || ""}`.trim(),
+    label: active.status === "installing" ? (name ? tr`Installing ${name}` : tr`Installing`)
+      : active.status === "decompressing" ? (name ? tr`Unpacking ${name}` : tr`Unpacking`)
+      : name ? tr`Downloading ${name}` : tr`Downloading`,
     percent: Math.max(0, Math.min(100, Number(active.progress_percent) || 0)),
-    detail: active.status === "downloading" ? active.speed_formatted : "",
+    detail: active.status === "downloading" ? tn(active.speed_formatted) : "",
   } : null;
   renderShellStatus();
 }
@@ -7154,10 +7187,10 @@ function noteDownloadActivity() {
 function renderShellStatus() {
   const dev = deviceStatus();
   const set = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
-  set("dock-battery", dev.battery == null ? "" : `${icon("battery")}<span>${dev.battery}%${dev.plugged ? " charging" : ""}</span>`);
-  set("dock-storage", dev.freeGb == null ? "" : `${icon("drive")}<span>${dev.freeGb} GB free</span>`);
+  set("dock-battery", dev.battery == null ? "" : `${icon("battery")}<span>${dev.plugged ? tr`${dev.battery}% charging` : `${dev.battery}%`}</span>`);
+  set("dock-storage", dev.freeGb == null ? "" : `${icon("drive")}<span>${tr`${dev.freeGb} GB free`}</span>`);
   set("dock-cpu", dev.cpu == null ? "" : `${icon("cpu")}<span>CPU ${dev.cpu}%</span>`);
-  set("dock-mem", dev.ramUsedGb == null ? "" : `${icon("memory")}<span>RAM ${dev.ramUsedGb}/${dev.ramTotalGb} GB</span>`);
+  set("dock-mem", dev.ramUsedGb == null ? "" : `${icon("memory")}<span>RAM ${figure(dev.ramUsedGb)}/${dev.ramTotalGb} GB</span>`);
   // The bottom bar's figures (for looks that show it). The buttons stay, only their content
   // changes, so a controller's focus on one survives the updates.
   const stat = (id, html, title) => {
@@ -7167,12 +7200,12 @@ function renderShellStatus() {
     if (html && el.innerHTML !== html) el.innerHTML = html;
     if (title) el.title = title;
   };
-  stat("hint-free", dev.freeGb == null ? "" : `${icon("drive")}<span>${Math.round(dev.freeGb)} GB free</span>`);
+  stat("hint-free", dev.freeGb == null ? "" : `${icon("drive")}<span>${tr`${Math.round(dev.freeGb)} GB free`}</span>`);
   stat("hint-perf", dev.cpu == null ? "" : `${icon("cpu")}<span>CPU ${dev.cpu}%</span>` +
-    (dev.ramUsedGb == null ? "" : `<i class="hint-sep" aria-hidden="true"></i>${icon("memory")}<span>RAM ${dev.ramUsedGb}/${dev.ramTotalGb} GB</span>`),
-    dev.cpu == null ? "" : `CPU ${dev.cpu}%` + (dev.ramUsedGb == null ? "" : ` · RAM ${dev.ramUsedGb} of ${dev.ramTotalGb} GB used`));
+    (dev.ramUsedGb == null ? "" : `<i class="hint-sep" aria-hidden="true"></i>${icon("memory")}<span>RAM ${figure(dev.ramUsedGb)}/${dev.ramTotalGb} GB</span>`),
+    dev.cpu == null ? "" : `CPU ${dev.cpu}%` + (dev.ramTitle && ` · ${dev.ramTitle}`));
   const act = state.activity.port || state.activity.move || state.activity.download;
-  const actHtml = act ? `${icon(state.activity.port ? "port" : state.activity.move ? "drive" : "download", "act-icon")}<span class="act-label">${escapeHtml(act.label)}</span><span class="act-bar"><i style="width:${act.queued ? 100 : act.percent}%"></i></span><span class="act-pct">${act.queued ? "Waiting" : act.percent + "%"}</span>` : "";
+  const actHtml = act ? `${icon(state.activity.port ? "port" : state.activity.move ? "drive" : "download", "act-icon")}<span class="act-label">${escapeHtml(act.label)}</span><span class="act-bar"><i style="width:${act.queued ? 100 : act.percent}%"></i></span><span class="act-pct">${act.queued ? tr`Waiting` : act.percent + "%"}</span>` : "";
   ["dock-activity", "hint-activity"].forEach(id => {
     const el = document.getElementById(id);
     if (!el) return;

@@ -12,12 +12,12 @@
     attention: (g, ctx) => needsAttention(g, ctx),
   };
   const PAGE = {
-    library: "Library",
-    catalog: "Browse",
-    sideload: "Install a file",
-    downloads: "Downloads",
-    storage: "Storage",
-    system: "System",
+    library: tr`Library`,
+    catalog: tr`Browse`,
+    sideload: tr`Install a file`,
+    downloads: tr`Downloads`,
+    storage: tr`Storage`,
+    system: tr`System`,
   };
 
   let filter = "all";      // the library's segmented filter, kept across re-renders
@@ -35,7 +35,7 @@
   }
 
   function kindLabel(g) {
-    return g.is_vr ? "VR" : "2D app";
+    return g.is_vr ? "VR" : tr`2D app`;
   }
 
   function activeDownload(state) {
@@ -54,28 +54,26 @@
     return st && st.job ? st.job : null;
   }
 
-  // The package a running port job works on: from the porting status, or from the activity label.
+  // The package a running port job works on: from the porting status, or from the job app.js follows.
   function portingPackage(ctx) {
     const job = portJob(ctx.state);
     if (job && job.package) return job.package;
-    const act = ctx.activity && ctx.activity.port;
-    if (!act) return "";
-    const game = (ctx.state.installed || []).find(g => act.label === `Porting ${g.title}`);
-    return game ? game.package : "";
+    const followed = ctx.activity && ctx.activity.port && ctx.state.porting && ctx.state.porting.job;
+    return (followed && followed.kind === "port" && followed.package) || "";
   }
 
   function gbText(gb) {
     if (gb == null) return "--";
-    return gb >= 100 ? `${Math.round(gb)} GB` : `${(+gb).toFixed(1)} GB`;
+    return tn(gb >= 100 ? `${Math.round(gb)} GB` : `${(+gb).toFixed(1)} GB`);
   }
 
   function minutesLeft(seconds) {
     const s = Number(seconds) || 0;
     if (s <= 0) return "";
-    if (s < 60) return `${Math.round(s)}s left`;
-    if (s < 90) return "1 min left";
-    if (s < 3600) return `${Math.round(s / 60)} min left`;
-    return `${(s / 3600).toFixed(1)} h left`;
+    if (s < 60) return tr`${Math.round(s)}s left`;
+    if (s < 90) return tr`1 min left`;
+    if (s < 3600) return tr`${Math.round(s / 60)} min left`;
+    return tr`${(s / 3600).toFixed(1)} h left`;
   }
 
   // ---------------------------------------------------------------- page header
@@ -88,37 +86,38 @@
     const games = state.installed || [];
     const parts = [];
     const running = games.filter(g => g.is_running).map(g => g.title);
-    if (running.length) parts.push(`${running.join(", ")} running`);
+    if (running.length) parts.push(tr`${running.join(", ")} running`);
     const busy = (state.downloads || []).filter(t => BUSY.includes(t.status));
     const updates = busy.filter(t => games.some(g => t.game && g.package === t.game.package_name)).length;
-    if (updates) parts.push(`${updates} update${updates > 1 ? "s" : ""} downloading`);
-    if (busy.length - updates) parts.push(`${busy.length - updates} download${busy.length - updates > 1 ? "s" : ""} in progress`);
+    if (updates) parts.push(updates === 1 ? tr`1 update downloading` : tr`${updates} updates downloading`);
+    const others = busy.length - updates;
+    if (others) parts.push(others === 1 ? tr`1 download in progress` : tr`${others} downloads in progress`);
     const port = games.filter(g => g.compat && g.compat.level === "needs_port").length;
-    if (port) parts.push(`${port} need${port > 1 ? "" : "s"} porting`);
-    if (!parts.length) parts.push(games.length ? `${games.length} games and apps installed` : "Nothing installed yet");
+    if (port) parts.push(port === 1 ? tr`1 needs porting` : tr`${port} need porting`);
+    if (!parts.length) parts.push(games.length ? tr`${games.length} games and apps installed` : tr`Nothing installed yet`);
     return parts.join(" · ");
   }
 
   function pageSentence(tab, ctx) {
     const state = ctx.state;
     if (tab === "library") return librarySentence(state);
-    if (tab === "catalog") return "VR games and 2D apps to install";
-    if (tab === "sideload") return "An APK, bundle, EXE or AppImage";
+    if (tab === "catalog") return tr`VR games and 2D apps to install`;
+    if (tab === "sideload") return tr`An APK, bundle, EXE or AppImage`;
     if (tab === "downloads") {
       const all = state.downloads || [];
       const busy = all.filter(t => BUSY.includes(t.status));
       const waiting = all.filter(t => ["queued", "waiting", "waiting_for_game", "pending"].includes(t.status)).length;
-      if (!busy.length && !waiting) return all.length ? "Nothing is downloading right now." : "Downloads and installs from Browse show up here.";
+      if (!busy.length && !waiting) return all.length ? tr`Nothing is downloading right now.` : tr`Downloads and installs from Browse show up here.`;
       const parts = [];
-      if (busy.length) parts.push(`${busy.length} downloading${busy[0].speed_formatted ? ` at ${busy[0].speed_formatted}` : ""}`);
-      if (waiting) parts.push(`${waiting} waiting`);
+      if (busy.length) parts.push(busy[0].speed_formatted ? tr`${busy.length} downloading at ${busy[0].speed_formatted}` : tr`${busy.length} downloading`);
+      if (waiting) parts.push(tr`${waiting} waiting`);
       return parts.join(" · ");
     }
     if (tab === "storage") {
       const free = ctx.device && ctx.device.freeGb;
-      return free == null ? "Move games between drives and free up space" : `${gbText(free)} free on this headset`;
+      return free == null ? tr`Move games between drives and free up space` : tr`${gbText(free)} free on this headset`;
     }
-    if (tab === "system") return "Looks, runtime and maintenance";
+    if (tab === "system") return tr`Looks, runtime and maintenance`;
     return "";
   }
 
@@ -143,19 +142,19 @@
     if (shape !== readShape) {
       readShape = shape;
       box.innerHTML = `
-        ${d.battery != null ? `<span class="f-read-seg" title="Battery">${ctx.icon("battery")}<b data-f="bat"></b><em data-f="plug"></em></span><i aria-hidden="true"></i>` : ""}
-        <button type="button" class="f-read-seg" onclick="openStorageTab()" title="Open Storage">${ctx.icon("drive")}<b data-f="free"></b><em>free</em></button><i aria-hidden="true"></i>
-        <button type="button" class="f-read-seg" onclick="openPerformanceCard()" title="CPU and memory">${ctx.icon("cpu")}<em>CPU</em><b data-f="cpu"></b></button><i aria-hidden="true"></i>
-        <button type="button" class="f-read-seg" onclick="openPerformanceCard()" title="CPU and memory">${ctx.icon("memory")}<em>RAM</em><b data-f="ram"></b></button>`;
+        ${d.battery != null ? `<span class="f-read-seg" title="${tr`Battery`}">${ctx.icon("battery")}<b data-f="bat"></b><em data-f="plug"></em></span><i aria-hidden="true"></i>` : ""}
+        <button type="button" class="f-read-seg" onclick="openStorageTab()" title="${tr`Open Storage`}">${ctx.icon("drive")}<b data-f="free"></b><em>${tr`free`}</em></button><i aria-hidden="true"></i>
+        <button type="button" class="f-read-seg" onclick="openPerformanceCard()" title="${tr`CPU and memory`}">${ctx.icon("cpu")}<em>CPU</em><b data-f="cpu"></b></button><i aria-hidden="true"></i>
+        <button type="button" class="f-read-seg" onclick="openPerformanceCard()" title="${tr`CPU and memory`}">${ctx.icon("memory")}<em>RAM</em><b data-f="ram"></b></button>`;
     }
     const set = (key, text) => { const el = box.querySelector(`[data-f="${key}"]`); if (el && el.textContent !== text) el.textContent = text; };
     if (d.battery != null) {
       set("bat", `${d.battery}%`);
-      set("plug", d.plugged ? "charging" : "");
+      set("plug", d.plugged ? tr`charging` : "");
     }
     set("free", gbText(d.freeGb));
     set("cpu", d.cpu == null ? "--" : `${d.cpu}%`);
-    set("ram", d.ramUsedGb == null ? "--" : `${d.ramUsedGb} GB`);
+    set("ram", d.ramUsedGb == null ? "--" : tn(`${d.ramUsedGb} GB`));
   }
 
   // ---------------------------------------------------------------- sidebar: jobs + keys
@@ -164,26 +163,26 @@
     const jobs = [];
     if (act.port) {
       const job = portJob(ctx.state);
-      let detail = act.queued ? "Waiting for another job" : "Running in the background";
+      let detail = act.queued ? tr`Waiting for another job` : tr`Running in the background`;
       if (job && Array.isArray(job.steps) && job.steps.length && !act.queued) {
         const i = Math.max(0, Math.min(job.steps.length - 1, job.step || 0));
-        detail = `Step ${i + 1} of ${job.steps.length} · ${job.steps[i]}`;
+        detail = tr`Step ${i + 1} of ${job.steps.length} · ${ts(job.steps[i])}`;
       }
-      jobs.push({ key: "port", action: "openPortingModal()", label: act.port.label, percent: act.port.queued ? 0 : act.port.percent, pct: act.port.queued ? "Waiting" : `${act.port.percent}%`, detail });
+      jobs.push({ key: "port", action: "openPortingModal()", label: act.port.label, percent: act.port.queued ? 0 : act.port.percent, pct: act.port.queued ? tr`Waiting` : `${act.port.percent}%`, detail });
     }
     if (act.move) {
-      jobs.push({ key: "move", action: "goToTab('storage')", label: act.move.label, percent: act.move.percent, pct: `${act.move.percent}%`, detail: "To another drive" });
+      jobs.push({ key: "move", action: "goToTab('storage')", label: act.move.label, percent: act.move.percent, pct: `${act.move.percent}%`, detail: tr`To another drive` });
     }
     if (act.download) {
       const dl = activeDownload(ctx.state);
       const installed = dl && (ctx.state.installed || []).find(g => g.package === dl.pkg);
       const t = dl && dl.task;
-      const label = installed ? `${installed.title} update` : act.download.label;
+      const label = installed ? tr`${installed.title} update` : act.download.label;
       let detail = act.download.detail || "";
       if (t && t.status === "downloading" && t.total_formatted) {
-        detail = [`${t.downloaded_formatted} of ${t.total_formatted}`, minutesLeft(t.eta_seconds)].filter(Boolean).join(" · ");
+        detail = [tr`${t.downloaded_formatted} of ${t.total_formatted}`, minutesLeft(t.eta_seconds)].filter(Boolean).join(" · ");
       } else if (t && t.status !== "downloading") {
-        detail = t.status === "installing" ? "Installing" : "Unpacking";
+        detail = t.status === "installing" ? tr`Installing` : tr`Unpacking`;
       }
       jobs.push({ key: "dl", action: "goToTab('downloads')", label, percent: act.download.percent, pct: `${act.download.percent}%`, detail });
     }
@@ -199,7 +198,7 @@
       jobsShape = shape;
       nav.innerHTML = `
         ${jobs.length ? `<div class="f-jobs">
-          <div class="f-cap">In progress</div>
+          <div class="f-cap">${tr`In progress`}</div>
           ${jobs.map(j => `
             <button type="button" class="f-job" data-job="${j.key}" onclick="${j.action}">
               <span class="f-job-top"><b data-f="label"></b><em data-f="pct"></em></span>
@@ -207,9 +206,9 @@
               <small data-f="detail"></small>
             </button>`).join("")}
         </div>` : ""}
-        <div class="f-keys" aria-label="Controller buttons">
-          <div><kbd>LB</kbd><kbd>RB</kbd><span>Switch section</span></div>
-          <div><kbd>Y</kbd><span>Search</span><kbd>B</kbd><span>Back</span></div>
+        <div class="f-keys" aria-label="${tr`Controller buttons`}">
+          <div><kbd translate="no">LB</kbd><kbd translate="no">RB</kbd><span>${tr`Switch section`}</span></div>
+          <div><kbd>Y</kbd><span>${tr`Search`}</span><kbd>B</kbd><span>${tr`Back`}</span></div>
         </div>`;
       if (window.gamepadNav) window.gamepadNav.updateFocusables();
     }
@@ -232,24 +231,24 @@
 
   // ---------------------------------------------------------------- library
   function actionFor(g, ctx) {
-    return g.is_running ? { label: "Stop", press: `stopGame(${ctx.arg(g.package)})`, icon: "stop" } : ctx.start(g);
+    return g.is_running ? { label: tr`Stop`, press: `stopGame(${ctx.arg(g.package)})`, icon: "stop" } : ctx.start(g);
   }
 
   function pillFor(g, ctx, dl, portPkg) {
     const level = (g.compat && g.compat.level) || "";
-    if (g.is_running) return '<span class="f-pill f-on"><i></i>Playing</span>';
+    if (g.is_running) return `<span class="f-pill f-on"><i></i>${tr`Playing`}</span>`;
     if (portPkg && portPkg === g.package) {
       const act = ctx.activity.port;
-      return `<span class="f-pill f-port"><i></i>Porting <em>${act && !act.queued ? act.percent + "%" : ""}</em></span>`;
+      return `<span class="f-pill f-port"><i></i>${tr`Porting`} <em>${act && !act.queued ? act.percent + "%" : ""}</em></span>`;
     }
-    if (dl && dl.pkg === g.package) return `<span class="f-pill f-up"><i></i>Updating <em>${dl.percent}%</em></span>`;
-    if (ctx.updateFor(g)) return '<span class="f-pill f-up"><i></i>Update ready</span>';
-    if (level === "blocked") return '<span class="f-pill f-bad"><i></i>Cannot run</span>';
-    if (level === "needs_port") return g.port_failed ? '<span class="f-pill f-bad"><i></i>Port failed</span>' : '<span class="f-pill f-port"><i></i>Needs porting</span>';
+    if (dl && dl.pkg === g.package) return `<span class="f-pill f-up"><i></i>${tr`Updating`} <em>${dl.percent}%</em></span>`;
+    if (ctx.updateFor(g)) return `<span class="f-pill f-up"><i></i>${tr`Update ready`}</span>`;
+    if (level === "blocked") return `<span class="f-pill f-bad"><i></i>${tr`Cannot run`}</span>`;
+    if (level === "needs_port") return g.port_failed ? `<span class="f-pill f-bad"><i></i>${tr`Port failed`}</span>` : `<span class="f-pill f-port"><i></i>${tr`Needs porting`}</span>`;
     const c = ctx.community(g);
     if (c) {
       const tone = { working: "f-ok", partial: "f-port", broken: "f-bad" }[c.status];
-      return `<span class="f-pill ${tone}" title="Compatibility list: ${ctx.esc(c.note)}"><i></i>${ctx.esc(c.label)}</span>`;
+      return `<span class="f-pill ${tone}" title="${ctx.esc(tr`Compatibility list: ${c.note}`)}"><i></i>${ctx.esc(c.label)}</span>`;
     }
     return "";
   }
@@ -272,23 +271,23 @@
     const total = ctx.playtime(g.playtime_seconds);
     let line;
     if (g.is_running) {
-      const started = g.last_played ? new Date(g.last_played * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
-      line = [total, started && `started ${started}`].filter(Boolean).join(" · ") || "Started just now";
+      const started = g.last_played ? new Date(g.last_played * 1000).toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" }) : "";
+      line = [total, started && tr`started ${started}`].filter(Boolean).join(" · ") || tr`Started just now`;
     } else {
       line = [ctx.played(g), total].filter(Boolean).join(" · ");
     }
     return `
-      <article class="f-panel f-now" data-nav-key="now:${ctx.esc(g.package)}" aria-label="${g.is_running ? "Playing now" : "Last played"}">
+      <article class="f-panel f-now" data-nav-key="now:${ctx.esc(g.package)}" aria-label="${g.is_running ? tr`Playing now` : tr`Last played`}">
         <div class="f-now-art">${art(ctx, g)}</div>
         <div class="f-now-info">
-          <div class="f-live${g.is_running ? "" : " f-idle"}"><i></i>${g.is_running ? "Playing now" : "Last played"} · ${kindLabel(g)}</div>
+          <div class="f-live${g.is_running ? "" : " f-idle"}"><i></i>${g.is_running ? tr`Playing now` : tr`Last played`} · ${kindLabel(g)}</div>
           <h2 title="${ctx.esc(g.title)}">${ctx.esc(g.title)}</h2>
           <p>${ctx.esc(line)}</p>
           <div class="f-acts">
             ${ctx.showButton(g, "f-btn", { short: true, icon: ctx.icon("play") })}
             <button type="button" class="f-btn${(g.is_running && g.is_vr) || act.blocked ? " f-ghost" : ""}" onclick="${act.press}">${ctx.icon(act.icon)}${ctx.esc(act.label)}</button>
-            ${ctx.updateButton(g, "f-btn f-ghost", `${ctx.icon("update")}Update`)}
-            <button type="button" class="f-btn f-ghost" onclick="openGameModal(${pkg}, 'installed')">${ctx.icon("dots")}Details</button>
+            ${ctx.updateButton(g, "f-btn f-ghost", `${ctx.icon("update")}${tr`Update`}`)}
+            <button type="button" class="f-btn f-ghost" onclick="openGameModal(${pkg}, 'installed')">${ctx.icon("dots")}${tr`Details`}</button>
           </div>
         </div>
       </article>`;
@@ -309,7 +308,7 @@
   function card(g, ctx, dl, portPkg) {
     const pkg = ctx.arg(g.package);
     const act = actionFor(g, ctx);
-    const meta = [kindLabel(g), g.is_external ? "External drive" : "", ctx.played(g)].filter(Boolean).join(" · ");
+    const meta = [kindLabel(g), g.is_external ? tr`External drive` : "", ctx.played(g)].filter(Boolean).join(" · ");
     return `
       <div class="game-card f-card" role="button" tabindex="0" aria-label="${ctx.esc(g.title)}" data-package="${ctx.esc(g.package)}" data-nav-key="tile:${ctx.esc(g.package)}" draggable="false" onclick="openGameModal(${pkg}, 'installed')">
         <div class="f-art">${art(ctx, g)}${pillFor(g, ctx, dl, portPkg)}</div>
@@ -344,31 +343,31 @@
         top = `
           <div class="f-top${recent.length ? "" : " f-solo"}">
             ${nowCard(featured, ctx)}
-            ${recent.length ? `<section class="f-panel f-recent" aria-label="Recently played"><h3>Recently played</h3><div class="f-rows">${recent.map(g => recentRow(g, ctx)).join("")}</div></section>` : ""}
+            ${recent.length ? `<section class="f-panel f-recent" aria-label="${tr`Recently played`}"><h3>${tr`Recently played`}</h3><div class="f-rows">${recent.map(g => recentRow(g, ctx)).join("")}</div></section>` : ""}
           </div>`;
       }
     }
 
-    const seg = [["all", "All"], ["vr", "VR games"], ["flat", "2D apps"], ["attention", "Needs attention"]]
+    const seg = [["all", tr`All`], ["vr", tr`VR games`], ["flat", tr`2D apps`], ["attention", tr`Needs attention`]]
       .filter(([k]) => k === "all" || counts[k] || filter === k)
       .map(([k, label]) => `<button type="button" class="${filter === k ? "on" : ""}" data-nav-key="tool-filter:${k}" aria-pressed="${filter === k}" onclick="daylightFilter('${k}')">${label}${k === "attention" && counts[k] ? `<b>${counts[k]}</b>` : ""}</button>`).join("");
 
-    const heading = searching ? `Results for “${ctx.esc(ctx.query.trim())}”` : "All games and apps";
+    const heading = searching ? tr`Results for “${ctx.esc(ctx.query.trim())}”` : tr`All games and apps`;
     const none = {
-      vr: "No VR games here.", flat: "No 2D apps here.", attention: "Nothing needs your attention. Every game is ready to play.",
-    }[filter] || "Nothing to show.";
+      vr: tr`No VR games here.`, flat: tr`No 2D apps here.`, attention: tr`Nothing needs your attention. Every game is ready to play.`,
+    }[filter] || tr`Nothing to show.`;
 
     ctx.root.innerHTML = `
       ${top}
       <div class="f-libhead">
         <h2>${heading} <em>${shown.length}</em></h2>
-        <div class="f-seg" role="group" aria-label="Show">${seg}</div>
-        <label class="f-sort"><span>Sort</span>${ctx.sortSelect()}</label>
-        <button type="button" class="f-iconbtn" data-nav-key="tool:updates" onclick="checkForUpdates(true)" title="Check for updates" aria-label="Check for updates">${ctx.icon("port")}</button>
+        <div class="f-seg" role="group" aria-label="${tr`Show`}">${seg}</div>
+        <label class="f-sort"><span>${tr`Sort`}</span>${ctx.sortSelect()}</label>
+        <button type="button" class="f-iconbtn" data-nav-key="tool:updates" onclick="checkForUpdates(true)" title="${tr`Check for updates`}" aria-label="${tr`Check for updates`}">${ctx.icon("port")}</button>
       </div>
       <div class="f-grid">
         ${shown.length ? shown.map(g => card(g, ctx, dl, portPkg)).join("") : `
-          <div class="f-none"><p>${none}</p><button type="button" class="btn-secondary compact" data-nav-key="tool-filter:all" onclick="daylightFilter('all')">Show everything</button></div>`}
+          <div class="f-none"><p>${none}</p><button type="button" class="btn-secondary compact" data-nav-key="tool-filter:all" onclick="daylightFilter('all')">${tr`Show everything`}</button></div>`}
       </div>`;
     renderHead(ctx);
   }
@@ -380,11 +379,11 @@
     return `
       <div class="f-panel f-empty">
         <div class="f-empty-mark">${ctx.icon("download")}</div>
-        <h3>Your library is empty</h3>
-        <p>Install something from Browse, or a file you already have. Everything you install appears here and in your Steam library.</p>
+        <h3>${tr`Your library is empty`}</h3>
+        <p>${tr`Install something from Browse, or a file you already have. Everything you install appears here and in your Steam library.`}</p>
         <div class="f-empty-acts">
-          <button type="button" class="btn-primary" onclick="goToTab('catalog')">Browse games and apps</button>
-          <button type="button" class="btn-secondary" onclick="goToTab('sideload')">Install a file</button>
+          <button type="button" class="btn-primary" onclick="goToTab('catalog')">${tr`Browse games and apps`}</button>
+          <button type="button" class="btn-secondary" onclick="goToTab('sideload')">${tr`Install a file`}</button>
         </div>
       </div>`;
   }

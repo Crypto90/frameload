@@ -27,14 +27,14 @@
     const online = navigator.onLine !== false;
     const wifi = box.querySelector(".a-st-wifi");
     wifi.classList.toggle("off", !online);
-    wifi.title = online ? "Connected" : "Offline";
+    wifi.title = online ? tr`Connected` : tr`Offline`;
     const bat = box.querySelector(".a-st-bat");
     if (dev.battery == null) {
       bat.hidden = true;
     } else {
       bat.hidden = false;
       bat.classList.toggle("low", dev.battery <= 15 && !dev.plugged);
-      bat.title = dev.plugged ? "Charging" : "Battery";
+      bat.title = dev.plugged ? tr`Charging` : tr`Battery`;
       bat.querySelector("span").textContent = `${dev.battery}%${dev.plugged ? " +" : ""}`;
     }
   }
@@ -55,11 +55,11 @@
 
   function flagFor(ctx, g) {
     const level = (g.compat && g.compat.level) || "";
-    if (g.is_running) return '<span class="a-flag run">Playing</span>';
-    if (level === "blocked") return '<span class="a-flag bad">Cannot run</span>';
-    if (ctx.updateFor(g)) return '<span class="a-flag update">Update</span>';
+    if (g.is_running) return `<span class="a-flag run">${tr`Playing`}</span>`;
+    if (level === "blocked") return `<span class="a-flag bad">${tr`Cannot run`}</span>`;
+    if (ctx.updateFor(g)) return `<span class="a-flag update">${tr`Update`}</span>`;
     if (level === "needs_port" && g.kind === "quest") {
-      return g.port_failed ? '<span class="a-flag bad">Port failed</span>' : '<span class="a-flag port">Port &amp; Play</span>';
+      return g.port_failed ? `<span class="a-flag bad">${tr`Port failed`}</span>` : `<span class="a-flag port">${ctx.esc(tr`Port & Play`)}</span>`;
     }
     return "";
   }
@@ -72,16 +72,16 @@
   }
 
   function metaFor(ctx, g) {
-    if (g.is_running) return "Playing now";
+    if (g.is_running) return tr`Playing now`;
     const parts = [];
-    if (g.is_external) parts.push("External");
+    if (g.is_external) parts.push(tr`External`);
     if (g.last_played) {
       const ago = ctx.ago(g.last_played);
       parts.push(ago.charAt(0).toUpperCase() + ago.slice(1));
-      const time = ctx.playtime(g.playtime_seconds).replace(/ played$/, "");
+      const time = ctx.hours(g.playtime_seconds);
       if (time) parts.push(time);
     } else {
-      parts.push("Not played yet");
+      parts.push(tr`Not played yet`);
     }
     return parts.join(" · ");
   }
@@ -96,14 +96,13 @@
   function leadCard(ctx, g) {
     const pkg = ctx.arg(g.package);
     const kind = g.is_vr ? "VR" : "2D";
-    const state = g.is_running ? `Playing now · ${kind}`
-      : g.last_played ? `Last played ${ctx.ago(g.last_played)} · ${kind}` : `Recently added · ${kind}`;
+    const state = `${g.is_running ? tr`Playing now` : g.last_played ? tr`Last played ${ctx.ago(g.last_played)}` : tr`Recently added`} · ${kind}`;
     let primary;
     if (g.is_running) {
       // A VR game resumes by closing Steam's menu over it (Show); a 2D app is a window of its own.
       primary = `${g.is_vr ? ctx.showButton(g, "a-play", { short: true, icon: RUN_SVG })
-        : `<button type="button" class="a-play" onclick="event.stopPropagation(); launchGame(${pkg})">${RUN_SVG}Resume</button>`}
-        <button type="button" class="a-ghost" onclick="event.stopPropagation(); stopGame(${pkg})">Stop</button>`;
+        : `<button type="button" class="a-play" onclick="event.stopPropagation(); launchGame(${pkg})">${RUN_SVG}${tr`Resume`}</button>`}
+        <button type="button" class="a-ghost" onclick="event.stopPropagation(); stopGame(${pkg})">${tr`Stop`}</button>`;
     } else {
       const start = ctx.start(g);
       primary = `<button type="button" class="${start.blocked ? "a-ghost" : "a-play"}" title="${ctx.esc(start.title)}" onclick="event.stopPropagation(); ${start.press}">${start.blocked ? "" : RUN_SVG}${ctx.esc(start.label)}</button>`;
@@ -120,7 +119,7 @@
           <div class="a-lead-row">
             ${primary}
             ${ctx.updateButton(g, "a-ghost a-upd")}
-            ${g.is_running ? "" : `<button type="button" class="a-ghost" onclick="event.stopPropagation(); openSettingsModal(${pkg})">Settings</button>`}
+            ${g.is_running ? "" : `<button type="button" class="a-ghost" onclick="event.stopPropagation(); openSettingsModal(${pkg})">${tr`Settings`}</button>`}
           </div>
         </div>
       </div>`;
@@ -131,7 +130,7 @@
       <div class="a-cap" role="button" tabindex="0" data-package="${ctx.esc(g.package)}" data-nav-key="cap:${ctx.esc(g.package)}" title="${ctx.esc(g.title)}"
            aria-label="${ctx.esc(g.title)}" onclick="openGameModal(${ctx.arg(g.package)}, 'installed')">
         ${img(ctx, g, "poster", "a-cap-art")}
-        ${g.is_running ? '<span class="a-flag run">Playing</span>' : ""}
+        ${g.is_running ? `<span class="a-flag run">${tr`Playing`}</span>` : ""}
       </div>`;
   }
 
@@ -176,20 +175,20 @@
       const lead = ctx.recent[0];
       const rest = all.filter(g => g.package !== lead.package).sort(byRecent).slice(0, 9);
       shelf = `
-        <section class="a-section" aria-label="Recent games">
-          <div class="a-h"><h2>Recent games</h2></div>
+        <section class="a-section" aria-label="${tr`Recent games`}">
+          <div class="a-h"><h2>${tr`Recent games`}</h2></div>
           <div class="a-shelf">${leadCard(ctx, lead)}${rest.map(g => capsule(ctx, g)).join("")}</div>
         </section>`;
     }
-    const title = searching ? `Results for “${ctx.esc(ctx.query.trim())}”` : "All games and apps";
+    const title = searching ? tr`Results for “${ctx.esc(ctx.query.trim())}”` : tr`All games and apps`;
     ctx.root.innerHTML = `
       ${shelf}
-      <section class="a-section" aria-label="All games and apps">
+      <section class="a-section" aria-label="${tr`All games and apps`}">
         <div class="a-h">
           <h2>${title} <span class="a-count">${ctx.games.length}</span></h2>
           <div class="a-tools">
-            <label class="a-sort"><span>Sort</span>${ctx.sortSelect()}</label>
-            <button type="button" class="a-tool" data-nav-key="tool:updates" onclick="checkForUpdates(true)" title="Look for new versions of your games" aria-label="Check for updates">${REFRESH_SVG}<span>Check for updates</span></button>
+            <label class="a-sort"><span>${tr`Sort`}</span>${ctx.sortSelect()}</label>
+            <button type="button" class="a-tool" data-nav-key="tool:updates" onclick="checkForUpdates(true)" title="${tr`Look for new versions of your games`}" aria-label="${tr`Check for updates`}">${REFRESH_SVG}<span>${tr`Check for updates`}</span></button>
           </div>
         </div>
         <div class="a-grid">${ctx.games.map(g => tile(ctx, g)).join("")}</div>
@@ -201,11 +200,11 @@
     setLibraryCount(ctx);
     return `
       <div class="a-empty">
-        <h3>Your library is empty</h3>
-        <p>Install a game from Browse, or a file you already have. Everything you install shows up here and in your Steam library.</p>
+        <h3>${tr`Your library is empty`}</h3>
+        <p>${tr`Install a game from Browse, or a file you already have. Everything you install shows up here and in your Steam library.`}</p>
         <div class="empty-actions">
-          <button class="btn-primary" onclick="goToTab('catalog')">Browse</button>
-          <button class="btn-secondary" onclick="goToTab('sideload')">Install a file</button>
+          <button class="btn-primary" onclick="goToTab('catalog')">${tr`Browse`}</button>
+          <button class="btn-secondary" onclick="goToTab('sideload')">${tr`Install a file`}</button>
         </div>
       </div>`;
   }
@@ -225,9 +224,9 @@
       box.id = "a-status";
       box.className = "a-status";
       box.innerHTML = `
-        <span class="a-st-wifi" role="img" aria-label="Network">${ctx.icon("wifi")}</span>
+        <span class="a-st-wifi" role="img" aria-label="${tr`Network`}">${ctx.icon("wifi")}</span>
         <span class="a-st-bat" hidden>${ctx.icon("battery")}<span></span></span>
-        <a class="a-st-kofi" href="https://ko-fi.com/K3K314GUP" target="_blank" rel="noopener noreferrer" title="Support FrameLoad on Ko-fi" aria-label="Support FrameLoad on Ko-fi"><svg class="ic" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 20.5s-7.5-4.6-7.5-10.1A4.4 4.4 0 0 1 12 7.3a4.4 4.4 0 0 1 7.5 3.1c0 5.5-7.5 10.1-7.5 10.1z"/></svg></a>
+        <a class="a-st-kofi" href="https://ko-fi.com/K3K314GUP" target="_blank" rel="noopener noreferrer" title="${tr`Support FrameLoad on Ko-fi`}" aria-label="${tr`Support FrameLoad on Ko-fi`}"><svg class="ic" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 20.5s-7.5-4.6-7.5-10.1A4.4 4.4 0 0 1 12 7.3a4.4 4.4 0 0 1 7.5 3.1c0 5.5-7.5 10.1-7.5 10.1z"/></svg></a>
         <time class="a-st-clock" id="a-clock"></time>`;
       header.appendChild(box);
       added.push(box);
