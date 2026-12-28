@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.6.4] - 2026-12-28
+
+### Added
+- **FrameLoad speaks German.** The dashboard, Live View and the pairing page are in German when your browser or your headset is set to German, with every message, hint and setting. System > Appearance has the choice: Automatic, English or Deutsch. The terminal, the logs and the reports sent to GitHub stay English.
+
+### Changed
+- The button that picks a file under Install File is called "Browse..." now, so that it is not mistaken for the Browse tab. Live View calls the people watching "Viewers".
+
+### Fixed
+- Live View on a phone no longer grows wider than the screen when the running game has a long name.
+- In the Showcase look, the scroll arrows no longer lie over "Update All Games".
+
+---
+
 ## [v1.6.3] - 2026-12-27
 
 ### Added

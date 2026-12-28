@@ -40,15 +40,17 @@ def _steam_interface() -> Dict[str, str]:
     """Steam's interface on 127.0.0.1:8080 (CEF devtools): Show and the closing of Steam's menu at a
     VR game's first picture go through it."""
     from . import steam_ui
+    address = "127.0.0.1:8080"
     try:
         visible = steam_ui.steam_js("SteamClient.OpenVR.VROverlay.IsDashboardVisible()", timeout=3)
     except Exception as e:
         return _check("Steam's interface", WARN,
-                      f"127.0.0.1:8080 does not answer ({e}): Show and the closing of Steam's menu when a VR game "
+                      f"{address} does not answer ({e}): Show and the closing of Steam's menu when a VR game "
                       "starts cannot work. Restart Steam; if this stays, Steam was started without its debugging port.")
     if not isinstance(visible, bool):
         return _check("Steam's interface", WARN, "Steam answers, but not with the menu's state: its interface may have changed.")
-    return _check("Steam's interface", OK, f"Answers on 127.0.0.1:8080; Steam's menu is {'open' if visible else 'closed'}.")
+    return _check("Steam's interface", OK, "Answers on 127.0.0.1:8080; Steam's menu is open." if visible else
+                                           "Answers on 127.0.0.1:8080; Steam's menu is closed.")
 
 
 def _steamvr_settings() -> Dict[str, str]:
@@ -115,12 +117,13 @@ def run_checks() -> Dict[str, Any]:
 
     missing = [tool for tool in ("bash", "flock", "setsid", "find") if not shutil.which(tool)]
     checks.append(_check("Launcher tools", FAIL if missing else OK,
-                         "Missing: " + ", ".join(missing) if missing else "bash, flock, setsid and find are available."))
+                         "Missing: {0}".format(", ".join(missing)) if missing else "bash, flock, setsid and find are available."))
 
     users = glob.glob(os.path.join(STEAM_DIR, "userdata", "*", "config"))
     checks.append(_check("Steam library", OK if users else WARN,
-                         f"{STEAM_DIR} ({len(users)} user(s)); Steam is {'running' if is_steam_running() else 'not running'}."
-                         if users else f"No Steam user found under {STEAM_DIR}; shortcuts cannot be added."))
+                         f"No Steam user found under {STEAM_DIR}; shortcuts cannot be added." if not users else
+                         f"{STEAM_DIR} ({len(users)} user(s)); Steam is running." if is_steam_running() else
+                         f"{STEAM_DIR} ({len(users)} user(s)); Steam is not running."))
 
     if is_steam_running():
         checks.append(_steam_interface())
@@ -138,25 +141,28 @@ def run_checks() -> Dict[str, Any]:
     from ..manager import migrate
     waiting = [g for g in lepton_games if migrate.needs_migration(g["package"])]
     state = FAIL if no_apk else (WARN if unported or blocked or waiting else OK)
-    detail = f"{len(games)} installed in {ANCHOR_DIR}."
+    detail = [f"{len(games)} installed in {ANCHOR_DIR}."]
     if no_apk:
-        detail += " Missing game.apk: " + ", ".join(no_apk) + "."
+        detail.append(f"Missing game.apk: {', '.join(no_apk)}.")
     if unported:
-        detail += " Need porting: " + ", ".join(unported) + "."
+        detail.append(f"Need porting: {', '.join(unported)}.")
     if blocked:
-        detail += " Cannot run: " + ", ".join(blocked) + "."
+        detail.append(f"Cannot run: {', '.join(blocked)}.")
     if waiting:
-        why = next((f" ({migrate.failed[g['package']]})" for g in waiting if g["package"] in migrate.failed), "")
-        detail += (" Not brought up to date for this FrameLoad yet: " + ", ".join(g["title"] for g in waiting) + f"{why}. "
-                   "Close them, check the free space, then restart FrameLoad.")
-    checks.append(_check("Installed games", state, detail))
+        why = next((migrate.failed[g["package"]] for g in waiting if g["package"] in migrate.failed), "")
+        names = ", ".join(g["title"] for g in waiting)
+        detail.append(f"Not brought up to date for this FrameLoad yet: {names} ({why})." if why else
+                      f"Not brought up to date for this FrameLoad yet: {names}.")
+        detail.append("Close them, check the free space, then restart FrameLoad.")
+    checks.append(_check("Installed games", state, " ".join(detail)))
 
     try:
         from ..installer import porting
         port = porting.status()
         ready = port["installed"] and port["tools_ready"]
         checks.append(_check("Quest porting (FramePort)", OK if ready else INFO,
-                             f"FramePort {port['version']} with its tools. {port.get('limited', '')}".strip() if ready
+                             f"FramePort {port['version']} with its tools. {port['limited']}" if ready and port.get("limited")
+                             else f"FramePort {port['version']} with its tools." if ready
                              else "FramePort is installed; its tools are not." if port["installed"]
                              else "Not set up. Needed only for Quest games that are not ported yet."))
     except Exception as e:
@@ -171,12 +177,12 @@ def run_checks() -> Dict[str, Any]:
         new_enough = bool(port.get("version")) and _version_tuple(port["version"]) >= QUEST3_SINCE
     except Exception:
         new_enough = False
-    checks.append(_check("Headset identity", OK if ported and not quest2 else (WARN if quest2 else INFO),
-                         f"{len(ported) - len(quest2)} of {len(ported)} ported games see a Meta Quest 3."
-                         + (f" Still Quest 2: {', '.join(quest2)}." + ("" if new_enough else
-                            " FramePort is older than 1.4.0, so they stay that way until it updates.")
-                            if quest2 else "")
-                         if ported else "No ported games yet."))
+    seen = [f"{len(ported) - len(quest2)} of {len(ported)} ported games see a Meta Quest 3." if ported else "No ported games yet."]
+    if quest2:
+        seen.append(f"Still Quest 2: {', '.join(quest2)}.")
+        if not new_enough:
+            seen.append("FramePort is older than 1.4.0, so they stay that way until it updates.")
+    checks.append(_check("Headset identity", OK if ported and not quest2 else (WARN if quest2 else INFO), " ".join(seen)))
     checks.append(_steamvr_settings())
     from . import screenshot
     view = screenshot.device()
@@ -190,19 +196,20 @@ def run_checks() -> Dict[str, Any]:
             build = framebridge_patch.find_build(port["version"])
             old = note_old_adapters(port["version"])
             own_fix = _version_tuple(port["version"]) >= framebridge_patch.OWN_FIX_SINCE
-            checks.append(_check("FrameBridge fixes", OK if build or own_fix else INFO,
-                                 (f"FramePort {port['version']} ports with FrameLoad's fixes ({build['tag']})." if build else
-                                  f"FramePort {port['version']} has the fix for games that stop at their loading screen itself."
-                                  if own_fix else
-                                  f"FramePort {port['version']} is too old for the fix of games that stop at their loading "
-                                  "screen; FrameLoad updates it by itself.")
-                                 + (f" Ported with FrameLoad's older one: {', '.join(old)}. If one crashes while it loads, "
-                                    "press Port Again on its page." if old else "")))
+            fixes = [f"FramePort {port['version']} ports with FrameLoad's fixes ({build['tag']})." if build else
+                     f"FramePort {port['version']} has the fix for games that stop at their loading screen itself." if own_fix else
+                     f"FramePort {port['version']} is too old for the fix of games that stop at their loading screen; "
+                     "FrameLoad updates it by itself."]
+            if old:
+                fixes += [f"Ported with FrameLoad's older one: {', '.join(old)}.",
+                          "If one crashes while it loads, press Port Again on its page."]
+            checks.append(_check("FrameBridge fixes", OK if build or own_fix else INFO, " ".join(fixes)))
         except Exception as e:
             checks.append(_check("FrameBridge fixes", WARN, str(e)))
     venv_ok = all(importlib.util.find_spec(m) for m in ("venv", "ensurepip"))
-    checks.append(_check("Python", OK if venv_ok else WARN,
-                         f"{platform.python_version()}" + ("" if venv_ok else "; venv/ensurepip missing, so FramePort cannot be installed automatically.")))
+    version = platform.python_version()
+    checks.append(_check("Python", OK if venv_ok else WARN, version if venv_ok else
+                         f"{version}; venv/ensurepip missing, so FramePort cannot be installed automatically."))
 
     store = storage_info()
     checks.append(_check("Storage", OK if store["free_gb"] >= 5 else WARN, f"{store['free_gb']} GB free in {HOME}."))
@@ -213,9 +220,11 @@ def run_checks() -> Dict[str, Any]:
     checks.append(_check("Cameras", INFO,
                          "; ".join(cameras) if cameras else "No video devices are visible to this user."))
     runtime = os.path.expanduser("~/.config/openxr/1/active_runtime.json")
-    checks.append(_check("Hand tracking", INFO,
-                         "Controller-driven (XR_EXT_hand_tracking from the controllers' finger sensors). "
-                         "The Frame has no camera hand tracking." + (f" OpenXR runtime: {os.path.realpath(runtime)}." if os.path.exists(runtime) else "")))
+    hands = ["Controller-driven (XR_EXT_hand_tracking from the controllers' finger sensors).",
+             "The Frame has no camera hand tracking."]
+    if os.path.exists(runtime):
+        hands.append(f"OpenXR runtime: {os.path.realpath(runtime)}.")
+    checks.append(_check("Hand tracking", INFO, " ".join(hands)))
 
     node = socket.gethostname()
     checks.append(_check("Dashboard address", INFO,

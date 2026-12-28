@@ -415,6 +415,7 @@ body.page-scrolls .main-content {
   font-weight: 600;
 }
 .select-styled.compact { min-height: 44px; padding: 8px 36px 8px 16px; font-size: 0.88rem; }
+html:not([lang="en"]) .select-styled:not(.compact) { padding-inline: 16px 28px; }  /* the browser's own arrow needs no more */
 .select-styled:focus { border-color: #ffffff; }
 select option { background: #2f2b28; color: #ffffff; }
 
@@ -484,7 +485,7 @@ a { color: inherit; }
 .control-group { gap: 12px; }
 /* Browse has no heading of its own; every other tab opens with one. */
 #tab-catalog > .control-bar::before {
-  content: "Browse";
+  content: var(--say-browse, "Browse");
   flex-basis: 100%;
   font-size: 2rem;
   line-height: 1.15;
@@ -523,6 +524,7 @@ a { color: inherit; }
   color: #ffffff;
 }
 .dropdown-item svg { vertical-align: -2px; margin-right: 10px; }
+@media (max-width: 720px) { .dropdown-item { white-space: normal; } }
 .dropdown-item:hover { background: rgba(255, 255, 255, 0.12); color: #ffffff; }
 #tab-library > .control-bar > div { flex-wrap: wrap; justify-content: flex-end; }
 #tab-library > .control-bar button, #tab-library > .control-bar select { white-space: nowrap; }
@@ -733,7 +735,7 @@ a { color: inherit; }
 /* A search with no matches is drawn by app.js without the look's heading: the bar shows its own title then. */
 #tab-library:has(#library-view > .empty-state) > .control-bar { grid-column: 1 / -1; justify-content: space-between; }
 #tab-library:has(#library-view > .empty-state) > .control-bar h2 { display: block; font-size: 0 !important; line-height: 1; }
-#tab-library:has(#library-view > .empty-state) > .control-bar h2::before { content: "Library"; font-size: 2.5rem; letter-spacing: -0.015em; }
+#tab-library:has(#library-view > .empty-state) > .control-bar h2::before { content: var(--say-library, "Library"); font-size: 2.5rem; letter-spacing: -0.015em; }
 #tab-library:has(#library-view > .empty-state) #library-count { display: none !important; }
 #library-view > .empty-state { padding: 46px 24px; }
 
@@ -915,6 +917,8 @@ a { color: inherit; }
 /* A running VR game: Show beside Stop */
 .sp-round.show { right: 78px; }
 .sp-card:has(.sp-round.show) .sp-card-info { right: 142px; }
+html:not([lang="en"]) .sp-card:has(.sp-round.update, .sp-round.show) .sp-card-info { right: 134px; }
+html:not([lang="en"]) .sp-card:has(.sp-round.update, .sp-round.show) small { font-size: 0.8rem; }
 
 /* Every game and app: rounded-square icons with the name below, like a headset's home screen */
 .sp-grid {

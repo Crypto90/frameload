@@ -633,6 +633,7 @@ button.e-hc:hover { color: #eceef2; }
 .e-nm { min-width: 0; display: grid; gap: 2px; }
 .e-nm b { font-size: 14px; line-height: 18px; font-weight: 600; color: #eceef2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .e-nm small { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; line-height: 18px; color: #868c98; white-space: nowrap; overflow: hidden; }
+html:not([lang="en"]) .e-nm small { gap: 4px; }
 .e-k {
   flex: none;
   height: 18px;
@@ -788,7 +789,7 @@ button.e-hc:hover { color: #eceef2; }
 }
 .e-sub { margin-top: 4px; display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; line-height: 18px; color: #a4a9b4; white-space: nowrap; }
 .e-sub span { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); font-size: 12px; }
-.e-acts { margin-top: 16px; display: flex; gap: 8px; }
+.e-acts { margin-top: 16px; display: flex; flex-wrap: wrap; gap: 8px; }
 .e-btn {
   height: 44px;
   display: inline-flex;
@@ -811,7 +812,7 @@ button.e-hc:hover { color: #eceef2; }
 }
 .e-btn:hover { background: #22252e; }
 .e-btn .ic { width: 18px; height: 18px; }
-.e-btn.pri { flex: 1; background: var(--accent); color: var(--accent-ink); box-shadow: none; }
+.e-btn.pri { flex: 1 0 auto; background: var(--accent); color: var(--accent-ink); box-shadow: none; }
 .e-btn.pri:hover { background: #b4a6ff; }
 .e-btn.pri.warn { background: var(--warn); color: #1f1606; }
 .e-btn.pri.warn:hover { background: #f8d08a; }

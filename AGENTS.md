@@ -139,7 +139,9 @@ FrameLoad/
 │       │   ├── css/
 │       │   │   ├── style.css # The neon base; every colour, font and radius as a token
 │       │   │   └── skins/    # One stylesheet per look (a-f), loaded only while that look is active
+│       │   ├── i18n/         # One list of texts per language besides English (de.js), written by scripts/texts.py
 │       │   ├── js/
+│       │   │   ├── i18n.js   # The language of the page: tr``, ts(), tn(), countOf(), translatePage()
 │       │   │   ├── app.js    # The dashboard
 │       │   │   ├── gamepad.js # Controller, keyboard, laser drag, scroll arrows
 │       │   │   └── skins/    # One view per look (a-f): how it draws the library, registered with registerSkin()
@@ -152,6 +154,8 @@ FrameLoad/
 ├── scripts/
 │   ├── build_release.py      # Builds tarballs, self-extracting installer, SHA256SUMS, and release notes
 │   ├── publish_release.sh    # Gives the GitHub release of a tag its files and notes (gh), never replaces a file
+│   ├── texts.py              # Finds the dashboard's texts, says which translations are missing, writes the lists
+│   ├── texts_by_hand.txt     # The server's texts that texts.py cannot tell from logs and commands
 │   └── sync_release_notes.py # By hand: rewrites the notes of the vX.Y.Z releases on GitHub from CHANGELOG.md
 ├── native/framebridge/       # FrameLoad's patches for FramePort's adapter and their build (README.md)
 ├── website/                  # frameload.crypto90.de: the compatibility list (README.md)
@@ -253,6 +257,7 @@ Verified against Valve's Lepton source (`compat_tool/liblepton/*.sh`) and FrameP
 42. **Names in the dashboard's HTML.** Titles, packages, file names and catalogue texts are other people's text: `escapeHtml()` in markup, `jsArg()` in inline handlers (it writes its own quotes, never '${...}'), `escapeHtml(cssUrl())` in a style, `encodeURIComponent()` in a URL. A picture's replacement goes into `data-fallback`, never into an inline `onerror`. Looks get them as `ctx.esc`, `ctx.arg`, `ctx.cssUrl`. `tests/test_dashboard_escaping.py` draws every look with a crafted name.
 43. **Saves come first.** Everything that moves, uninstalls, backs up or restores a game holds `fsutil.game_change()` and reads the record inside it, with `installed.read_record()`. Which folder is the game is decided in `installed.pick_game()` only, and nothing may ever delete a `.kept-*` folder. The original of a move goes only after the copy was compared and is on the drive (`fsutil.drive_writes`). A backup counts only once it was read back to its end, and a restore backs up the present state first. → [docs/design/saves.md](docs/design/saves.md)
 44. **What the server answers (server.py).** Never let a route end without an answer and never catch only to hide. Send with `send_json`, `send_text`, `send_body`, `serve_file` or `send_checked`. Other devices have limits, the headset is never refused. `frameload` commands that change a setting ask the running server (`cli.ask_server`). → [docs/design/server.md](docs/design/server.md)
+45. **Languages (static/js/i18n.js).** The code speaks English. Every text a player reads goes through ``tr`...` ``, `countOf()` or, when the server sent it, `ts()`; texts in the pages' files need nothing. Whole sentences, never glued together, and never compare a text that was translated. Whoever adds or changes a text changes `static/i18n/de.js` with it (`scripts/texts.py de`), with "du" and the words of the list in the document. Logs, reports, the terminal and names stay English. `i18n.js` has to run in Chromium 83 (Qt 5) and never compares a text with a regular expression made from the list. → [docs/design/languages.md](docs/design/languages.md)
 
 ---
 

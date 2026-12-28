@@ -187,7 +187,7 @@ def extract_archive(
             _report_extract_progress(progress_callback, 0.0, f"7z error: {err_output[:200]}")
             return False
 
-        _report_extract_progress(progress_callback, 1.0, f"Extracted {base_name} (100%)")
+        _report_extract_progress(progress_callback, 1.0, "Extracted {0} (100%)".format(base_name))
         return True
     except Exception as e:
         _report_extract_progress(progress_callback, 0.0, f"Decompression process error: {e}")

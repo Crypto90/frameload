@@ -1,8 +1,8 @@
 // Look E: Command Center. A side bar (sections, recent games, activity, device status) and a
 // sortable library list beside a detail panel for the selected game. See registerSkin in app.js.
 (function () {
-  const TAB_NAMES = { library: "Library", catalog: "Browse", sideload: "Install file", downloads: "Downloads", storage: "Storage", system: "System" };
-  const FILTERS = [["all", "All"], ["vr", "VR"], ["2d", "2D"], ["attention", "Attention"]];
+  const TAB_NAMES = { library: tr`Library`, catalog: tr`Browse`, sideload: tr`Install file`, downloads: tr`Downloads`, storage: tr`Storage`, system: tr`System` };
+  const FILTERS = [["all", tr`All`], ["vr", "VR"], ["2d", "2D"], ["attention", tr`Attention`]];
   // Column headers that sort; the app's sort keys (setLibrarySort).
   const SORTABLE = { name: "name", size: "size", last: "recent" };
 
@@ -44,33 +44,28 @@
     return `<img class="${cls}" src="${esc(view.ctx.art(g, "icon"))}" alt="" draggable="false" decoding="async" loading="lazy" data-fallback="${fallback}">`;
   }
 
-  function hoursText(g) {
-    const s = Number(g.playtime_seconds) || 0;
-    if (s < 60) return "";
-    if (s < 3600) return `${Math.round(s / 60)} min`;
-    return `${(s / 3600).toFixed(s < 36000 ? 1 : 0)} h`;
-  }
+  const hoursText = (g) => view.ctx.hours(g.playtime_seconds);
 
   function lastText(g) {
-    if (g.is_running) return "Now";
-    return g.last_played ? cap(view.ctx.ago(g.last_played)) : "Never";
+    if (g.is_running) return tr`Now`;
+    return g.last_played ? cap(view.ctx.ago(g.last_played)) : tr`Never`;
   }
 
   function driveShort(g) {
-    if (!g.is_external) return "Internal";
-    return g.device_name || "External";
+    if (!g.is_external) return tr`Internal`;
+    return ts(g.device_name) || tr`External`;
   }
 
   function chip(g) {
-    if (g.is_running) return '<span class="e-chip ok"><i></i>Playing</span>';
-    if (g.port_failed) return '<span class="e-chip bad">Port failed</span>';
-    if (level(g) === "blocked") return '<span class="e-chip bad">Cannot run</span>';
-    if (level(g) === "needs_port") return '<span class="e-chip warn">Needs porting</span>';
-    if (view.ctx.updateFor(g)) return '<span class="e-chip info">Update</span>';
+    if (g.is_running) return `<span class="e-chip ok"><i></i>${tr`Playing`}</span>`;
+    if (g.port_failed) return `<span class="e-chip bad">${tr`Port failed`}</span>`;
+    if (level(g) === "blocked") return `<span class="e-chip bad">${tr`Cannot run`}</span>`;
+    if (level(g) === "needs_port") return `<span class="e-chip warn">${tr`Needs porting`}</span>`;
+    if (view.ctx.updateFor(g)) return `<span class="e-chip info">${tr`Update`}</span>`;
     const c = view.ctx.community(g);
     if (c) {
       const tone = { working: "ok", partial: "warn", broken: "bad" }[c.status];
-      return `<span class="e-chip ${tone}" title="Compatibility list: ${esc(c.note)}"><i></i>${esc(c.label)}</span>`;
+      return `<span class="e-chip ${tone}" title="${esc(tr`Compatibility list: ${c.note}`)}"><i></i>${esc(c.label)}</span>`;
     }
     return "";
   }
@@ -84,7 +79,7 @@
       <div class="e-row${on ? " on" : ""}${g.is_running ? " live" : ""}" role="button" tabindex="0" data-nav-key="row:${pkg}" data-package="${pkg}"
            aria-pressed="${on}" aria-label="${esc(g.title)}" onclick="eLook.pick(${arg(g.package)})">
         <span class="e-art">${iconImg(g, "")}</span>
-        <span class="e-nm"><b>${esc(g.title)}</b><small><i class="e-k">${isVr(g) ? "VR" : "2D"}</i>${hours ? `${hours} played` : g.last_played ? "Play time not recorded" : "Not played yet"}</small></span>
+        <span class="e-nm"><b>${esc(g.title)}</b><small><i class="e-k">${isVr(g) ? "VR" : "2D"}</i>${hours ? tr`${hours} played` : g.last_played ? tr`Play time not recorded` : tr`Not played yet`}</small></span>
         <span class="e-c e-size">${g.apk_size ? bytes(g.apk_size) : "&ndash;"}</span>
         <span class="e-c e-drive">${esc(driveShort(g))}</span>
         <span class="e-c e-last">${esc(lastText(g))}</span>
@@ -100,11 +95,11 @@
     };
     return `
       <div class="e-head" role="row">
-        ${col("name", "Name", "e-hn")}
-        ${col("size", "Size", "e-size r")}
-        <span class="e-hc e-drive static">Drive</span>
-        ${col("last", "Last played", "e-last")}
-        <span class="e-hc e-status static">Status</span>
+        ${col("name", tr`Name`, "e-hn")}
+        ${col("size", tr`Size`, "e-size r")}
+        <span class="e-hc e-drive static">${tr`Drive`}</span>
+        ${col("last", tr`Last played`, "e-last")}
+        <span class="e-hc e-status static">${tr`Status`}</span>
       </div>`;
   }
 
@@ -113,44 +108,44 @@
     const added = view.ctx.state.librarySort === "installed";
     return `
       <div class="e-lfoot">
-        <span class="e-sum"><b>${shown.length} ${shown.length === 1 ? "title" : "titles"}</b> &middot; ${bytes(total)} of apps</span>
-        <button type="button" class="e-tbtn${added ? " on" : ""}" aria-pressed="${added}" data-nav-key="tool-sort:installed" onclick="setLibrarySort('installed')">Newest installs first</button>
-        <button type="button" class="e-tbtn" data-nav-key="tool:updates" onclick="checkForUpdates(true)">Check for updates</button>
+        <span class="e-sum"><b>${countOf(shown.length, "title")}</b> &middot; ${tr`${bytes(total)} of apps`}</span>
+        <button type="button" class="e-tbtn${added ? " on" : ""}" aria-pressed="${added}" data-nav-key="tool-sort:installed" onclick="setLibrarySort('installed')">${tr`Newest installs first`}</button>
+        <button type="button" class="e-tbtn" data-nav-key="tool:updates" onclick="checkForUpdates(true)">${tr`Check for updates`}</button>
         <span class="e-hints" aria-hidden="true">
-          <span><b class="e-key">A</b>Select, again to open</span>
-          <span><b class="e-key">LB</b><b class="e-key">RB</b>Sections</span>
+          <span><b class="e-key">A</b>${tr`Select, again to open`}</span>
+          <span><b class="e-key" translate="no">LB</b><b class="e-key" translate="no">RB</b>${tr`Sections`}</span>
         </span>
       </div>`;
   }
 
   // --- Detail panel -------------------------------------------------------------------------
   function controlsText(g) {
-    if (!isVr(g)) return "Pointer and gamepad";
-    if (!g.framebridge) return "As the game asks";
+    if (!isVr(g)) return tr`Pointer and gamepad`;
+    if (!g.framebridge) return tr`As the game asks`;
     const mode = (g.settings && g.settings.hand_input) || "auto";
-    if (mode === "hands") return "Hands (finger sensors)";
-    if (mode === "controllers") return "Touch controllers";
-    return g.hand_tracking === "required" ? "Automatic: hands" : "Automatic: controllers";
+    if (mode === "hands") return tr`Hands (finger sensors)`;
+    if (mode === "controllers") return tr`Touch controllers`;
+    return g.hand_tracking === "required" ? tr`Automatic: hands` : tr`Automatic: controllers`;
   }
 
   function portingHtml(g) {
     const okLine = (text) => `<b class="ok">${ic("check")}${esc(text)}</b>`;
-    if (g.port_failed) return `<b class="bad">Port failed</b>`;
-    if (level(g) === "blocked") return `<b class="bad">Cannot run on the Frame</b>`;
-    if (level(g) === "needs_port") return `<b class="warn">Needs porting</b>`;
-    if (!isVr(g)) return okLine("Not needed");
-    if (g.framebridge) return okLine("Ported by FramePort");
-    if (level(g) === "ready") return okLine("Runs as it is");
-    return `<b>${esc((g.compat && g.compat.label) || "Unknown")}</b>`;
+    if (g.port_failed) return `<b class="bad">${tr`Port failed`}</b>`;
+    if (level(g) === "blocked") return `<b class="bad">${tr`Cannot run on the Frame`}</b>`;
+    if (level(g) === "needs_port") return `<b class="warn">${tr`Needs porting`}</b>`;
+    if (!isVr(g)) return okLine(tr`Not needed`);
+    if (g.framebridge) return okLine(tr`Ported by FramePort`);
+    if (level(g) === "ready") return okLine(tr`Runs as it is`);
+    return `<b>${esc((g.compat && ts(g.compat.label)) || tr`Unknown`)}</b>`;
   }
 
   function primaryHtml(g) {
     const pkg = arg(g.package);
     // A running VR game resumes by closing Steam's menu over it (Show); a 2D app is a window of its own.
     if (g.is_running && g.is_vr) {
-      return `<button type="button" class="e-btn pri" data-nav-key="det:pri" title="Close Steam's menu so ${esc(g.title)} is in front" aria-label="Show ${esc(g.title)}" onclick="showGame(${pkg})">${ic("play")}Show</button>`;
+      return `<button type="button" class="e-btn pri" data-nav-key="det:pri" title="${esc(tr`Close Steam's menu so ${g.title} is in front`)}" aria-label="${esc(tr`Show ${g.title}`)}" onclick="showGame(${pkg})">${ic("play")}${tr`Show`}</button>`;
     }
-    if (g.is_running) return `<button type="button" class="e-btn pri" data-nav-key="det:pri" onclick="launchGame(${pkg})">${ic("play")}Resume</button>`;
+    if (g.is_running) return `<button type="button" class="e-btn pri" data-nav-key="det:pri" onclick="launchGame(${pkg})">${ic("play")}${tr`Resume`}</button>`;
     const start = view.ctx.start(g);
     return `<button type="button" class="e-btn${start.blocked ? "" : needsPort(g) ? " pri warn" : " pri"}" data-nav-key="det:pri" title="${esc(start.title)}" onclick="${start.press}">${ic(start.icon)}${esc(start.label)}</button>`;
   }
@@ -160,49 +155,49 @@
     const pkg = arg(g.package);
     const ctx = view.ctx;
     const session = g.is_running && g.last_played ? Math.max(1, Math.round((Date.now() / 1000 - g.last_played) / 60)) : 0;
-    const sessionText = session ? (session < 60 ? `${session} min` : `${(session / 60).toFixed(1)} h`) : "";
-    const added = g.installed_time ? new Date(g.installed_time * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" }) : "";
-    const drive = g.device_name || (g.is_external ? "External drive" : "Internal storage");
+    const sessionText = session ? tn(session < 60 ? `${session} min` : `${(session / 60).toFixed(1)} h`) : "";
+    const added = g.installed_time ? new Date(g.installed_time * 1000).toLocaleDateString(LOCALE, { day: "numeric", month: "short" }) : "";
+    const drive = ts(g.device_name) || (g.is_external ? tr`External drive` : tr`Internal storage`);
     const hours = hoursText(g);
-    const version = [g.version_name ? `${g.version_name}` : "", added ? `added ${added}` : ""].filter(Boolean).join(" · ");
+    const version = [g.version_name ? `${g.version_name}` : "", added ? tr`added ${added}` : ""].filter(Boolean).join(" · ");
     const fallback = esc(ctx.art(g, "poster"));
     const lepton = isLepton(g);
     return `
       <div class="e-hero">
         <img src="${esc(ctx.art(g, "banner"))}" alt="" draggable="false" decoding="async" data-fallback="${fallback}">
-        ${g.is_running ? `<span class="e-live"><i></i>Playing${sessionText ? ` &middot; ${sessionText}` : ""}</span>` : ""}
+        ${g.is_running ? `<span class="e-live"><i></i>${tr`Playing`}${sessionText ? ` &middot; ${sessionText}` : ""}</span>` : ""}
       </div>
       <div class="e-dbody">
         <h3 class="e-title" title="${esc(g.title)}">${esc(g.title)}</h3>
         <div class="e-sub"><i class="e-k">${isVr(g) ? "VR" : "2D"}</i><span>${esc(g.package)}</span></div>
         <div class="e-acts">
           ${primaryHtml(g)}
-          ${ctx.updateFor(g) && !g.is_running ? `<button type="button" class="e-btn" data-nav-key="det:update" title="${esc(ctx.updateTitle(g))}" onclick="updateGame(${pkg})">${ic("update")}<span>Update</span></button>` : ""}
-          ${g.is_running ? `<button type="button" class="e-btn stop" data-nav-key="det:stop" onclick="stopGame(${pkg})">${ic("stop")}Stop</button>` : ""}
-          ${lepton ? `<button type="button" class="e-btn${g.is_running ? " e-sq" : ""}" data-nav-key="det:settings" onclick="openSettingsModal(${pkg})" aria-label="Settings" title="Settings">${ic("settings")}<span>Settings</span></button>` : ""}
+          ${ctx.updateFor(g) && !g.is_running ? `<button type="button" class="e-btn" data-nav-key="det:update" title="${esc(ctx.updateTitle(g))}" onclick="updateGame(${pkg})">${ic("update")}<span>${tr`Update`}</span></button>` : ""}
+          ${g.is_running ? `<button type="button" class="e-btn stop" data-nav-key="det:stop" onclick="stopGame(${pkg})">${ic("stop")}${tr`Stop`}</button>` : ""}
+          ${lepton ? `<button type="button" class="e-btn${g.is_running ? " e-sq" : ""}" data-nav-key="det:settings" onclick="openSettingsModal(${pkg})" aria-label="${tr`Settings`}" title="${tr`Settings`}">${ic("settings")}<span>${tr`Settings`}</span></button>` : ""}
         </div>
-        ${needsPort(g) && g.port_failed && g.port_error ? `<p class="e-note warn">${esc(g.port_error)}</p>` : ""}
+        ${needsPort(g) && g.port_failed && g.port_error ? `<p class="e-note warn">${esc(ts(g.port_error))}</p>` : ""}
         <div class="e-stats">
-          <div><span class="e-label">Play time</span><b>${hours || "&ndash;"}</b></div>
-          <div><span class="e-label">Last played</span><b>${esc(lastText(g))}</b></div>
+          <div><span class="e-label">${tr`Play time`}</span><b>${hours || "&ndash;"}</b></div>
+          <div><span class="e-label">${tr`Last played`}</span><b>${esc(lastText(g))}</b></div>
         </div>
         <dl class="e-dl">
-          <div><dt>Drive</dt><dd>${esc(drive)}</dd></div>
-          <div><dt>Size</dt><dd>${g.apk_size ? bytes(g.apk_size) : "&ndash;"}</dd></div>
-          <div><dt>Porting</dt><dd>${portingHtml(g)}</dd></div>
-          <div><dt>Controls</dt><dd>${esc(controlsText(g))}</dd></div>
-          <div><dt>Version</dt><dd>${version ? esc(version) : "&ndash;"}</dd></div>
+          <div><dt>${tr`Drive`}</dt><dd>${esc(drive)}</dd></div>
+          <div><dt>${tr`Size`}</dt><dd>${g.apk_size ? bytes(g.apk_size) : "&ndash;"}</dd></div>
+          <div><dt>${tr`Porting`}</dt><dd>${portingHtml(g)}</dd></div>
+          <div><dt>${tr`Controls`}</dt><dd>${esc(controlsText(g))}</dd></div>
+          <div><dt>${tr`Version`}</dt><dd>${version ? esc(version) : "&ndash;"}</dd></div>
         </dl>
       </div>
       <div class="e-more${view.moreOpen ? " open" : ""}" id="e-more" data-nav-key="det:menu">
-        ${lepton ? `<button type="button" class="e-mi" onclick="openLogModal(${pkg})">Launch log</button>` : ""}
-        ${lepton && g.last_session && g.last_session.abnormal ? `<button type="button" class="e-mi" onclick="eLook.more(false); openSessionDialog(${pkg})">What happened</button>` : ""}
-        <button type="button" class="e-mi" onclick="backupSaves(${pkg})">Back up saves</button>
-        <button type="button" class="e-mi danger" onclick="eLook.more(false); uninstallGame(${pkg})">Uninstall</button>
+        ${lepton ? `<button type="button" class="e-mi" onclick="openLogModal(${pkg})">${tr`Launch log`}</button>` : ""}
+        ${lepton && g.last_session && g.last_session.abnormal ? `<button type="button" class="e-mi" onclick="eLook.more(false); openSessionDialog(${pkg})">${tr`What happened`}</button>` : ""}
+        <button type="button" class="e-mi" onclick="backupSaves(${pkg})">${tr`Back up saves`}</button>
+        <button type="button" class="e-mi danger" onclick="eLook.more(false); uninstallGame(${pkg})">${tr`Uninstall`}</button>
       </div>
       <div class="e-dfoot">
-        <button type="button" class="e-btn sm" data-nav-key="det:open" onclick="openGameModal(${pkg}, 'installed')">${ic("arrow")}Open page</button>
-        <button type="button" class="e-btn sm e-sq e-push${view.moreOpen ? " on" : ""}" data-nav-key="det:more" aria-expanded="${view.moreOpen}" aria-label="More actions" title="More actions" onclick="eLook.more()">${ic("dots")}</button>
+        <button type="button" class="e-btn sm" data-nav-key="det:open" onclick="openGameModal(${pkg}, 'installed')">${ic("arrow")}${tr`Open page`}</button>
+        <button type="button" class="e-btn sm e-sq e-push${view.moreOpen ? " on" : ""}" data-nav-key="det:more" aria-expanded="${view.moreOpen}" aria-label="${tr`More actions`}" title="${tr`More actions`}" onclick="eLook.more()">${ic("dots")}</button>
       </div>`;
   }
 
@@ -227,7 +222,7 @@
     const games = all.filter((g) => words.every((w) => `${g.title || ""} ${g.package || ""}`.toLowerCase().includes(w)));
     const c = counts(games);
     const count = document.getElementById("e-hcount");
-    if (count) count.textContent = games.length === all.length ? String(all.length) : `${games.length} of ${all.length}`;
+    if (count) count.textContent = games.length === all.length ? String(all.length) : tr`${games.length} of ${all.length}`;
     const seg = document.getElementById("e-seg");
     if (seg) {  // the buttons stay, so the one with the focus keeps it
       if (!seg.childElementCount) {
@@ -254,9 +249,9 @@
     if (!nav.querySelector(".e-side")) {
       nav.innerHTML = `
         <div class="e-side">
-          <div class="e-label e-sl" id="e-recent-label">Recent</div>
+          <div class="e-label e-sl" id="e-recent-label">${tr`Recent`}</div>
           <div class="e-recent" id="e-recent"></div>
-          <div class="e-label e-sl">Activity</div>
+          <div class="e-label e-sl">${tr`Activity`}</div>
           <div class="e-activity" id="e-activity"></div>
           <div class="e-dev" id="e-dev"></div>
         </div>`;
@@ -274,7 +269,7 @@
     box.hidden = !recent.length;
     box.innerHTML = recent.map((g) => `
       <button type="button" class="e-ritem" data-nav-key="side:${esc(g.package)}" onclick="eLook.open(${arg(g.package)})" title="${esc(g.title)}">
-        <span class="e-ra">${iconImg(g, "")}</span><em>${esc(g.title)}</em>${g.is_running ? '<i class="e-dot" aria-label="Running"></i>' : ""}
+        <span class="e-ra">${iconImg(g, "")}</span><em>${esc(g.title)}</em>${g.is_running ? `<i class="e-dot" aria-label="${tr`Running`}"></i>` : ""}
       </button>`).join("");
   }
 
@@ -285,7 +280,7 @@
     if (box) {
       const { port, move, download: dl } = ctx.activity || {};
       const jobs = [];
-      if (port) jobs.push({ cls: "port", onclick: "openPortingModal()", label: port.label, percent: port.queued ? 100 : port.percent, value: port.queued ? "Waiting" : `${port.percent}%`, detail: "" });
+      if (port) jobs.push({ cls: "port", onclick: "openPortingModal()", label: port.label, percent: port.queued ? 100 : port.percent, value: port.queued ? tr`Waiting` : `${port.percent}%`, detail: "" });
       if (move) jobs.push({ cls: "move", onclick: "goToTab('storage')", label: move.label, percent: move.percent, value: `${move.percent}%`, detail: "" });
       if (dl) jobs.push({ cls: "dl", onclick: "goToTab('downloads')", label: dl.label, percent: dl.percent, value: `${dl.percent}%`, detail: dl.detail || "" });
       const shape = jobs.map((j) => j.cls).join() || "idle";
@@ -295,7 +290,7 @@
           <button type="button" class="e-job ${j.cls}" data-nav-key="job:${j.cls}" onclick="${j.onclick}">
             <span class="e-jt"><b></b><em></em></span>
             <span class="e-bar"><s></s></span>
-          </button>`).join("")}</div>` : '<p class="e-idle">Nothing downloading, porting or moving.</p>';
+          </button>`).join("")}</div>` : `<p class="e-idle">${tr`Nothing downloading, porting or moving.`}</p>`;
         if (window.gamepadNav) window.gamepadNav.updateFocusables();
       }
       jobs.forEach((j) => {
@@ -312,17 +307,17 @@
       if (!dev.firstElementChild) {
         dev.innerHTML = `
           <span class="e-dcell"><b data-f="bat"></b><small data-f="plug"></small></span>
-          <button type="button" class="e-dcell" onclick="openStorageTab()" title="Storage"><b data-f="free"></b><small>Free</small></button>
-          <button type="button" class="e-dcell" onclick="openPerformanceCard()" title="Performance"><b data-f="cpu"></b><small>CPU</small></button>
+          <button type="button" class="e-dcell" onclick="openStorageTab()" title="${tr`Storage`}"><b data-f="free"></b><small>${tr`Free`}</small></button>
+          <button type="button" class="e-dcell" onclick="openPerformanceCard()" title="${tr`Performance`}"><b data-f="cpu"></b><small>CPU</small></button>
           <button type="button" class="e-dcell" onclick="openPerformanceCard()"><b data-f="ram"></b><small>RAM</small></button>`;
       }
       const figure = (key, value) => set(dev.querySelector(`[data-f="${key}"]`), value == null ? "\u2013" : value);
       figure("bat", d.battery == null ? null : `${d.battery}%`);
-      figure("plug", d.plugged ? "Charging" : "Battery");
+      figure("plug", d.plugged ? tr`Charging` : tr`Battery`);
       figure("free", d.freeGb == null ? null : `${Math.round(d.freeGb)} GB`);
       figure("cpu", d.cpu == null ? null : `${d.cpu}%`);
-      figure("ram", d.ramUsedGb == null ? null : `${d.ramUsedGb} GB`);
-      dev.lastElementChild.title = d.ramUsedGb == null ? "Memory" : `RAM ${d.ramUsedGb} of ${d.ramTotalGb} GB used`;
+      figure("ram", d.ramUsedGb == null ? null : tn(`${d.ramUsedGb} GB`));
+      dev.lastElementChild.title = d.ramTitle || tr`Memory`;
     }
   }
 
@@ -339,19 +334,19 @@
     const label = (FILTERS.find(([k]) => k === view.filter) || FILTERS[0])[1];
     root.innerHTML = `
       <div class="e-lib">
-        <section class="e-list" aria-label="Library">
+        <section class="e-list" aria-label="${tr`Library`}">
           ${headHtml()}
           <div class="e-rows">
             ${shown.length ? shown.map(rowHtml).join("") : `
               <div class="e-none">
-                <b>Nothing under ${esc(label)}</b>
-                <span>${view.filter === "attention" ? "Every game is ready to play." : "No game in your library matches this filter."}</span>
-                <button type="button" class="e-btn sm" data-nav-key="tool-filter:all" onclick="eLook.filter('all')">Show all</button>
+                <b>${tr`Nothing under ${esc(label)}`}</b>
+                <span>${view.filter === "attention" ? tr`Every game is ready to play.` : tr`No game in your library matches this filter.`}</span>
+                <button type="button" class="e-btn sm" data-nav-key="tool-filter:all" onclick="eLook.filter('all')">${tr`Show all`}</button>
               </div>`}
           </div>
           ${footHtml(shown)}
         </section>
-        <aside class="e-det" id="e-det" aria-label="Selected game">${detailHtml(findGame(view.selected))}</aside>
+        <aside class="e-det" id="e-det" aria-label="${tr`Selected game`}">${detailHtml(findGame(view.selected))}</aside>
       </div>`;
     renderHeader();
     renderRecent();
@@ -364,11 +359,11 @@
     return `
       <div class="e-empty">
         <span class="e-empty-mark">${ctx.icon("download")}</span>
-        <h3>Your library is empty</h3>
-        <p>Install something from Browse, or a file you already have. Everything you install appears here and in your Steam library.</p>
+        <h3>${tr`Your library is empty`}</h3>
+        <p>${tr`Install something from Browse, or a file you already have. Everything you install appears here and in your Steam library.`}</p>
         <div class="e-empty-acts">
-          <button type="button" class="e-btn pri" onclick="goToTab('catalog')">Browse apps</button>
-          <button type="button" class="e-btn" onclick="goToTab('sideload')">Install a file</button>
+          <button type="button" class="e-btn pri" onclick="goToTab('catalog')">${tr`Browse apps`}</button>
+          <button type="button" class="e-btn" onclick="goToTab('sideload')">${tr`Install a file`}</button>
         </div>
       </div>`;
   }
@@ -386,12 +381,12 @@
     if (header && !header.querySelector(".e-hl")) {
       const hl = document.createElement("div");
       hl.className = "e-hl";
-      hl.innerHTML = `<h1 class="e-htitle"><span id="e-htitle">Library</span><small id="e-hcount"></small></h1><div class="e-seg" id="e-seg" role="group" aria-label="Show"></div>`;
+      hl.innerHTML = `<h1 class="e-htitle"><span id="e-htitle">${tr`Library`}</span><small id="e-hcount"></small></h1><div class="e-seg" id="e-seg" role="group" aria-label="${tr`Show`}"></div>`;
       header.insertBefore(hl, header.firstChild);
       const ht = document.createElement("div");
       ht.className = "e-ht";
       ht.innerHTML = `
-        <button type="button" class="e-ibtn" onclick="loadInstalled()" title="Refresh the library" aria-label="Refresh the library">${ctx.icon("port")}</button>`;
+        <button type="button" class="e-ibtn" onclick="loadInstalled()" title="${tr`Refresh the library`}" aria-label="${tr`Refresh the library`}">${ctx.icon("port")}</button>`;
       const search = header.querySelector(".search-wrapper");
       header.insertBefore(ht, search ? search.nextSibling : null);
     }

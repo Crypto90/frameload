@@ -4,8 +4,7 @@
   "use strict";
   let appState = null;  // app.js's state, kept from the last call so unmount() can restore the chips
 
-  // Same rounding as app.js's gb(), so the chip reads the same in every look.
-  const gb = bytes => (bytes / 1024 ** 3).toFixed(bytes >= 10 * 1024 ** 3 ? 0 : 1);
+  // The figures as app.js writes them (gb), so the chip reads the same in every look.
   function perfText(state) {
     const snap = state && state.perf && state.perf.last;
     if (!snap || typeof snap.cpu_percent !== "number" || !snap.memory) return null;
@@ -26,14 +25,14 @@
         bat.hidden = false;
         const low = dev.battery <= 20 && !dev.plugged;
         bat.classList.toggle("nd-low", low);
-        bat.title = `Battery ${dev.battery}%${dev.plugged ? ", charging" : ""}`;
-        bat.innerHTML = `${ctx.icon("battery")}<span>${dev.battery}%</span>${dev.plugged ? '<span class="nd-plug" aria-label="charging">&#9889;</span>' : ""}`;
+        bat.title = dev.plugged ? tr`Battery ${dev.battery}%, charging` : tr`Battery ${dev.battery}%`;
+        bat.innerHTML = `${ctx.icon("battery")}<span>${dev.battery}%</span>${dev.plugged ? `<span class="nd-plug" aria-label="${tr`charging`}">&#9889;</span>` : ""}`;
       }
     }
     const drive = document.getElementById("header-storage");
     if (drive && dev.freeGb != null) {
-      drive.innerHTML = `${ctx.icon("drive")}<span class="nd-long">${dev.freeGb} GB free</span><span class="nd-short">${Math.round(dev.freeGb)} GB</span>`;
-      drive.title = `${dev.freeGb} GB free · open Storage`;
+      drive.innerHTML = `${ctx.icon("drive")}<span class="nd-long">${tr`${dev.freeGb} GB free`}</span><span class="nd-short">${Math.round(dev.freeGb)} GB</span>`;
+      drive.title = tr`${dev.freeGb} GB free · open Storage`;
     }
     // Long and short figures: narrower windows show the short ones (.nd-short), see d.css.
     const perf = document.getElementById("header-perf");
@@ -58,13 +57,13 @@
     }
     const drive = document.getElementById("header-storage");
     if (drive) {
-      drive.textContent = sys.storage ? `💾 ${sys.storage.free_gb} GB Free` : "💾 -- GB Free";
-      drive.title = "Open Steam Storage Manager";
+      drive.textContent = sys.storage ? tr`💾 ${sys.storage.free_gb} GB Free` : tr`💾 -- GB Free`;
+      drive.title = tr`Open Steam Storage Manager`;
     }
     const perf = document.getElementById("header-perf");
     const text = perfText(state);
     if (perf) {
-      perf.title = "CPU and memory use";
+      perf.title = tr`CPU and memory use`;
       if (text) perf.textContent = `${text.cpu} · ${text.ram}`;
     }
   }
@@ -96,27 +95,27 @@
     const level = (game.compat && game.compat.level) || "";
     const attention = level === "needs_port" || level === "blocked";
     const update = ctx.updateFor(game);
-    const where = game.is_external ? (game.device_name || "External") : "Internal";
+    const where = game.is_external ? (ts(game.device_name) || tr`External`) : tr`Internal`;
     return `
       <div class="game-card nd-card${game.is_running ? " is-running" : ""}" role="button" tabindex="0" aria-label="${ctx.esc(game.title)}" data-package="${ctx.esc(game.package)}" data-nav-key="tile:${ctx.esc(game.package)}" draggable="false" onclick="openGameModal(${pkg}, 'installed')">
         <div class="card-poster">
           ${artImg(ctx, game, "icon", "nd-cover")}
           <div class="badge-overlay">
             <span class="badge ${game.is_vr ? "vr" : "flat"}">${game.is_vr ? "VR" : "2D"}</span>
-            ${game.is_running ? '<span class="badge installed">Playing</span>' : ""}
+            ${game.is_running ? `<span class="badge installed">${tr`Playing`}</span>` : ""}
           </div>
           <div class="badge-overlay nd-right">
-            ${update ? '<span class="badge update" title="A newer version is on the mirror">Update</span>' : ""}
-            ${attention ? `<span class="badge compat-${ctx.esc(level)}" title="${ctx.esc(game.compat.label || "")}">${level === "blocked" ? "Cannot run" : "Needs porting"}</span>` : ""}
+            ${update ? `<span class="badge update" title="${tr`A newer version is on the mirror`}">${tr`Update`}</span>` : ""}
+            ${attention ? `<span class="badge compat-${ctx.esc(level)}" title="${ctx.esc(ts(game.compat.label))}">${level === "blocked" ? tr`Cannot run` : tr`Needs porting`}</span>` : ""}
             ${!attention && ctx.community(game) ? `<span class="badge community-${ctx.esc(ctx.community(game).status)}" title="${ctx.esc(ctx.community(game).note)}">${ctx.esc(ctx.community(game).label)}</span>` : ""}
           </div>
         </div>
         <div class="card-body">
           <div class="card-title" title="${ctx.esc(game.title)}">${ctx.esc(game.title)}</div>
-          <div class="card-meta"><span>${ctx.esc(where)} · ${ctx.esc(ctx.played(game))}</span></div>
+          <div class="card-meta"><span>${ctx.esc(ctx.playedAfter(where, game))}</span></div>
           <div class="card-actions${ctx.updateButton(game) ? " has-update" : ""}">
             ${ctx.primaryButton(game)}
-            <button class="card-btn download" onclick="event.stopPropagation(); openSettingsModal(${pkg})">Settings</button>
+            <button class="card-btn download" onclick="event.stopPropagation(); openSettingsModal(${pkg})">${tr`Settings`}</button>
             ${ctx.updateButton(game)}
           </div>
         </div>
@@ -126,11 +125,11 @@
   registerSkin("d", {
     library(ctx) {
       const recent = ctx.recent.length ? `
-        <section class="library-recent nd-shelf" aria-label="Recently played">
-          <h2 class="section-title">Recently Played</h2>
+        <section class="library-recent nd-shelf" aria-label="${tr`Recently played`}">
+          <h2 class="section-title">${tr`Recently Played`}</h2>
           <div class="recent-grid nd-recent">${ctx.recent.map(g => recentCard(ctx, g)).join("")}</div>
         </section>
-        <h2 class="section-title nd-all">All Games</h2>` : "";
+        <h2 class="section-title nd-all">${tr`All Games`}</h2>` : "";
       ctx.root.innerHTML = `${recent}<div id="library-grid" class="games-grid nd-grid">${ctx.games.map(g => gameCard(ctx, g)).join("")}</div>`;
     },
 

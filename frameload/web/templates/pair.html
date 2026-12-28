@@ -33,12 +33,14 @@
       <p>The connection is not encrypted. Connect only on a network you trust, such as your Wi-Fi at home. A device that was not used for 90 days has to be connected again.</p>
     </form>
   </main>
+  <script src="/static/js/i18n.js"></script>
+  <script>translatePage();</script>
   <script>
     const field = document.getElementById("pairing-code");
     const digits = () => field.value.replace(/\D/g, "").slice(0, 6);
     let sending = false, last = "";
 
-    // What this device is called in the headset's list.
+    // What this device is called in the headset's list. It is sent and kept there, so it stays English.
     function deviceName() {
       const ua = navigator.userAgent;
       if (/iPhone/.test(ua)) return "iPhone";
@@ -87,10 +89,10 @@
           return;
         }
         const data = await res.json().catch(() => ({}));
-        error.textContent = data.error || "Could not connect.";
+        error.textContent = ts(data.error) || tr`Could not connect.`;
         if (digits() === last) field.select();  // the next digit begins the new code
       } catch (e) {
-        error.textContent = "Could not reach the headset. Press Connect to try again.";
+        error.textContent = tr`Could not reach the headset. Press Connect to try again.`;
       } finally {
         button.disabled = sending = false;
       }

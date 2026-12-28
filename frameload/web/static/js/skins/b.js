@@ -3,10 +3,10 @@
 // app icons with their names below, like a headset's home screen.
 (function () {
   const FILTERS = [
-    ["all", "All"],
-    ["vr", "VR games"],
-    ["flat", "2D apps"],
-    ["attention", "Needs attention"],
+    ["all", tr`All`],
+    ["vr", tr`VR games`],
+    ["flat", tr`2D apps`],
+    ["attention", tr`Needs attention`],
   ];
   let filter = "all";   // kept across re-renders (search, sort, running state)
 
@@ -26,18 +26,14 @@
     return true;
   }
 
-  function plural(n, one, many) {
-    return `${n} ${n === 1 ? one : many}`;
-  }
-
   // The status shown on an icon, most important first.
   function pip(ctx, game) {
     const l = level(game);
-    if (game.is_running) return { cls: "run", text: "Playing", say: "playing now" };
-    if (l === "blocked") return { cls: "blocked", text: "Can't run", say: "cannot run on the Steam Frame" };
-    if (game.port_failed) return { cls: "", text: "Port failed", say: "porting failed" };
-    if (l === "needs_port") return { cls: "", text: "Port", say: "needs porting" };
-    if (ctx.updateFor(game)) return { cls: "update", text: "Update", say: "update ready" };
+    if (game.is_running) return { cls: "run", text: tr`Playing`, say: tr`playing now` };
+    if (l === "blocked") return { cls: "blocked", text: tr`Can't run`, say: tr`cannot run on the Steam Frame` };
+    if (game.port_failed) return { cls: "", text: tr`Port failed`, say: tr`porting failed` };
+    if (l === "needs_port") return { cls: "", text: tr`Port`, say: tr`needs porting` };
+    if (ctx.updateFor(game)) return { cls: "update", text: tr`Update`, say: tr`update ready` };
     return null;
   }
 
@@ -48,13 +44,13 @@
     if (game.is_running) {
       // A running VR game can play behind Steam's menu and this window: Show brings it in front.
       const show = game.is_vr
-        ? `<button type="button" class="sp-round show" aria-label="Show ${name}" title="Show ${name}" onclick="event.stopPropagation(); showGame(${pkg})">${ctx.icon("play")}</button>`
+        ? `<button type="button" class="sp-round show" aria-label="${tr`Show ${name}`}" title="${tr`Show ${name}`}" onclick="event.stopPropagation(); showGame(${pkg})">${ctx.icon("play")}</button>`
         : "";
-      return `${show}<button type="button" class="sp-round stop" aria-label="Stop ${name}" title="Stop" onclick="event.stopPropagation(); stopGame(${pkg})">${ctx.icon("stop")}</button>`;
+      return `${show}<button type="button" class="sp-round stop" aria-label="${tr`Stop ${name}`}" title="${tr`Stop`}" onclick="event.stopPropagation(); stopGame(${pkg})">${ctx.icon("stop")}</button>`;
     }
     // Update sits beside Play: the player chooses whether to play the version they have first.
     const update = ctx.updateFor(game)
-      ? `<button type="button" class="sp-round update" aria-label="Update ${name}" title="${ctx.esc(ctx.updateTitle(game))}" onclick="event.stopPropagation(); updateGame(${pkg})">${ctx.icon("update")}</button>`
+      ? `<button type="button" class="sp-round update" aria-label="${tr`Update ${name}`}" title="${ctx.esc(ctx.updateTitle(game))}" onclick="event.stopPropagation(); updateGame(${pkg})">${ctx.icon("update")}</button>`
       : "";
     const start = ctx.start(game);
     return `<button type="button" class="sp-round" aria-label="${ctx.esc(start.label)} ${name}" title="${ctx.esc(start.title || start.label)}" onclick="event.stopPropagation(); ${start.press}">${ctx.icon(start.icon)}</button>${update}`;
@@ -65,7 +61,7 @@
     const title = ctx.esc(game.title || game.package);
     const total = ctx.playtime(game.playtime_seconds);
     const status = game.is_running
-      ? `<span class="sp-dot" aria-hidden="true"></span>Playing now${total ? ` · ${ctx.esc(total)}` : ""}`
+      ? `<span class="sp-dot" aria-hidden="true"></span>${tr`Playing now`}${total ? ` · ${ctx.esc(total)}` : ""}`
       : `${ctx.esc(ctx.played(game))}${total ? ` · ${ctx.esc(total)}` : ""}`;
     // The hero has no title painted into it (a banner usually does), so the card's own title and
     // the app's icon read cleanly on top of it.
@@ -86,12 +82,12 @@
     const pkg = ctx.arg(game.package);
     const title = ctx.esc(game.title || game.package);
     const p = pip(ctx, game);
-    const kind = game.is_vr ? "VR game" : "2D app";
+    const kind = game.is_vr ? tr`VR game` : tr`2D app`;
     const apk = ctx.esc(ctx.art(game, "apk_icon"));
     const c = ctx.community(game);
     return `
       <button type="button" class="sp-app" data-nav-key="app:${ctx.esc(game.package)}"
-              aria-label="${title}, ${kind}${p ? `, ${p.say}` : ""}${c ? `, compatibility list: ${ctx.esc(c.label)}` : ""}"
+              aria-label="${title}, ${kind}${p ? `, ${p.say}` : ""}${c ? `, ${ctx.esc(tr`compatibility list: ${c.label}`)}` : ""}"
               title="${title}${c ? ` · ${ctx.esc(c.label)}` : ""}"
               onclick="openGameModal(${pkg}, 'installed')">
         <span class="sp-icon">
@@ -108,22 +104,22 @@
     const all = ctx.state.installed || [];
     const parts = [];
     if (ctx.query) {
-      parts.push(`${ctx.games.length} of ${all.length} match &ldquo;${ctx.esc(ctx.query)}&rdquo;`);
+      parts.push(tr`${ctx.games.length} of ${all.length} match “${ctx.esc(ctx.query)}”`);
     } else {
-      parts.push(plural(all.length, "game or app", "games and apps"));
+      parts.push(all.length === 1 ? tr`1 game or app` : tr`${all.length} games and apps`);
       const running = all.filter(g => g.is_running).length;
       const updates = all.filter(g => ctx.updateFor(g)).length;
       const ports = all.filter(g => level(g) === "needs_port").length;
-      if (running) parts.push(`${running} playing`);
-      if (updates) parts.push(plural(updates, "update ready", "updates ready"));
-      if (ports) parts.push(`${ports} to port`);
+      if (running) parts.push(running === 1 ? tr`1 playing` : tr`${running} playing`);
+      if (updates) parts.push(updates === 1 ? tr`1 update ready` : tr`${updates} updates ready`);
+      if (ports) parts.push(tr`${ports} to port`);
     }
-    return `<header class="sp-head"><h2>Library</h2><p>${parts.map(t => `<span>${t}</span>`).join(" · ")}</p></header>`;
+    return `<header class="sp-head"><h2>${tr`Library`}</h2><p>${parts.map(t => `<span>${t}</span>`).join(" · ")}</p></header>`;
   }
 
   function segHtml(ctx) {
     return `
-      <div class="sp-seg" role="group" aria-label="Show">
+      <div class="sp-seg" role="group" aria-label="${tr`Show`}">
         ${FILTERS.map(([id, label]) => {
           const n = ctx.games.filter(g => inFilter(ctx, g, id)).length;
           const count = id === "attention"
@@ -136,15 +132,16 @@
   }
 
   function noneHtml(id) {
-    const what = { vr: "VR games", flat: "2D apps", attention: "games that need attention" }[id] || "games";
-    const text = id === "attention"
-      ? "Every game is ported, up to date and ready to play."
-      : `Nothing in your library is one of the ${what}.`;
+    const [title, text] = {
+      vr: [tr`No VR games here`, tr`Nothing in your library is one of the VR games.`],
+      flat: [tr`No 2D apps here`, tr`Nothing in your library is one of the 2D apps.`],
+      attention: [tr`No games that need attention here`, tr`Every game is ported, up to date and ready to play.`],
+    }[id] || [tr`No games here`, tr`Nothing in your library is one of the games.`];
     return `
       <div class="sp-none">
-        <h3>No ${what} here</h3>
+        <h3>${title}</h3>
         <p>${text}</p>
-        <div class="empty-actions"><button type="button" class="btn-secondary" data-nav-key="tool-filter:all" onclick="SpatialLook.filter('all')">Show Everything</button></div>
+        <div class="empty-actions"><button type="button" class="btn-secondary" data-nav-key="tool-filter:all" onclick="SpatialLook.filter('all')">${tr`Show Everything`}</button></div>
       </div>`;
   }
 
@@ -155,21 +152,21 @@
       ${headHtml(ctx)}
       ${segHtml(ctx)}
       ${recent.length ? `
-        <h3 class="sp-label">Jump back in</h3>
+        <h3 class="sp-label">${tr`Jump back in`}</h3>
         <div class="sp-continue">${recent.map(g => cardHtml(ctx, g)).join("")}</div>
-        <h3 class="sp-label">All games and apps</h3>` : ""}
+        <h3 class="sp-label">${tr`All games and apps`}</h3>` : ""}
       ${shown.length ? `<div class="sp-grid">${shown.map(g => appHtml(ctx, g)).join("")}</div>` : noneHtml(filter)}`;
   }
 
   function empty(ctx) {
     return `
-      <header class="sp-head"><h2>Library</h2><p>Nothing installed yet</p></header>
+      <header class="sp-head"><h2>${tr`Library`}</h2><p>${tr`Nothing installed yet`}</p></header>
       <div class="sp-none">
-        <h3>Your library is empty</h3>
-        <p>Install something from Browse, or a file you already have. Everything you install appears here and in your Steam library.</p>
+        <h3>${tr`Your library is empty`}</h3>
+        <p>${tr`Install something from Browse, or a file you already have. Everything you install appears here and in your Steam library.`}</p>
         <div class="empty-actions">
-          <button type="button" class="btn-primary" onclick="goToTab('catalog')">Browse Apps</button>
-          <button type="button" class="btn-secondary" onclick="goToTab('sideload')">Install a File</button>
+          <button type="button" class="btn-primary" onclick="goToTab('catalog')">${tr`Browse Apps`}</button>
+          <button type="button" class="btn-secondary" onclick="goToTab('sideload')">${tr`Install a File`}</button>
         </div>
       </div>`;
   }

@@ -50,7 +50,7 @@ SETTINGS_SCHEMA: List[Dict[str, Any]] = [
         "title": "Refresh rate",
         "description": "Display refresh rate while this game runs, set in SteamVR before it starts. Game's choice "
                        "is the rate the game asks for (many Quest 3 games want 90 Hz), from its second start on.",
-        "choices": [{"value": r, "label": f"{r} Hz" if r else "Game's choice"} for r in REFRESH_RATES],
+        "choices": [{"value": r, "label": "{0} Hz".format(r) if r else "Game's choice"} for r in REFRESH_RATES],
     },
     {
         "key": "haptic_scale", "type": "range", "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.05,

@@ -40,6 +40,20 @@ class TestStandaloneWindow(unittest.TestCase):
             engine.QWebEnginePage.assert_called_once_with(profile, view)
             view.setPage.assert_called_once_with(engine.QWebEnginePage.return_value)
 
+    def test_the_window_asks_for_the_language_of_the_system(self):
+        # Qt sends no Accept-Language by itself, so "Automatic" would be English on every headset.
+        for flavor, home in (("PyQt6", "QtWebEngineCore"), ("PyQt5", "QtWebEngineWidgets")):
+            for system, asked in ((["de-DE", "de"], "de-DE,de"), (["C"], None)):
+                modules = {name: None for name in ("PyQt6", "PySide6", "PyQt5", "PySide2")}
+                modules[flavor] = types.ModuleType(flavor)
+                for part in ("QtCore", "QtGui", "QtWebEngineCore", "QtWebEngineWidgets", "QtWidgets"):
+                    modules[f"{flavor}.{part}"] = MagicMock()
+                modules[f"{flavor}.QtCore"].QLocale.system.return_value.uiLanguages.return_value = system
+                with patch.dict(sys.modules, modules), self.assertRaises(SystemExit):
+                    window.try_qt("http://127.0.0.1:5050")
+                profile = modules[f"{flavor}.{home}"].QWebEngineProfile.return_value
+                self.assertEqual([call.args[0] for call in profile.setHttpAcceptLanguage.call_args_list], [asked] if asked else [])
+
     def test_cli_parser_includes_window(self):
         from frameload import cli
         parser = cli.ColorArgumentParser()

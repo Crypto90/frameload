@@ -32,6 +32,8 @@ Its dashboard is built for the controller's laser pointer in the headset. You ca
 
 FrameLoad comes in six looks. Pick one under **System → Appearance**. It changes at once and is remembered on the headset. **Big Picture** is the default. Each look arranges the library its own way, and every other screen follows its colours and type. Every look has a layout for a phone.
 
+The dashboard speaks **English and German**. It takes the language your browser asks for; **System → Appearance** has the choice.
+
 | A · Big Picture (default) | B · Spatial |
 |:---:|:---:|
 | [![Big Picture](docs/images/looks/look-a.jpg)](docs/images/looks/look-a.jpg) | [![Spatial](docs/images/looks/look-b.jpg)](docs/images/looks/look-b.jpg) |
@@ -636,6 +638,7 @@ Almost everything is set in the dashboard. FrameLoad keeps its settings in `~/.l
 | Key | Default | Meaning |
 | :--- | :--- | :--- |
 | `ui.skin` / `ui.daylight` | `"a"` / `"light"` | The look (`a`-`f`) and Daylight's mode (System → Appearance) |
+| `ui.language` | not set | The dashboard's language: `auto` or not set (what the browser asks for), `en`, `de` (System → Appearance) |
 | `ui.close_on_vr_start` | `false` | Close FrameLoad's window when a VR game shows its first picture (System → Starting Games) |
 | `ui.first_steps` | not set | Whether the Library shows First Steps: `open` or `done`. Not set until you open the dashboard for the first time |
 | `keyboard.auto_trigger` | `true` | Open Steam's keyboard when a text field is selected (System → Steam Frame Virtual Keyboard) |

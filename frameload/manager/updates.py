@@ -357,7 +357,9 @@ class UpdateManager:
                     changed = local_changes()
                     # index.lock: an update that was cut off half-way (an empty battery) left it, and half of its files.
                     if changed and ("would be overwritten" in update_log or "index.lock" in update_log):
-                        names = ", ".join(changed[:8]) + (f" and {len(changed) - 8} more" if len(changed) > 8 else "")
+                        names = ", ".join(changed[:8])
+                        if len(changed) > 8:
+                            names = f"{names} and {len(changed) - 8} more"
                         error = (f"Local changes in {ROOT_DIR} block the update: {names}. "
                                  "Commit or undo them, then update again. If you have not changed them yourself, delete that "
                                  "folder and run FrameLoad's install command from the README in Desktop Mode: your games, "
@@ -365,7 +367,7 @@ class UpdateManager:
                     else:
                         reason = "\n".join(line for line in update_log.splitlines()
                                            if line.startswith(("fatal:", "error:"))) or update_log
-                        error = f"git pull failed: {reason[:500] or f'exit code {res.returncode}'}"
+                        error = "git pull failed: {0}".format(reason[:500] or f"exit code {res.returncode}")
                     return {"success": False, "error": error, "details": update_log, "local_changes": changed}
         else:
             # 2. Standalone update via the release tarball, checked against the release's SHA256SUMS

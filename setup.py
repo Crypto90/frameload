@@ -21,6 +21,7 @@ setup(
             "web/templates/*",
             "web/static/css/*",
             "web/static/css/skins/*",
+            "web/static/i18n/*",
             "web/static/js/*",
             "web/static/js/skins/*",
             "web/static/fonts/*",

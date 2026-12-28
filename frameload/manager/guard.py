@@ -295,7 +295,7 @@ def memory_critical(mem: Optional[Dict[str, int]], psi: Optional[Dict[str, float
     if psi and "full" in psi:
         history.append(psi["full"])
         if len(history) >= PSI_SAMPLES and all(v >= PSI_FULL_LIMIT for v in list(history)[-PSI_SAMPLES:]):
-            return f"the headset spent {psi['full']:.0f}% of its time waiting for memory"
+            return "the headset spent {0}% of its time waiting for memory".format(round(psi["full"]))
     if mem and mem.get("total"):
         low = mem["available"] < mem["total"] * LOW_MEMORY_SHARE
         swap_full = not mem.get("swap_total") or mem["swap_used"] > mem["swap_total"] * SWAP_FULL_SHARE
@@ -664,8 +664,8 @@ class FreezeGuard:
             if session.get("loading_noted"):
                 return []
             session["loading_noted"] = True
-            return [cls.record(pkg, title, "info", f"has shown no new picture for {silent} s, but it is still loading, "
-                                                   "so it keeps running.")]
+            message = "has shown no new picture for {0} s, but it is still loading, so it keeps running."
+            return [cls.record(pkg, title, "info", message.format(silent))]
         session["frozen_reported"] = True
         evidence = {"frame_age": silent, "gpu_share": None if share is None else round(share, 3),
                     "hmd": state, "focus": session.get("focus", ""), "framebridge": bool(session.get("last_frame"))}
@@ -674,17 +674,22 @@ class FreezeGuard:
             stopped = cls._stop(game, stop, "frozen", f"Its picture had not changed for {silent} s.")
         # The kernel's log is still there once the game is gone; the session's record names a hang by itself.
         kernel = kernel_gpu_lines(session.get("started_wall", time.time() - silent), pkg)
-        hung = " The headset's graphics processor hung while it ran." if kernel else ""
-        if cfg["stop_frozen"] and certain:
-            message = (f"was stopped: its picture had not changed for {silent} s.{hung}" if stopped else
-                       f"could not be stopped after its picture had not changed for {silent} s. Press Stop.")
-        elif session.get("last_frame"):
-            message = f"has shown no new picture for {silent} s. If it is stuck, press Stop.{hung}"
+        # Whole sentences, which the page translates one by one. The first one goes on after the game's name.
+        if cfg["stop_frozen"] and certain and not stopped:
+            said = ["could not be stopped after its picture had not changed for {0} s.".format(silent), "Press Stop."]
         else:
-            unsure = (" FrameLoad cannot see this game's frames and could not confirm that the headset is in use, "
-                      "so it did not stop it.") if cfg["stop_frozen"] else ""
-            message = f"has not drawn anything for {silent} s. If it is stuck, press Stop.{unsure}{hung}"
-        return [cls.record(pkg, title, "frozen", message, stopped=stopped, evidence=evidence, kernel=kernel)]
+            if stopped:
+                said = ["was stopped: its picture had not changed for {0} s.".format(silent)]
+            elif session.get("last_frame"):
+                said = ["has shown no new picture for {0} s.".format(silent), "If it is stuck, press Stop."]
+            else:
+                said = ["has not drawn anything for {0} s.".format(silent), "If it is stuck, press Stop."]
+                if cfg["stop_frozen"]:
+                    said.append("FrameLoad cannot see this game's frames and could not confirm that the headset is in use, "
+                                "so it did not stop it.")
+            if kernel:
+                said.append("The headset's graphics processor hung while it ran.")
+        return [cls.record(pkg, title, "frozen", " ".join(said), stopped=stopped, evidence=evidence, kernel=kernel)]
 
     @classmethod
     def _session_ended(cls, pkg: str, state: Dict[str, Any], now: float, ended: float = 0) -> None:
@@ -759,8 +764,8 @@ class FreezeGuard:
                 cls._psi.clear()
                 for game in running:
                     ok = cls._end_now(game, end_now, reason)
-                    message = (f"stopped because {reason}; it would have frozen the headset" if ok else
-                               f"could not be stopped although {reason}. Press Stop.")
+                    message = ("stopped because {0}; it would have frozen the headset" if ok else
+                               "could not be stopped although {0}. Press Stop.").format(reason)
                     recorded.append(cls.record(game["package"], game["title"], "memory", message, stopped=ok))
                 return recorded
         else:

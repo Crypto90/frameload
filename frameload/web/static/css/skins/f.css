@@ -1479,6 +1479,8 @@ body.page-scrolls .toast-container { right: 88px; }
   }
   .nav-brand, .f-cap, .f-job small, .tab-btn .f-count { display: none; }
   .tab-btn, .tab-btn.active { position: relative; flex-direction: column; gap: 3px; height: 52px; padding: 0 2px; font-size: 11px; line-height: 14px; }
+  /* Each section as wide as its word, which may be a long one in other languages */
+  html:not([lang="en"]) .nav-tabs { grid-template-columns: repeat(6, auto); justify-content: space-between; gap: 0; padding-inline: 4px; }
   .tab-btn .tab-badge {
     position: absolute; top: 3px; left: calc(50% + 6px); min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
     background: var(--f-ink); color: var(--f-on-ink); font-size: 11px; line-height: 18px; text-align: center;

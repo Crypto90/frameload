@@ -41,6 +41,11 @@
     .lv-game span { font-size: 0.88rem; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .lv-game em { font-style: normal; color: var(--text-muted); font-size: 0.75rem; display: block; }
     .lv-game[hidden] { display: none; }
+    @media (max-width: 700px) {  /* a long title ends in "..." instead of making the page wider than a phone */
+      .lv { width: 100%; }
+      .lv-game div { min-width: 0; }
+      .lv-game span { display: block; }
+    }
 
     /* Stage */
     .lv-stage { position: relative; border-radius: var(--radius-lg); overflow: hidden; background: rgb(var(--shade-rgb)); border: 1px solid var(--line);
@@ -140,11 +145,13 @@
       <div class="lv-stat" id="st-quality"><span>Quality</span><strong>–</strong></div>
       <div class="lv-stat" id="st-encoder"><span>Encoder</span><strong>–</strong></div>
       <div class="lv-stat" id="st-sound"><span>Sound</span><strong>–</strong></div>
-      <div class="lv-stat" id="st-viewers"><span>Watching</span><strong>–</strong></div>
+      <div class="lv-stat" id="st-viewers"><span>Viewers</span><strong>–</strong></div>
       <div class="lv-stat" id="st-data"><span>Data</span><strong>–</strong></div>
     </section>
     <p class="lv-note">What the person in the headset sees and hears. The picture is black while nobody wears the headset. Space pauses, M mutes, F goes fullscreen.</p>
   </main>
+  <script src="/static/js/i18n.js"></script>
+  <script>translatePage();</script>
   <script>
   (() => {
     const $ = id => document.getElementById(id);
@@ -170,16 +177,16 @@
     video.volume = Number(volume.value);
 
     function veilOn(text, spin = true) { veilText.textContent = text; veil.querySelector(".lv-spinner").style.display = spin ? "" : "none"; veil.hidden = false; renderButtons(); }
-    function setLive(on) { badge.classList.toggle("on", on); badge.lastChild.textContent = on ? "LIVE" : "OFFLINE"; }
+    function setLive(on) { badge.classList.toggle("on", on); badge.lastChild.textContent = on ? tr`LIVE` : tr`OFFLINE`; }
     function renderButtons() {
       playBtn.innerHTML = paused ? ICON.play : ICON.pause;
-      name(playBtn, paused ? "Play" : "Pause", "Space");
+      name(playBtn, paused ? tr`Play (Space)` : tr`Pause (Space)`);
       const audible = !video.muted && video.volume > 0;
       muteBtn.innerHTML = audible ? ICON.on : ICON.off;
-      name(muteBtn, audible ? "Mute" : "Turn sound on", "M");
+      name(muteBtn, audible ? tr`Mute (M)` : tr`Turn sound on (M)`);
       soundBtn.hidden = audible || !veil.hidden;  // not over a message
     }
-    function name(button, what, key) { button.title = `${what} (${key})`; button.setAttribute("aria-label", what); }
+    function name(button, title) { button.title = title; button.setAttribute("aria-label", title.replace(/ \([^)]*\)$/, "")); }  // without its key
 
     // Ends the connection, wherever it is: a request nobody reads keeps the headset encoding, and its queue fills up.
     function disconnect() {
@@ -206,18 +213,18 @@
       disconnect();
       const mine = session;
       const { signal } = link = new AbortController();
-      if (!MS) { veilOn("This browser cannot play the live view.", false); return; }
-      veilOn("Connecting to the headset…");
+      if (!MS) { veilOn(tr`This browser cannot play the live view.`, false); return; }
+      veilOn(tr`Connecting to the headset…`);
       setLive(false);
       let resp;
       try {
         resp = await fetch(`/api/live/stream?quality=${encodeURIComponent(store.get("quality", quality.value))}${choose ? "&switch=1" : ""}`, { cache: "no-store", signal });
-      } catch (e) { return again(mine, "The headset is not reachable."); }
+      } catch (e) { return again(mine, tr`The headset is not reachable.`); }
       if (mine !== session) return;
       if (resp.status === 401) { location.reload(); return; }  // this device was removed: the page to pair it again
       if (!resp.ok) {
-        let msg = `The live view could not start (${resp.status}).`;
-        try { msg = (await resp.json()).error || msg; } catch (e) { /* not JSON */ }
+        let msg = tr`The live view could not start (${resp.status}).`;
+        try { msg = ts((await resp.json()).error) || msg; } catch (e) { /* not JSON */ }
         return again(mine, msg);
       }
       quality.value = resp.headers.get("X-Quality") || quality.value;
@@ -229,13 +236,13 @@
       URL.revokeObjectURL(address);
       if (mine !== session) return;
       let sb;
-      try { sb = ms.addSourceBuffer(`video/mp4; codecs="${codecs}"`); } catch (e) { return again(mine, `This browser cannot play ${codecs}.`); }
+      try { sb = ms.addSourceBuffer(`video/mp4; codecs="${codecs}"`); } catch (e) { return again(mine, tr`This browser cannot play ${codecs}.`); }
       sb.mode = "segments";
       const pending = [];
       const pump = () => {
         if (sb.updating || !pending.length || mine !== session) return;
         try { sb.appendBuffer(pending.shift()); } catch (e) {
-          if (e.name === "QuotaExceededError") trim(sb, 0); else again(mine, "The stream broke off.");
+          if (e.name === "QuotaExceededError") trim(sb, 0); else again(mine, tr`The stream broke off.`);
         }
       };
       sb.addEventListener("updateend", () => { trim(sb, 20); pump(); });
@@ -254,7 +261,7 @@
           pump();
         }
       } catch (e) { /* closed */ }
-      again(mine, "The stream ended. Reconnecting…");
+      again(mine, tr`The stream ended. Reconnecting…`);
     }
 
     function trim(sb, keep) {
@@ -287,14 +294,14 @@
     function setStat(id, value, tone = "") { const el = $(id); el.querySelector("strong").textContent = value; el.dataset.tone = tone; }
     async function refresh() {
       const behind = delay();
-      if (behind !== null && !paused) setStat("st-delay", `${behind.toFixed(1)} s`, behind < 1 ? "ok" : behind < 2 ? "" : "warn");
+      if (behind !== null && !paused) setStat("st-delay", tn(`${behind.toFixed(1)} s`), behind < 1 ? "ok" : behind < 2 ? "" : "warn");
       try {
         const st = await fetch("/api/live/status", { cache: "no-store" }).then(r => r.json());
         setStat("st-quality", st.running ? st.quality : "–");
-        setStat("st-encoder", st.encoder === "hardware" ? "Hardware" : st.encoder === "software" ? "Software" : "–", st.encoder === "hardware" ? "ok" : "");
-        setStat("st-sound", st.running ? (st.sound ? (video.muted ? "Muted here" : "On") : "None") : "–");
+        setStat("st-encoder", st.encoder === "hardware" ? tr`Hardware` : st.encoder === "software" ? tr`Software` : "–", st.encoder === "hardware" ? "ok" : "");
+        setStat("st-sound", st.running ? (st.sound ? (video.muted ? tr`Muted here` : tr`On`) : tr`None`) : "–");
         setStat("st-viewers", st.running ? String(st.viewers) : "–");
-        setStat("st-data", `${(bytes / 1048576).toFixed(1)} MB`);
+        setStat("st-data", tn(`${(bytes / 1048576).toFixed(1)} MB`));
       } catch (e) { /* next round */ }
     }
     setInterval(refresh, 1000);
@@ -320,7 +327,7 @@
         disconnect();
         video.pause();
         setLive(false);
-        veilOn("Paused. The headset stops streaming when nobody watches.", false);
+        veilOn(tr`Paused. The headset stops streaming when nobody watches.`, false);
       } else {
         connect(chosen);
         chosen = false;

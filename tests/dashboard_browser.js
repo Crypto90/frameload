@@ -70,7 +70,7 @@ async function mixedLibrary(page, newFrameLoad = true) {
     const game = Object.fromEntries(d.games.map((g) => [g.package, g]));
     game[GAMMA].compat = { level: "blocked", label: "Cannot run on Steam Frame", issues: [{ severity: "error", message: "It needs a Meta library." }] };
     Object.assign(game[BETA], { compat: { level: "needs_port", label: "Needs porting" }, port_failed: true, port_error: "Signed twice." });
-    game[ALPHA].community = { status: "partial", label: "Partly works", note: "Stutters", url: "https://frameload.crypto90.de/game/x" };
+    game[ALPHA].community = { status: "partial", label: "Partial", note: "Radio", url: "https://frameload.crypto90.de/game/x" };
     Object.assign(game[ALPHA], { last_session: { abnormal: true, end: 5 }, old_adapter: true });
   });
   await answer(page, "/api/updates", { app: { has_update: newFrameLoad, current_version: "1.0.0", latest_version: "1.0.1", is_git: false },
@@ -80,7 +80,7 @@ async function mixedLibrary(page, newFrameLoad = true) {
   await answer(page, "/api/downloads", { pending_links: [], porting_job: null,
     tasks: ["downloading", "queued", "paused", "waiting", "waiting_for_game", "installing", "completed", "canceled", "error"].map((status) => task(status)) });
   await page.route((u) => u.pathname.startsWith("/api/sessions/"), (route) => route.fulfill({ json: { exists: true, client_local: true, copy_text: "x", excerpt: ["a line"], lines: ["a line"],
-    findings: [{ severity: "error", title: "It crashed", advice: "Try again." }], record: { package: ALPHA, title: "Alpha Arena", headline: "It crashed", outcome: "crashed", end: 5, cause: "It crashed" } } }));
+    findings: [{ severity: "error", title: "The launcher could not start the game", advice: "This game has not been started yet" }], record: { package: ALPHA, title: "Alpha Arena", headline: "This game has not been started yet", outcome: "crashed", end: 5, cause: "The launcher could not start the game" } } }));
   await answer(page, "/api/reports/github/prepare", REPORT);
   await answer(page, "/api/installed/backups", { total_bytes: 3, skipped: [{ package: BETA, title: "Beta Beats", size_bytes: 5 }], backups: [{ filename: "a", package: ALPHA, title: "Alpha Arena", modified: 5, size_bytes: 1, kind: "update", complete: false, installed: true }] });
   await answer(page, "/api/storage/moves", { moves: [{ id: "m", packages: [BETA], package: BETA, title: "Beta Beats", target_name: "a card", step: "copying", running: true, percent: 40, written: 1, total: 2, written_formatted: "1 GB", total_formatted: "2 GB" }] });
@@ -89,7 +89,7 @@ async function mixedLibrary(page, newFrameLoad = true) {
 
 // First steps (manager/first_steps.py): the server's answer with one step in every state, or changed by hand.
 const firstSteps = (states = {}, more = {}) => ({ shown: true, finished: false, ...more, steps: Object.entries({ headset: "problem", install: "done",
-  tools: "working", steam: "todo", start: "todo", devices: "optional", ...states }).map(([id, state]) => ({ id, state, text: `What ${id} says: ${state}.`,
+  tools: "working", steam: "todo", start: "todo", devices: "optional", ...states }).map(([id, state]) => ({ id, state, text: "This game has not been started yet",
   ...(id === "steam" ? { restart: true, whole: true } : {}) })) });
 // A page that may have the card (server.serve_index marks it), on an empty library or this one.
 const newPlayer = async (page, steps, empty = true) => {
@@ -105,7 +105,7 @@ const newPlayer = async (page, steps, empty = true) => {
 const later = (ms = 0) => `await new Promise((r) => setTimeout(r, ${ms}));`;
 const PLACES = {
   "a running game": `goToTab("library"); state.installed.find((g) => g.package === "${ALPHA}").is_running = true; state.play.dismissed.add("${ALPHA}");
-    renderPortingJob({ id: "p", kind: "port", package: "${BETA}", status: "running", step: 0, progress: 43, steps: ["One"] }); renderInstalledGrid(); renderStopChip();`,
+    renderPortingJob({ id: "p", kind: "port", package: "${BETA}", status: "running", step: 0, progress: 43, steps: ["Signing"] }); renderInstalledGrid(); renderStopChip();`,
   "first steps": `goToTab("library"); takeFirstSteps(${JSON.stringify(firstSteps())});`,
   "first steps, all done": `goToTab("library"); takeFirstSteps(${JSON.stringify(firstSteps({}, { finished: true }))});`,
   library: 'takeFirstSteps({}); await loadInstalled(); goToTab("library")', catalog: 'goToTab("catalog")', sideload: 'goToTab("sideload")', downloads: 'goToTab("downloads")',
@@ -117,7 +117,7 @@ const PLACES = {
   files: "await openFileBrowser()", "what happened": `await openSessionDialog("${ALPHA}")`, "launch log": `await openLogModal("${ALPHA}")`,
   "send to GitHub": `await openSessionDialog("${ALPHA}"); await openLogModal("${ALPHA}"); await sendLogToGithub()`,
   porting: "openPortingModal()", "install drive": `chooseInstallDrive("A game", 5); ${later(150)}`, sources: "openAppSourcesModal()",
-  question: 'confirmDialog("Uninstall it?", "Its saves stay.", { yes: "Uninstall", danger: true }); 0', mirror: "openMirrorModal()", update: "openUpdateModal()",
+  question: 'confirmDialog("Alpha Arena", "Radio", { yes: tr`Uninstall`, danger: true }); 0', mirror: "openMirrorModal()", update: "openUpdateModal()",
   "uninstall FrameLoad": "openUninstallAppModal()", "clean cache": "openCleanCacheModal()", "uninstall games": "openBatchUninstallModal()",
 };
 const goTo = async (page, code) => {
@@ -200,7 +200,111 @@ async function contrastFaults(page) {
   }, [picture, words]);
 }
 
+// What a page may show without its going through the list (i18n.js): names, addresses, numbers and the made-up library.
+const DATA = new RegExp(["FrameLoad", "GitHub", "Lepton", "SteamVR", "OpenXR", "Python", "Ubuntu", "podman", "FramePort", "FrameBridge", "Proton", "Ko-fi", "F-Droid", "IzzyOnDroid", "Guardian Project",
+  "A game that is \\w+", "A phone", "a card", "a line", "It needs a Meta library", "Alpha Arena", "Beta Beats", "Gamma Golf", "Delta Dash", "Notes", "Radio", "Test Title \\d+", "Big Picture", "Spatial", "Showcase", "Neon", "Command Center",
+  "Daylight", "English", "Deutsch", "Automatisch", "(?:com|org|net)\\.[\\w.]+", "https?://\\S+", "~?/[\\w./~-]+", "v?\\d[\\w.,:/-]*", "[KMGT]B", "VR", "2D", "CPU", "RAM",
+  "GPU", "PC", "USB", "Hz", "fps", "AM", "PM", "x86_64", "aarch64"].join("|"), "g");
+const untranslated = (page) => page.evaluate((data) => {
+  const known = new RegExp(data, "g"), faults = new Set();
+  const root = gamepadNav.getActiveModal() || document.body;
+  let depth = 0;
+  const words = (text) => /\p{L}{2}/u.test(text.replace(known, ""));
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+  for (let node = walk.currentNode; node; node = walk.nextNode()) {
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      if (!node.checkVisibility() || node.closest('script, style, [translate="no"]')) continue;
+      for (const name of ["title", "aria-label", "placeholder"]) {
+        const text = node.getAttribute(name) || "";
+        if (!text.includes("⟦") && words(text)) faults.add(`${name}="${text}"`);
+      }
+      continue;
+    }
+    if (node.parentElement.closest('script, style, [translate="no"]')) continue;
+    for (const piece of node.data.split(/([⟦⟧])/)) {
+      if (piece === "⟦") depth++;
+      else if (piece === "⟧") depth--;
+      else if (!depth && node.parentElement.checkVisibility() && words(piece)) faults.add(piece.trim());
+    }
+  }
+  return Array.from(faults);
+}, DATA.source);
+async function languageFaults(open, look, lang, find, names = Object.keys(PLACES)) {
+  const page = await open({ look, lang, before: mixedLibrary }), all = [];
+  await page.addStyleTag({ content: atOnce });
+  await until(page, () => state.catalog.items.length && state.downloads.length && state.updates.app);
+  for (const name of names) {
+    await goTo(page, PLACES[name]);
+    await sleep(60);
+    const faults = lang === "zz" ? [] : (await page.evaluate(() => { const all = Array.from(window.missedTexts); window.missedTexts.clear(); return all; }))
+      .filter((text) => /\p{L}{2}/u.test(text.replace(DATA, ""))).map((text) => `not in the list: ${text}`);
+    faults.push(...await find(page));
+    if (faults.length) all.push(`${name}: ${faults.join(" | ")}`);
+  }
+  assert.ok(!all.length, all.join("\n"));
+}
+
+// Longer words than the English ones: running out of their button, broken in two, or under a dialog's X.
+const textFaults = () => {
+  const faults = [], root = gamepadNav.getActiveModal() || document.body, close = root.querySelector(".modal-close"), range = document.createRange();
+  const seen = (el) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+  const over = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 2 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 2;
+  for (const el of root.querySelectorAll("button, h2")) {
+    const box = el.getBoundingClientRect(), walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+      const parent = node.parentElement;
+      if (!seen(parent) || parent.offsetWidth < 2 || getComputedStyle(parent).textOverflow === "ellipsis") continue;  // for screen readers, or cut off on purpose
+      for (const word of node.data.matchAll(/[\p{L}\p{N}.:]+/gu)) {
+        range.setStart(node, word.index);
+        range.setEnd(node, word.index + word[0].length);
+        const rects = Array.from(range.getClientRects()).filter((r) => r.width);
+        if (new Set(rects.map((r) => Math.round(r.top))).size > 1 && /^\p{L}+$/u.test(word[0])) faults.push(`"${word[0]}" is broken in two`);
+        if (el.localName === "button" && rects.some((r) => r.left < box.left - 1 || r.right > box.right + 1)) faults.push(`"${word[0]}" runs out of its button`);
+        if (el.localName === "h2" && close && seen(close) && rects.some((r) => over(r, close.getBoundingClientRect()))) faults.push(`"${word[0]}" is under the X`);
+      }
+    }
+  }
+  return faults;
+};
+
 const checks = {
+  ...Object.fromEntries(LOOKS.map((look) => [`look ${look}: every text can be translated`, (open) => languageFaults(open, look, "zz", untranslated)])),
+  ...Object.fromEntries(LOOKS.map((look) => [`look ${look}: German is complete and fits`, async (open) => {
+    const find = async (page) => [...await page.evaluate(controlFaults), ...await page.evaluate(textFaults)];
+    await languageFaults(open, look, "de", find);
+    await languageFaults((o) => open({ ...o, phone: true }), look, "de", find);
+  }])),
+  // --- the languages ---------------------------------------------------------------------------
+  async "German also in a browser without the newest functions"(open) {
+    // Qt 5's web engine, which can be the headset's window, is a Chromium 83; phones are often older than two years.
+    const page = await open({ look: "a", lang: "de", tab: "storage", before: (p) => p.addInitScript(() => {
+      delete Object.hasOwn;
+      for (const kind of [Element, Document, DocumentFragment]) delete kind.prototype.replaceChildren;
+      for (const kind of [Array, String]) { delete kind.prototype.at; delete kind.prototype.replaceAll; }
+      delete window.structuredClone;
+    }) });
+    assert.equal(await page.evaluate(() => document.documentElement.hasAttribute("data-translating")), false);
+    assert.ok(await page.evaluate(() => Array.from(document.querySelectorAll(".nav-tab, [data-tab]")).some((tab) => tab.textContent.includes("Bibliothek"))));
+    await until(page, () => document.querySelector("#storage-games-list").textContent.includes("Alpha Arena"));
+  },
+  async "a page whose texts were not translated is shown all the same"(open) {
+    for (const look of ["a", "e"]) {
+      const page = await open({ look, lang: "de", before: async (p) => {
+        await p.emulateMedia({ reducedMotion: "reduce" });
+        await p.route((u) => u.pathname === "/static/js/i18n.js", async (route) => {
+          const response = await route.fetch();
+          await route.fulfill({ response, body: `${await response.text()}\nwindow.translatePage = () => {};` });
+        });
+      } });
+      await until(page, () => getComputedStyle(document.body).visibility === "visible");
+    }
+  },
+  async "a language that was only looked at gives way to the chosen one"(open) {
+    const page = await open({ look: "a", lang: "de", tab: "system", before: (p) => answer(p, "/api/ui/language", { success: true }) });
+    await page.evaluate(() => chooseLanguage("en"));
+    await until(page, () => document.documentElement.lang === "en" && document.readyState === "complete");
+    assert.equal(await page.evaluate(() => location.search + location.hash), "?skin=a#system");
+  },
   // --- the focus -------------------------------------------------------------------------------
   async "a redraw keeps the focused game, also when it starts"(open) {
     const page = await open({ look: "a" });
@@ -1424,6 +1528,26 @@ const checks = {
     await page.click("#storage-select-all-btn");
     assert.deepEqual(await picked(), ["org.apps.notes"]);
   },
+  async "days are written as the page's reader writes them"(open) {
+    // English is what everybody gets whose language is not there: 2/5/2026 would be the 2nd of May for most of them.
+    for (const [locale, lang, day, scale] of [["fr-FR", "en", "05/02/2026", "1.25"], ["de-DE", "en", "5.2.2026", "1.25"], ["en-US", "en", "2/5/2026", "1.25"], ["fr-FR", "de", "5.2.2026", "1,25"]]) {
+      const page = await open({ look: "a", lang, locale });
+      const [paired, facts] = await page.evaluate(() => { state.play.facts = { scale: 1.25 }; return [pairedWhen({ created: Date.UTC(2026, 1, 5, 12) / 1000 }), playFactsText({})]; });
+      assert.ok(paired.includes(day), `${locale}, ${lang}: ${paired}`);
+      assert.ok(facts.startsWith(scale), `${locale}, ${lang}: ${facts}`);
+    }
+  },
+  async "Storage says in the page's language what is left of an install, and finds it by that"(open) {
+    const left = (p) => change(p, "/api/storage", (d) => { Object.assign(d.games.find((g) => g.package === ALPHA), { title: `${ALPHA} (unfinished install)`, title_says_more: true }); });
+    for (const [lang, title, word] of [["de", `${ALPHA} (nicht fertig installiert)`, "nicht fertig"], ["en", `${ALPHA} (unfinished install)`, "unfinished"]]) {
+      const page = await open({ look: "a", tab: "storage", lang, before: left });
+      await page.fill("#storage-search-input", word);
+      assert.deepEqual(await page.locator(".storage-game-title").allInnerTexts(), [title]);
+      await page.click("#storage-select-all-btn");
+      await page.evaluate(() => openBatchUninstallModal());
+      assert.equal(await page.innerText(".batch-preview-row-title"), title);
+    }
+  },
   async "what is ticked is uninstalled and moved on the drive the list shows"(open) {
     const page = await open({ look: "a", tab: "storage" });
     let card = (route) => route.fulfill({ status: 500, json: { error: "The card did not answer" } });
@@ -1671,8 +1795,8 @@ process.on("unhandledRejection", () => {});  // an answer held back until after 
   const run = async () => {
     for (let name = names.shift(); name; name = names.shift()) {
       const contexts = [], errors = [];
-      const open = async ({ look, tab = "library", phone = false, size = phone ? { width: 390, height: 844 } : { width: 1280, height: 800 }, before, clock = false, wait = true, path = "" }) => {
-        const context = await browser.newContext({ viewport: size, isMobile: phone, hasTouch: phone });
+      const open = async ({ look, tab = "library", phone = false, size = phone ? { width: 390, height: 844 } : { width: 1280, height: 800 }, before, clock = false, wait = true, path = "", lang = "en", locale }) => {
+        const context = await browser.newContext({ viewport: size, isMobile: phone, hasTouch: phone, locale });
         contexts.push(context);
         const page = await context.newPage();
         page.setDefaultTimeout(6000);
@@ -1680,7 +1804,8 @@ process.on("unhandledRejection", () => {});  // an answer held back until after 
         await page.addInitScript(gamepad);
         if (clock) await page.clock.install();
         if (before) await before(page);
-        await page.goto(`${url}${path}?skin=${look}#${tab}`);
+        await page.addInitScript(() => { window.missedTexts = new Set(); });
+        await page.goto(`${url}${path}?skin=${look}${lang === "en" && !locale ? "" : `&lang=${lang}`}#${tab}`);
         if (wait && !path) await until(page, () => document.querySelector("#library-view .error-state") || (state.installedLoaded && state.storage.data));
         return page;
       };
@@ -1689,7 +1814,7 @@ process.on("unhandledRejection", () => {});  // an answer held back until after 
         await checks[name](open);
         results[name] = errors.length ? `script error: ${errors[0]}` : null;
       } catch (e) {
-        results[name] = String(e.message || e).slice(0, 600);
+        results[name] = String(e.message || e).slice(0, process.env.LONG ? 60000 : 600);
       }
       if (only.length || process.env.SLOW) console.error(`${Date.now() - began} ms  ${name}: ${results[name] || "ok"}`);
       await Promise.all(contexts.map((c) => c.close().catch(() => {})));

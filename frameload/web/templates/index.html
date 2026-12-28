@@ -37,8 +37,8 @@
         </svg>
       </div>
       <div>
-        <span class="brand-title"><span class="title-frame">Frame</span><span class="title-load">Load</span></span>
-        <span class="brand-badge">Steam Frame</span>
+        <span class="brand-title" translate="no"><span class="title-frame">Frame</span><span class="title-load">Load</span></span>
+        <span class="brand-badge" translate="no">Steam Frame</span>
       </div>
     </div>
 
@@ -82,7 +82,7 @@
   <nav class="nav-tabs" role="tablist">
     <div class="nav-brand" aria-hidden="true">
       <span class="nav-brand-mark"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg></span>
-      <span class="nav-brand-name">Frame<b>Load</b></span>
+      <span class="nav-brand-name" translate="no">Frame<b>Load</b></span>
     </div>
     <button class="tab-btn active" data-tab="library" role="tab" aria-selected="true">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -218,7 +218,7 @@
           </select>
           <!-- Where 2D apps come from; filled from /api/app-sources (renderAppSourceSelect in app.js) -->
           <select id="catalog-source-select" class="select-styled" style="display:none;" aria-label="App source">
-            <option value="fdroid">F-Droid</option>
+            <option value="fdroid" translate="no">F-Droid</option>
             <option value="all">All sources</option>
           </select>
           <button id="app-sources-btn" type="button" class="btn-secondary compact" style="display:none; margin-right:12px;" onclick="openAppSourcesModal()">Sources</button>
@@ -324,7 +324,7 @@
             <label for="sideload-apk-path" style="display:block; margin-bottom:8px; font-weight:600;">Path on Steam Frame (File or Folder):</label>
             <div style="display:flex; gap:10px;">
               <input type="text" id="sideload-apk-path" class="search-input" placeholder="Pick a file with Browse, or type a path" required style="flex:1; border-radius:var(--radius-sm); padding-left:14px;">
-              <button type="button" class="btn-secondary compact" onclick="openFileBrowser()">Browse</button>
+              <button type="button" class="btn-secondary compact" onclick="openFileBrowser()">Browse...</button>
               <button type="button" class="btn-secondary compact" onclick="inspectSideloadPath()" title="Inspect package metadata">Inspect</button>
             </div>
             <div class="upload-row">
@@ -377,6 +377,10 @@
             </div>
           </div>
           <div class="appearance-options" id="appearance-options" role="radiogroup" aria-label="Look"></div>
+          <div class="language-row">
+            <p>Language of this page. Automatic takes the one your browser asks for, on each device its own.</p>
+            <div class="mode-switch" id="language-choice" role="group" aria-label="Language"></div>
+          </div>
         </div>
 
         <!-- Self-test -->
@@ -444,7 +448,7 @@
         <!-- Freeze guard -->
         <div class="sys-card">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-            <h3 style="font-size:1.05rem; color:var(--accent-cyan);">Freeze Guard</h3>
+            <h3 style="font-size:1.05rem; color:var(--accent-cyan);" translate="no">Freeze Guard</h3>
             <span id="guard-badge" class="badge" style="background:rgb(var(--fg-rgb) / 0.08); color:var(--text-muted);">Checking...</span>
           </div>
           <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:12px; line-height:1.5;">
@@ -561,9 +565,9 @@
             Adds <strong>Send to GitHub</strong> to What Happened and the Launch Log: it turns the game's report into an issue (or a comment on the open issue of the same problem). Issues in a public repository can be read by anyone; the report leaves out what FrameLoad recognises: your home folder, user and host name, addresses, Steam ids, serial numbers and tokens. A game can write other things into its log, so FrameLoad shows you the whole text first and sends it only when you press Send.
           </p>
           <label class="field-label" for="github-repo">Repository</label>
-          <input type="text" id="github-repo" class="search-input github-field" style="border-radius:var(--radius-sm); padding-left:14px;" placeholder="Crypto90/frameload" autocomplete="off" spellcheck="false">
+          <input type="text" id="github-repo" class="search-input github-field" style="border-radius:var(--radius-sm); padding-left:14px;" placeholder="Crypto90/frameload" translate="no" autocomplete="off" spellcheck="false">
           <label class="field-label" for="github-token">Your GitHub token</label>
-          <input type="password" id="github-token" class="search-input github-field" style="border-radius:var(--radius-sm); padding-left:14px;" placeholder="github_pat_..." autocomplete="off" spellcheck="false">
+          <input type="password" id="github-token" class="search-input github-field" style="border-radius:var(--radius-sm); padding-left:14px;" placeholder="github_pat_..." translate="no" autocomplete="off" spellcheck="false">
           <p class="tuning-micro-note" style="margin:6px 0 12px;">GitHub > Settings > Developer settings > Fine-grained tokens: access to this one repository, permission <strong>Issues: Read and write</strong>. It stays on this headset and is only sent to GitHub. Pasting it from a paired PC is easiest.</p>
           <div style="display:flex; gap:10px; flex-wrap:wrap;">
             <button type="button" class="btn-primary compact" onclick="saveGithubReports()">Save</button>
@@ -679,7 +683,7 @@
             <h3 style="font-size:1.05rem; color:var(--kofi); display:flex; align-items:center; gap:8px;">
               Support Development
             </h3>
-            <span class="badge" style="background:rgb(var(--kofi-rgb) / 0.15); color:var(--kofi);">Ko-fi</span>
+            <span class="badge" style="background:rgb(var(--kofi-rgb) / 0.15); color:var(--kofi);" translate="no">Ko-fi</span>
           </div>
           <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:14px; line-height:1.5;">
             FrameLoad is 100% free and open source. If you enjoy on-device VR sideloading on your Steam Frame, consider supporting ongoing development on Ko-fi!
@@ -722,7 +726,7 @@
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
             </svg>
-            <span id="storage-current-path">/home/deck/Applications/quest-frame</span>
+            <span id="storage-current-path" translate="no">/home/deck/Applications/quest-frame</span>
           </div>
         </div>
         <div class="storage-header-actions">
@@ -959,7 +963,7 @@
       </div>
 
       <h2 id="modal-game-title" style="font-size:1.4rem; font-weight:800; margin-bottom:4px; color:var(--text-strong);">Game Title</h2>
-      <p id="modal-game-pkg" style="font-size:0.82rem; color:var(--text-muted); font-family:monospace; margin-bottom:12px;">package.name</p>
+      <p id="modal-game-pkg" translate="no" style="font-size:0.82rem; color:var(--text-muted); font-family:monospace; margin-bottom:12px;">package.name</p>
 
       <!-- What you can do with it comes first: no scrolling to reach Play in the headset -->
       <div id="modal-actions" style="display:flex; gap:12px; flex-wrap:wrap; margin-bottom:16px;"></div>
@@ -1055,7 +1059,7 @@
         Clear cached installer archives (<code>.7z</code>, <code>.zip</code>, and extracted temporary packages) from internal storage.
       </p>
       <div style="background:rgb(var(--fg-rgb) / 0.03); border:1px solid var(--border-subtle); border-radius:var(--radius-md); padding:16px; margin-bottom:20px;">
-        <p style="margin-bottom:6px;"><strong>Location:</strong> <code style="font-size:0.8rem;" id="clean-cache-path">~/.local/share/frameload/cache</code></p>
+        <p style="margin-bottom:6px;"><strong>Location:</strong> <code style="font-size:0.8rem;" id="clean-cache-path" translate="no">~/.local/share/frameload/cache</code></p>
         <p><strong>Space to Reclaim:</strong> <span id="clean-cache-size" style="color:var(--accent-cyan); font-weight:700;">0 B</span></p>
       </div>
       <div style="display:flex; flex-wrap:wrap; justify-content:flex-end; gap:12px;">
@@ -1096,7 +1100,7 @@
         <a href="https://vrsrc.fyi/" target="_blank" rel="noopener" style="text-decoration:none;">
           <div style="background:rgb(var(--accent-2-rgb) / 0.06); border:1px solid rgb(var(--accent-2-rgb) / 0.2); border-radius:var(--radius-md); padding:12px; cursor:pointer; transition:border-color 0.18s;" onmouseover="this.style.borderColor='var(--accent-purple)'" onmouseout="this.style.borderColor='rgb(var(--accent-2-rgb) / 0.2)'">
             <div style="font-weight:700; font-size:0.88rem; color:var(--accent-purple); margin-bottom:4px;">vrSrc Website</div>
-            <div style="font-size:0.78rem; color:var(--text-muted);">vrsrc.fyi</div>
+            <div style="font-size:0.78rem; color:var(--text-muted);" translate="no">vrsrc.fyi</div>
             <div style="font-size:0.75rem; color:var(--text-dim); margin-top:4px;">Tap to open →</div>
           </div>
         </a>
@@ -1108,7 +1112,7 @@
         <label for="mirror-config-input" style="display:block; font-size:0.85rem; font-weight:600; color:var(--text-main); margin-bottom:8px;">
           Paste your <code>vrp-public.json</code> config:
         </label>
-        <textarea id="mirror-config-input" rows="5" style="width:100%; background:rgb(var(--shade-rgb) / 0.4); border:1px solid var(--border-subtle); border-radius:var(--radius-md); padding:12px; color:var(--text-strong); font-family:monospace; font-size:0.82rem; resize:vertical; outline:none; transition:border-color 0.18s;" placeholder='{
+        <textarea id="mirror-config-input" translate="no" rows="5" style="width:100%; background:rgb(var(--shade-rgb) / 0.4); border:1px solid var(--border-subtle); border-radius:var(--radius-md); padding:12px; color:var(--text-strong); font-family:monospace; font-size:0.82rem; resize:vertical; outline:none; transition:border-color 0.18s;" placeholder='{
   "baseUri": "https://go.srcdl1.xyz/",
   "password": "Z0w1OVZmZ1B4b0hS"
 }' onfocus="this.style.borderColor='var(--accent-cyan)'" onblur="this.style.borderColor='var(--border-subtle)'"></textarea>
@@ -1287,10 +1291,10 @@
         <p class="github-look">FrameLoad has taken out what it recognises as personal. Look through the text before you send it: what a game writes in a form of its own can remain.</p>
         <div id="github-report-named">
           <h3 class="session-subhead">Title</h3>
-          <p id="github-report-title"></p>
+          <p id="github-report-title" translate="no"></p>
         </div>
         <h3 class="session-subhead">Text</h3>
-        <pre id="github-report-text" class="job-log session-excerpt"></pre>
+        <pre id="github-report-text" translate="no" class="job-log session-excerpt"></pre>
       </div>
       <div class="session-actions github-actions">
         <button type="button" id="github-cancel" class="btn-secondary" data-back onclick="closeGithubDialog()">Don't Send</button>
@@ -1374,7 +1378,7 @@
         <p class="tuning-micro-note" style="margin-bottom:10px;">Any F-Droid repository works, for example one an app's developers run. Paste its address (https:// or fdroidrepos://).</p>
         <label class="source-field">
           <span>Address</span>
-          <input type="url" id="app-source-url" class="search-input" placeholder="https://example.org/fdroid/repo" autocomplete="off" spellcheck="false">
+          <input type="url" id="app-source-url" class="search-input" placeholder="https://example.org/fdroid/repo" translate="no" autocomplete="off" spellcheck="false">
         </label>
         <label class="source-field">
           <span>Signing key fingerprint (optional)</span>
@@ -1431,6 +1435,8 @@
   <div id="toast-container" class="toast-container"></div>
 
   <!-- Scripts -->
+  <script src="/static/js/i18n.js"></script>
+  <script>translatePage();</script>
   <script src="/static/js/gamepad.js"></script>
   <script src="/static/js/app.js"></script>
   <script src="/static/js/skins/a.js"></script>

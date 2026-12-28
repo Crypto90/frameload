@@ -146,7 +146,7 @@ class ProtocolHandler:
             from ..installer.package_loader import PackageLoader
             from . import power
             # Like the Install File tab: the headset stays awake while a large game is copied.
-            with power.busy(f"Installing {item['title'] or os.path.basename(item['path'])}"):
+            with power.busy(power.INSTALLING.format(item["title"] or os.path.basename(item["path"]))):
                 options = {"title": item["title"], "device_id": item.get("device") or None}
                 result = PackageLoader.install_parts_in_background(item["path"], lambda: None, **options) \
                     or PackageLoader.install_source(source_path=item["path"], **options)

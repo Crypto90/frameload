@@ -110,13 +110,16 @@ def _step(name: str, state: str, text: str, **more: Any) -> Dict[str, Any]:
 
 def _headset() -> Dict[str, Any]:
     """The first checks of the self-test (system/doctor.py), which are quick."""
-    missing = []
-    if not lepton_status()["installed"]:
-        missing.append("Lepton was not found. It comes with the Steam Frame and runs every Android game and app.")
-    if not shutil.which("podman"):
-        missing.append("podman was not found. It is a part of SteamOS that Lepton needs.")
+    missing: List[str] = []  # one sentence each: the page looks them up one by one
+    lepton, podman = lepton_status()["installed"], shutil.which("podman")
+    if not lepton:
+        missing += ["Lepton was not found.", "It comes with the Steam Frame and runs every Android game and app."]
+    if not podman:
+        missing += ["podman was not found.", "It is a part of SteamOS that Lepton needs."]
+    if not lepton and not podman:  # the page does not see that a sentence ends before a small letter
+        missing[1:3] = ["It comes with the Steam Frame and runs every Android game and app. podman was not found."]
     if not get_steam_users():
-        missing.append("No Steam account was found. Sign in to Steam on this headset once.")
+        missing += ["No Steam account was found.", "Sign in to Steam on this headset once."]
     if missing:
         return _step("headset", "problem", " ".join(missing))
     return _step("headset", "done", "Lepton, podman and your Steam library were found.")
@@ -125,7 +128,8 @@ def _headset() -> Dict[str, Any]:
 def _install(games: List[Dict[str, Any]]) -> Dict[str, Any]:
     count = len({game["package"] for game in games})
     if count:
-        return _step("install", "done", f"{'1 game or app is' if count == 1 else f'{count} games and apps are'} in your library.")
+        return _step("install", "done", "1 game or app is in your library." if count == 1 else
+                     f"{count} games and apps are in your library.")
     return _step("install", "todo", "Install something you already have (an APK, a ZIP or a folder), or pick a free 2D app.")
 
 
@@ -177,10 +181,10 @@ def _steam(games: List[Dict[str, Any]]) -> Dict[str, Any]:
     new = status["pending"]
     if not new:
         return _step("steam", "done", "No new game is waiting for Steam to restart.")
-    names = new[0] if len(new) == 1 else f"{new[0]} and {len(new) - 1} more"
+    missing = f"{new[0]} is not in your Steam library yet." if len(new) == 1 else \
+        f"{new[0]} and {len(new) - 1} more are not in your Steam library yet."
     how = "Steam shows new games after a restart." if status["can_restart"] else "Quit Steam and start it again."
-    return _step("steam", "todo", f"{names} {'is' if len(new) == 1 else 'are'} not in your Steam library yet. {how} "
-                                  "FrameLoad can start games without it.",
+    return _step("steam", "todo", " ".join([missing, how, "FrameLoad can start games without it."]),
                  restart=status["can_restart"],
                  # The banner above the page has nothing to add to this.
                  whole=not status["removed"] and not status["damaged_accounts"])
@@ -195,5 +199,5 @@ def _start(games: List[Dict[str, Any]]) -> Dict[str, Any]:
 def _devices() -> Dict[str, Any]:
     count = len(access.devices())
     if count:
-        return _step("devices", "done", f"{count} {'device is' if count == 1 else 'devices are'} paired.")
+        return _step("devices", "done", "1 device is paired." if count == 1 else f"{count} devices are paired.")
     return _step("devices", "optional", "Pair it once on your Wi-Fi, then upload files to this headset from its browser.")
