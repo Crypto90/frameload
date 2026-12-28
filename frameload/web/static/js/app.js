@@ -1965,8 +1965,12 @@ function playFactsText(game) {
   if (!info || game.is_vr === false) return "";
   const parts = [];
   if (info.display_rate) parts.push(`${info.display_rate} Hz`);
-  if (typeof info.scale === "number") parts.push(`${Number(info.scale.toFixed(2))}× resolution${info.auto_quality && info.auto_quality.scale && !(info.own_keys || []).includes("scale") ? " (automatic)" : ""}`);
-  if (HEADSET_NAMES[game.headset]) parts.push(`sees a ${HEADSET_NAMES[game.headset]}`);
+  if (typeof info.scale === "number") {
+    const scale = Number(info.scale.toFixed(2)).toLocaleString(LOCALE);
+    const automatic = info.auto_quality && info.auto_quality.scale && !(info.own_keys || []).includes("scale");
+    parts.push(automatic ? tr`${scale}× resolution (automatic)` : tr`${scale}× resolution`);
+  }
+  if (HEADSET_NAMES[game.headset]) parts.push(tr`sees a ${HEADSET_NAMES[game.headset]}`);
   return parts.join(" · ");
 }
 
@@ -2044,7 +2048,7 @@ function formatClock(seconds) {
   const s = Math.max(0, Math.floor(seconds));
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
-  return h ? `${h} h ${m} min` : m ? `${m} min` : `${s} s`;
+  return h ? tr`${h} h ${m} min` : m ? tr`${m} min` : tr`${s} s`;
 }
 
 function setPlayStat(key, value, note = "", tone = "") {
@@ -2062,33 +2066,33 @@ function renderPlayOverlay() {
   const vr = game.is_vr !== false;
   const entry = play.guard;
   const running = !!entry || !!game.is_running || (play.missing === 1 && play.seenRunning);
-  let kicker = "Now Playing";
+  let kicker = tr`Now Playing`;
   let status = "";
   let tone = "";
   let busy = false;
   if (play.phase === "error") {
-    kicker = "Could Not Start";
-    status = play.error || `${name} could not be started.`;
+    kicker = tr`Could Not Start`;
+    status = play.error || tr`${name} could not be started.`;
     tone = "bad";
   } else if (play.phase === "ended") {
-    kicker = play.error ? "Did Not Start" : "Ended";
-    status = play.error ? `${name} closed before it showed a picture.` : `${name} has closed.`;
+    kicker = play.error ? tr`Did Not Start` : tr`Ended`;
+    status = play.error ? tr`${name} closed before it showed a picture.` : tr`${name} has closed.`;
     tone = play.error ? "bad" : "";
   } else if (!running) {
-    kicker = "Starting";
-    status = `Starting Android for ${name}…`;
+    kicker = tr`Starting`;
+    status = tr`Starting Android for ${name}…`;
     busy = true;
   } else if (!entry || entry.state === "loading") {
-    kicker = "Loading";
-    status = vr ? `${name} is loading. It appears in the headset with its first picture.` : `${name} is opening in its own window.`;
+    kicker = tr`Loading`;
+    status = vr ? tr`${name} is loading. It appears in the headset with its first picture.` : tr`${name} is opening in its own window.`;
     busy = true;
   } else if (entry.state === "paused") {
-    status = `Paused because ${entry.paused || "it is in the background"}.`;
+    status = tr`Paused because ${ts(entry.paused || "it is in the background")}.`;
   } else if (entry.state === "silent") {
-    status = `No new picture for ${entry.frame_age || 0} s.`;
+    status = tr`No new picture for ${entry.frame_age || 0} s.`;
     tone = "warn";
   } else {
-    status = entry.fps ? `Running at ${Math.round(entry.fps)} fps.` : "Running.";
+    status = entry.fps ? tr`Running at ${Math.round(entry.fps)} fps.` : tr`Running.`;
     tone = "ok";
   }
   if (running && game.last_played && !play.phase) kicker += ` · ${formatClock(Date.now() / 1000 - game.last_played)}`;
@@ -2100,15 +2104,15 @@ function renderPlayOverlay() {
 
   const over = play.phase === "ended" || play.phase === "error";
   const resume = document.getElementById("play-resume");
-  resume.innerHTML = `${icon("play")}Resume ${escapeHtml(name)}`;
+  resume.innerHTML = `${icon("play")}${tr`Resume ${escapeHtml(name)}`}`;
   resume.style.display = vr && !over ? "" : "none";
   resume.disabled = !running;
-  resume.title = `Close Steam's menu so ${name} is in front`;
+  resume.title = tr`Close Steam's menu so ${name} is in front`;
   const stop = document.getElementById("play-stop");
-  stop.innerHTML = `${icon("stop")}Stop`;
+  stop.innerHTML = `${icon("stop")}${tr`Stop`}`;
   stop.style.display = over ? "none" : "";
   stop.disabled = !running && play.phase !== "launching";
-  document.getElementById("play-back").textContent = over ? "Close" : "Back to Library";
+  document.getElementById("play-back").textContent = over ? tr`Close` : tr`Back to Library`;
   document.getElementById("play-facts").textContent = playFactsText(game);
   const restart = document.getElementById("play-restart");
   restart.style.display = over || !running ? "none" : "";
@@ -2118,8 +2122,8 @@ function renderPlayOverlay() {
 
   const launch = play.launch || {};
   document.getElementById("play-hint").textContent = over ? ""
-    : launch.direct ? "Steam has not loaded this game yet, so close it with Stop here, not from Steam's menu."
-    : vr ? "Open Steam's menu to come back here. If you only hear the game, press Resume."
+    : launch.direct ? tr`Steam has not loaded this game yet, so close it with Stop here, not from Steam's menu.`
+    : vr ? tr`Open Steam's menu to come back here. If you only hear the game, press Resume.`
     : "";
   renderPlayStats(entry, play.perf || {}, vr);
   const nav = window.gamepadNav;
@@ -2131,22 +2135,22 @@ function renderPlayStats(entry, perf, vr) {
   const target = (state.play.facts || {}).display_rate || 0;
   if (entry && entry.fps) {
     const behind = target && entry.fps < target * 0.9;
-    setPlayStat("fps", `${Math.round(entry.fps)}`, entry.state === "silent" ? "picture stopped" : target ? `fps of ${target}` : "fps",
+    setPlayStat("fps", `${Math.round(entry.fps)}`, entry.state === "silent" ? tr`picture stopped` : target ? tr`fps of ${target}` : "fps",
       entry.state === "silent" || behind ? "warn" : "");
   } else {
-    setPlayStat("fps", "–", !vr ? "2D window" : entry && !entry.framebridge ? "not reported by this game" : "waiting for the first picture");
+    setPlayStat("fps", "–", !vr ? tr`2D window` : entry && !entry.framebridge ? tr`not reported by this game` : tr`waiting for the first picture`);
   }
   const gpu = perf.gpu || {};
   const clock = gpu.mhz ? `${gpu.mhz} MHz` : "";
-  if (entry && entry.gpu !== null && entry.gpu !== undefined) setPlayStat("gpu", `${entry.gpu}%`, `this game${clock ? ` · ${clock}` : ""}`);
-  else if (typeof gpu.busy === "number") setPlayStat("gpu", `${gpu.busy}%`, clock || "busy");
-  else setPlayStat("gpu", gpu.mhz ? `${gpu.mhz} MHz` : "–", gpu.mhz ? `clock, up to ${gpu.max_mhz || "?"} MHz` : "");
+  if (entry && entry.gpu !== null && entry.gpu !== undefined) setPlayStat("gpu", `${entry.gpu}%`, `${tr`this game`}${clock ? ` · ${clock}` : ""}`);
+  else if (typeof gpu.busy === "number") setPlayStat("gpu", `${gpu.busy}%`, clock || tr`busy`);
+  else setPlayStat("gpu", gpu.mhz ? `${gpu.mhz} MHz` : "–", gpu.mhz ? tr`clock, up to ${gpu.max_mhz || "?"} MHz` : "");
   setPlayStat("cpu", typeof perf.cpu_percent === "number" ? `${Math.round(perf.cpu_percent)}%` : "–",
-    perf.cores ? `${perf.cores} cores` : "");
+    perf.cores ? tr`${perf.cores} cores` : "");
   const mem = perf.memory;
   if (mem) {
     const share = mem.used / mem.total;
-    setPlayStat("mem", `${(mem.used / 1024 ** 3).toFixed(1)} GB`, `of ${Math.round(mem.total / 1024 ** 3)} GB`, share > 0.9 ? "bad" : share > 0.8 ? "warn" : "");
+    setPlayStat("mem", tn(`${(mem.used / 1024 ** 3).toFixed(1)} GB`), tr`of ${Math.round(mem.total / 1024 ** 3)} GB`, share > 0.9 ? "bad" : share > 0.8 ? "warn" : "");
   }
   const temps = perf.temps || {};
   const hottest = Math.max(temps.cpu || 0, temps.gpu || 0);
@@ -2156,7 +2160,7 @@ function renderPlayStats(entry, perf, vr) {
   }
   if (sys.battery) {
     const pct = sys.battery.percent;
-    setPlayStat("battery", `${pct}%`, sys.battery.plugged ? "charging" : "", !sys.battery.plugged && pct <= 10 ? "bad" : !sys.battery.plugged && pct <= 20 ? "warn" : "");
+    setPlayStat("battery", `${pct}%`, sys.battery.plugged ? tr`charging` : "", !sys.battery.plugged && pct <= 10 ? "bad" : !sys.battery.plugged && pct <= 20 ? "warn" : "");
   }
 }
 
@@ -2177,7 +2181,7 @@ async function playOverlayRestart() {
       const games = (await apiGet("/api/installed")).games || [];
       running = games.some(g => g.package === pkg && g.is_running);
     }
-    if (running) throw new Error(`${name} is still running, so it was not started again. Try Stop.`);
+    if (running) throw new Error(tr`${name} is still running, so it was not started again. Try Stop.`);
   } catch (e) {
     showToast(e.message, "error");
   } finally {
@@ -2187,7 +2191,7 @@ async function playOverlayRestart() {
     launchGame(pkg);
     return;
   }
-  if (!running) showToast(`${name} is stopped. Press Play to start it again.`, "info");
+  if (!running) showToast(tr`${name} is stopped. Press Play to start it again.`, "info");
   refreshRunningGames();
   if (playOverlayOpen()) renderPlayOverlay();
 }
@@ -2225,13 +2229,13 @@ window.playOverlaySettings = playOverlaySettings;
 async function uninstallGame(pkg, keepSaves = true) {
   const target = (state.installed || []).find(g => g.package === pkg);
   const name = target ? target.title : pkg;
-  if (!await confirmDialog(`Uninstall ${name}?`,
-    keepSaves ? "It is removed from this headset and from your Steam library. Its save data is kept."
-      : "It is removed from this headset and from your Steam library, together with its save data.",
-    { yes: "Uninstall", danger: true })) return;
+  if (!await confirmDialog(tr`Uninstall ${name}?`,
+    keepSaves ? tr`It is removed from this headset and from your Steam library. Its save data is kept.`
+      : tr`It is removed from this headset and from your Steam library, together with its save data.`,
+    { yes: tr`Uninstall`, danger: true })) return;
 
   const request = (keep) => apiPost("/api/installed/uninstall", { package: pkg, keep_saves: keep });
-  showToast(`Removing ${pkg}...`, "info");
+  showToast(tr`Removing ${pkg}...`, "info");
   try {
     let data;
     try {
@@ -2239,13 +2243,13 @@ async function uninstallGame(pkg, keepSaves = true) {
     } catch (err) {
       if (!err.data.backup_failed) throw err;
       // The game was left installed because its saves could not be backed up: deleting them is the player's call.
-      if (!await confirmDialog(`Uninstall ${name} anyway?`,
-        `${err.message} Uninstalling anyway deletes its save data.`,
-        { yes: "Uninstall anyway", no: "Keep the game", danger: true })) return;
+      if (!await confirmDialog(tr`Uninstall ${name} anyway?`,
+        `${err.message} ${tr`Uninstalling anyway deletes its save data.`}`,
+        { yes: tr`Uninstall anyway`, no: tr`Keep the game`, danger: true })) return;
       data = await request(false);
     }
-    showToast(`${name} was uninstalled.`, "success");
-    if (data.warning) showToast(data.warning, "warning");
+    showToast(tr`${name} was uninstalled.`, "success");
+    if (data.warning) showToast(ts(data.warning), "warning");
     closeModal();
     loadInstalled();
     loadSteamStatus();
@@ -2263,12 +2267,12 @@ async function loadSystemTelemetry() {
     // Header chips
     const batChip = document.getElementById("header-battery");
     if (batChip && data.battery) {
-      batChip.innerHTML = `<span class="pulse-dot"></span> ${data.battery.percent}%${data.battery.plugged ? ' charging' : ''}`;
+      batChip.innerHTML = `<span class="pulse-dot"></span> ${data.battery.plugged ? tr`${data.battery.percent}% charging` : `${data.battery.percent}%`}`;
     }
 
     const storageChip = document.getElementById("header-storage");
     if (storageChip && data.storage) {
-      storageChip.textContent = `${data.storage.free_gb} GB free`;
+      storageChip.textContent = tr`${data.storage.free_gb} GB free`;
     }
 
     // The header shows Lepton only when something is wrong with it.
@@ -2276,8 +2280,8 @@ async function loadSystemTelemetry() {
     if (lepChip) {
       const isReady = data.lepton && data.lepton.installed;
       lepChip.style.display = isReady ? "none" : "";
-      lepChip.textContent = "Lepton Not Found";
-      lepChip.title = "Lepton ships with the Steam Frame. It was not found in any Steam library on this machine.";
+      lepChip.textContent = tr`Lepton Not Found`;
+      lepChip.title = tr`Lepton ships with the Steam Frame. It was not found in any Steam library on this machine.`;
     }
     noteGuardEvent(data.guard_event);
     noteSessionAlerts(data.session_alerts);
@@ -2295,18 +2299,18 @@ function renderSystemTab(sys) {
 
   // Lepton ships with the Steam Frame; offering a reinstall only makes sense if it has gone missing.
   const leptonHtml = sys.lepton.installed
-    ? `<span style="color:var(--accent-emerald);">Ready</span> <code style="font-size:0.75rem; word-break:break-all;">${escapeHtml(sys.lepton.path)}</code>`
-    : `<span style="color:var(--accent-amber);">Not found on this system.</span> ${sys.is_steam_frame ? '<button class="btn-secondary compact" onclick="installLepton()">Ask Steam to reinstall it</button>' : ''}`;
+    ? `<span style="color:var(--accent-emerald);">${tr`Ready`}</span> <code style="font-size:0.75rem; word-break:break-all;">${escapeHtml(sys.lepton.path)}</code>`
+    : `<span style="color:var(--accent-amber);">${tr`Not found on this system.`}</span> ${sys.is_steam_frame ? `<button class="btn-secondary compact" onclick="installLepton()">${tr`Ask Steam to reinstall it`}</button>` : ''}`;
 
   const protonHtml = sys.proton.has_proton
     ? `<span style="color:var(--accent-emerald);">${escapeHtml(sys.proton.installed_tools.join(', '))}</span>`
-    : `<span style="color:var(--accent-amber);">No Proton found in your Steam libraries</span>`;
+    : `<span style="color:var(--accent-amber);">${tr`No Proton found in your Steam libraries`}</span>`;
 
   document.getElementById("sys-os").textContent = `${sys.os_name} ${sys.os_version} (${sys.arch})`;
   const lepton = document.getElementById("sys-lepton");
   if (lepton.drawn !== leptonHtml) lepton.innerHTML = lepton.drawn = leptonHtml;  // its button keeps the focus
   document.getElementById("sys-proton").innerHTML = protonHtml;
-  document.getElementById("sys-storage").textContent = `${sys.storage.free_gb} GB free / ${sys.storage.total_gb} GB (${sys.storage.percent_used}% used)`;
+  document.getElementById("sys-storage").textContent = tr`${sys.storage.free_gb} GB free / ${sys.storage.total_gb} GB (${sys.storage.percent_used}% used)`;
   const notFrame = document.getElementById("sys-not-frame-note");
   if (notFrame) notFrame.style.display = sys.is_steam_frame ? "none" : "block";
 }
@@ -2317,39 +2321,39 @@ async function loadHandStatus() {
   if (!summary || !list) return;
   try {
     const data = await apiGet("/api/tuning/hand-tracking");
-    summary.textContent = data.summary;
-    const labels = { hands: "Hands", controllers: "Controllers", game: "Game default" };
+    summary.textContent = ts(data.summary);
+    const labels = { hands: tr`Hands`, controllers: tr`Controllers`, game: tr`Game default` };
     const games = (data.games || []).filter(g => g.requirement !== "none" || g.mode !== "auto");
     list.innerHTML = games.length
       ? games.map(g => `
           <button type="button" class="hand-game-row" data-nav-key="hand:${escapeHtml(g.package)}" onclick="openTuningModal(${jsArg(g.package)})">
             <span class="hand-game-title">${escapeHtml(g.title || g.package)}</span>
-            <span class="hand-game-meta">${g.requirement === "required" ? "requires hands" : g.requirement === "optional" ? "supports hands" : "no hand tracking"}</span>
+            <span class="hand-game-meta">${g.requirement === "required" ? tr`requires hands` : g.requirement === "optional" ? tr`supports hands` : tr`no hand tracking`}</span>
             <span class="badge ${g.effective === "hands" ? "installed" : ""}">${labels[g.effective] || g.effective}${g.framebridge ? "" : " *"}</span>
           </button>`).join("") + (games.some(g => !g.framebridge)
-            ? `<p class="tuning-micro-note" style="margin-top:8px;">* Not a FramePort-ported build: the Frame's runtime decides, FrameLoad's switch has no effect.</p>` : "")
-      : `<p class="tuning-micro-note">None of your installed games ask for hand tracking.</p>`;
+            ? `<p class="tuning-micro-note" style="margin-top:8px;">${tr`* Not a FramePort-ported build: the Frame's runtime decides, FrameLoad's switch has no effect.`}</p>` : "")
+      : `<p class="tuning-micro-note">${tr`None of your installed games ask for hand tracking.`}</p>`;
     if (window.gamepadNav) window.gamepadNav.updateFocusables();
   } catch (e) {
-    summary.textContent = "Could not load hand tracking status.";
+    summary.textContent = tr`Could not load hand tracking status.`;
   }
 }
 window.loadHandStatus = loadHandStatus;
 
 async function installLepton() {
-  showToast("Requesting Lepton runtime installation via Steam...", "info");
+  showToast(tr`Requesting Lepton runtime installation via Steam...`, "info");
   try {
     await apiPost("/api/system/install_lepton");
-    showToast("Steam install dialog triggered. Confirm in headset!", "success");
+    showToast(tr`Steam install dialog triggered. Confirm in headset!`, "success");
   } catch (err) {
-    showToast(err.status === 200 ? "Steam could not be asked: it was not found on this system." : err.message, "error");
+    showToast(err.status === 200 ? tr`Steam could not be asked: it was not found on this system.` : err.message, "error");
   }
 }
 
 async function fixKeyring() {
   try {
     const data = await apiPost("/api/system/fix_keyring");  // an error says why it could not be set
-    showToast((data.fixes || []).length ? "Podman keyring fix applied." : "The podman keyring fix is already set.", "success");
+    showToast((data.fixes || []).length ? tr`Podman keyring fix applied.` : tr`The podman keyring fix is already set.`, "success");
   } catch (err) {
     showToast(err.message, "error");
   }
@@ -2451,7 +2455,7 @@ function openGameModal(id, mode = "catalog") {
   const kindBadge = document.getElementById("modal-badge-kind");
   if (kindBadge) {
     kindBadge.className = `badge ${game.kind === 'flat' ? 'flat' : 'vr'}`;
-    kindBadge.textContent = game.kind === 'flat' ? '2D App' : 'VR';
+    kindBadge.textContent = game.kind === 'flat' ? tr`2D App` : 'VR';
   }
   const instBadge = document.getElementById("modal-badge-installed");
   if (instBadge) {
@@ -2468,11 +2472,13 @@ function openGameModal(id, mode = "catalog") {
     el.parentElement.hidden = !value;
   };
   const bytes = Number(game.size_bytes || game.apk_size) || 0;
-  fact("modal-game-rating", game.rating > 0 ? `${Number(game.rating).toFixed(1)} / 5` : "");
-  fact("modal-game-size", bytes ? formatBytes(bytes) : "");
+  fact("modal-game-rating", game.rating > 0 ? `${Number(game.rating).toLocaleString(LOCALE, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} / 5` : "");
+  fact("modal-game-size", bytes ? tn(formatBytes(bytes)) : "");
   fact("modal-game-version", game.version_name || (Number(game.version_code) ? `v${game.version_code}` : ""));
-  fact("modal-game-updated", game.last_updated);
-  fact("modal-game-downloads", game.downloads > 0 ? Number(game.downloads).toLocaleString() : "");
+  const updated = /^(\d{4})-(\d\d)-(\d\d)/.exec(game.last_updated);
+  fact("modal-game-updated", LANG === "en" || !updated ? game.last_updated
+    : tn(new Date(updated[1], updated[2] - 1, updated[3]).toLocaleDateString(LOCALE, { dateStyle: "medium" })));
+  fact("modal-game-downloads", game.downloads > 0 ? Number(game.downloads).toLocaleString(LOCALE) : "");
 
   const media = document.getElementById("modal-media");
   if (media) { media.style.display = "none"; media.innerHTML = ""; }
@@ -2488,10 +2494,11 @@ function openGameModal(id, mode = "catalog") {
   if (notesSection && notesText) {
     const notesHeading = notesSection.querySelector("span");
     notesText.textContent = "";  // not the last game's, while this one's are on their way
-    if (notesHeading) notesHeading.textContent = fromSource ? "About this app" : "💡 Release Notes & Headset Instructions";
+    if (notesHeading) notesHeading.textContent = fromSource ? tr`About this app` : tr`💡 Release Notes & Headset Instructions`;
     if (fromSource) {
-      const about = [game.summary, (game.categories || []).join(", "), game.license ? `License: ${game.license}` : "",
-        (game.anti_features || []).length ? `Notes from ${game.source_name || "the repository"}: ${game.anti_features.join(", ")}` : ""].filter(Boolean).join("\n");
+      const about = [game.summary, (game.categories || []).join(", "), game.license ? tr`License: ${game.license}` : "",
+        !(game.anti_features || []).length ? "" : game.source_name ? tr`Notes from ${game.source_name}: ${game.anti_features.join(", ")}`
+          : tr`Notes from the repository: ${game.anti_features.join(", ")}`].filter(Boolean).join("\n");
       notesText.textContent = about;
       notesSection.style.display = about ? "block" : "none";
       apiGet(`/api/catalog/game/${encodeURIComponent(game.id)}`)
@@ -2528,7 +2535,7 @@ function openGameModal(id, mode = "catalog") {
   const driveEl = document.getElementById("modal-game-drive");
   const moveBtn = document.getElementById("modal-game-move-btn");
   if (driveEl) {  // where it is installed; a title in Browse is on no drive yet
-    driveEl.textContent = installedGame ? installedGame.device_name || (installedGame.is_external ? "MicroSD Card" : "Internal Storage") : "";
+    driveEl.textContent = installedGame ? ts(installedGame.device_name) || (installedGame.is_external ? tr`MicroSD Card` : tr`Internal Storage`) : "";
     driveEl.closest("div").hidden = !installedGame;
   }
   if (moveBtn) {
@@ -2548,26 +2555,26 @@ function openGameModal(id, mode = "catalog") {
   const linuxApp = game.kind === "linux_native";
   if (platformEl) {
     if (windowsApp) {
-      platformEl.textContent = "Windows app, started with Proton or Wine (experimental)";
+      platformEl.textContent = tr`Windows app, started with Proton or Wine (experimental)`;
     } else if (linuxApp) {
-      platformEl.textContent = "Linux app (experimental)";
+      platformEl.textContent = tr`Linux app (experimental)`;
     } else if (game.kind === "flat") {
-      platformEl.textContent = "Lepton (Android), shown as a 2D window";
+      platformEl.textContent = tr`Lepton (Android), shown as a 2D window`;
     } else {
-      platformEl.textContent = "Lepton (Android VR)";
+      platformEl.textContent = tr`Lepton (Android VR)`;
     }
   }
   if (openxrEl) {
     if (windowsApp || linuxApp) {
-      openxrEl.textContent = game.is_vr ? "SteamVR's OpenXR runtime (not verified on the Frame)" : "Not used (2D app)";
+      openxrEl.textContent = game.is_vr ? tr`SteamVR's OpenXR runtime (not verified on the Frame)` : tr`Not used (2D app)`;
     } else if (game.kind === "flat") {
-      openxrEl.textContent = "Not used (2D app)";
+      openxrEl.textContent = tr`Not used (2D app)`;
     } else if (mode === "installed") {
-      const runtimes = { framebridge: "SteamVR via FrameBridge (FramePort port)", openxr: "SteamVR (native OpenXR)",
-        meta: "Built for Meta's runtime - not ported", vrapi: "Legacy VrApi - not ported" };
+      const runtimes = { framebridge: tr`SteamVR via FrameBridge (FramePort port)`, openxr: tr`SteamVR (native OpenXR)`,
+        meta: tr`Built for Meta's runtime - not ported`, vrapi: tr`Legacy VrApi - not ported` };
       openxrEl.textContent = runtimes[game.xr_runtime] || "SteamVR";
     } else {
-      openxrEl.textContent = "Checked when installed";
+      openxrEl.textContent = tr`Checked when installed`;
     }
   }
 
@@ -2584,34 +2591,35 @@ function openGameModal(id, mode = "catalog") {
     // An app installed from another source can switch to this one only when both are signed by the same key.
     const startsNot = installedGame && startAction(installedGame).blocked;
     const elsewhere = isInstalled && game.installed_source && game.source && game.installed_source !== game.source;
-    const verb = isInstalled ? (game.update_available ? "Update" : elsewhere ? `Install from ${escapeHtml(game.source_name || game.source)}` : "Reinstall")
-      : (game.kind === "flat" ? "Install" : "Download to Steam Frame");
+    const verb = isInstalled ? (game.update_available ? tr`Update` : elsewhere ? tr`Install from ${escapeHtml(game.source_name || game.source)}` : tr`Reinstall`)
+      : (game.kind === "flat" ? tr`Install` : tr`Download to Steam Frame`);
     actionContainer.innerHTML = `
       <button class="btn-primary" ${game.blocked ? "disabled" : ""} onclick="queueDownload(${jsArg(game.id)}); closeModal();">${verb}</button>
-      ${isInstalled && !startsNot ? `<button class="btn-secondary" onclick="launchGame(${jsArg(pkg)}); closeModal();">Open</button>` : ""}
-      ${game.blocked ? `<span class="tuning-micro-note" style="flex-basis:100%;">${escapeHtml(game.blocked)}</span>` : ""}
+      ${isInstalled && !startsNot ? `<button class="btn-secondary" onclick="launchGame(${jsArg(pkg)}); closeModal();">${tr`Open`}</button>` : ""}
+      ${game.blocked ? `<span class="tuning-micro-note" style="flex-basis:100%;">${escapeHtml(ts(game.blocked))}</span>` : ""}
     `;
   } else {
     const arg = jsArg(game.package);
     const lepton = game.kind === "quest" || game.kind === "flat";
     const start = startAction(game);
     const primary = game.is_running
-      ? `${showButtonHtml(game, "btn-primary")}<button class="btn-danger" onclick="closeModal(); stopGame(${arg})">Stop</button>`
+      ? `${showButtonHtml(game, "btn-primary")}<button class="btn-danger" onclick="closeModal(); stopGame(${arg})">${tr`Stop`}</button>`
       : start.blocked ? ""  // the notice below says why
-      : `<button class="btn-primary" title="${escapeHtml(start.title)}" onclick="closeModal(); ${start.press}">${start.label === "Play" ? "Launch in VR" : escapeHtml(start.label)}</button>`;
-    const update = libraryUpdateFor(game) && !game.is_running
-      ? `<button class="btn-secondary" title="${escapeHtml(libraryUpdateTitle(game))}" onclick="closeModal(); updateGame(${arg})">Update to ${escapeHtml(libraryUpdateFor(game).new_version || "newest")}</button>` : "";
+      : `<button class="btn-primary" title="${escapeHtml(start.title)}" onclick="closeModal(); ${start.press}">${start.icon === "play" && game.is_vr ? tr`Launch in VR` : escapeHtml(start.label)}</button>`;
+    const newer = libraryUpdateFor(game);
+    const update = newer && !game.is_running
+      ? `<button class="btn-secondary" title="${escapeHtml(libraryUpdateTitle(game))}" onclick="closeModal(); updateGame(${arg})">${newer.new_version ? tr`Update to ${escapeHtml(newer.new_version)}` : tr`Update to newest`}</button>` : "";
     actionContainer.innerHTML = `
       ${primary}
       ${update}
-      ${lepton ? `<button class="btn-secondary" onclick="openTuningModal(${arg})">Settings</button>` : ""}
-      ${start.icon === "port" && game.port_failed && game.port_error ? `<span class="tuning-micro-note" style="flex-basis:100%; color:var(--accent-amber);">Last port failed: ${escapeHtml(game.port_error)}</span>` : ""}
-      ${game.old_adapter && start.icon === "play" && !game.is_running ? `<button class="btn-secondary" onclick="closeModal(); portGame(${arg})">Port Again</button>
-        <span class="tuning-micro-note" style="flex-basis:100%;">An older FrameLoad ported this game. If it crashes while it loads, press Port Again: that takes a few minutes and keeps your saves.</span>` : ""}
-      <button class="btn-secondary" onclick="openLogModal(${arg})">Launch Log</button>
-      ${lepton && game.last_session && game.last_session.abnormal ? `<button class="btn-secondary" onclick="openSessionDialog(${arg})">What Happened</button>` : ""}
-      <button class="btn-secondary" onclick="backupSaves(${arg})">Backup Saves</button>
-      <button class="btn-secondary" style="color:var(--danger-text);" onclick="uninstallGame(${arg})">Uninstall</button>
+      ${lepton ? `<button class="btn-secondary" onclick="openTuningModal(${arg})">${tr`Settings`}</button>` : ""}
+      ${start.icon === "port" && game.port_failed && game.port_error ? `<span class="tuning-micro-note" style="flex-basis:100%; color:var(--accent-amber);">${tr`Last port failed: ${escapeHtml(ts(game.port_error))}`}</span>` : ""}
+      ${game.old_adapter && start.icon === "play" && !game.is_running ? `<button class="btn-secondary" onclick="closeModal(); portGame(${arg})">${tr`Port Again`}</button>
+        <span class="tuning-micro-note" style="flex-basis:100%;">${tr`An older FrameLoad ported this game. If it crashes while it loads, press Port Again: that takes a few minutes and keeps your saves.`}</span>` : ""}
+      <button class="btn-secondary" onclick="openLogModal(${arg})">${tr`Launch Log`}</button>
+      ${lepton && game.last_session && game.last_session.abnormal ? `<button class="btn-secondary" onclick="openSessionDialog(${arg})">${tr`What Happened`}</button>` : ""}
+      <button class="btn-secondary" onclick="backupSaves(${arg})">${tr`Backup Saves`}</button>
+      <button class="btn-secondary" style="color:var(--danger-text);" onclick="uninstallGame(${arg})">${tr`Uninstall`}</button>
     `;
   }
 
@@ -2626,10 +2634,13 @@ function renderAppSourceRow(game, mode) {
   let label = "";
   if (mode === "catalog" && game.kind === "flat" && game.source) {
     label = game.source_name || game.source;
-    if (game.installed_source && game.installed_source !== game.source) label += ` (installed from ${game.installed_source_name})`;
+    if (game.installed_source && game.installed_source !== game.source) {
+      label = game.installed_source === "file" ? tr`${label} (installed from a file)` : game.installed_source === "link" ? tr`${label} (installed from a link)`
+        : tr`${label} (installed from ${game.installed_source_name})`;
+    }
   } else if (mode === "installed" && game.origin && game.origin.source) {
     const origin = game.origin;
-    label = origin.source === "file" ? "Installed from a file" : origin.source === "link" ? "Installed from a link"
+    label = origin.source === "file" ? tr`Installed from a file` : origin.source === "link" ? tr`Installed from a link`
       : (origin.source_name || origin.source);
   }
   text.textContent = label;
@@ -2648,14 +2659,14 @@ function renderAlsoIn(game) {
     box.innerHTML = "";
     return;
   }
-  box.innerHTML = '<div class="also-in-title">Also in</div>' + others.map(other => {
+  box.innerHTML = `<div class="also-in-title">${tr`Also in`}</div>` + others.map(other => {
     const name = escapeHtml(other.source_name || other.source);
     const version = escapeHtml(other.version_name || (other.version_code ? `v${other.version_code}` : ""));
     return `
       <div class="also-in-row">
         <span>${name} ${version}</span>
-        <button type="button" class="btn-secondary compact" ${other.blocked ? "disabled" : ""} onclick="closeModal(); queueDownload(${jsArg(other.id)})">Install from ${name}</button>
-        ${other.blocked ? `<span class="also-in-note">${escapeHtml(other.blocked)}</span>` : ""}
+        <button type="button" class="btn-secondary compact" ${other.blocked ? "disabled" : ""} onclick="closeModal(); queueDownload(${jsArg(other.id)})">${tr`Install from ${name}`}</button>
+        ${other.blocked ? `<span class="also-in-note">${escapeHtml(ts(other.blocked))}</span>` : ""}
       </div>`;
   }).join("");
   box.style.display = "";
@@ -2673,7 +2684,7 @@ function updateMoveButton(pkg) {
   if (!button) return;
   const move = (state.moves || []).find(m => m.running && m.package === pkg);
   button.disabled = movingGames.has(pkg);
-  button.textContent = !button.disabled ? "Move Drive" : move ? `Moving, ${move.percent}%` : "Moving...";
+  button.textContent = !button.disabled ? tr`Move Drive` : move ? tr`Moving, ${move.percent}%` : tr`Moving...`;
 }
 
 async function startMove(url, body) {
@@ -2689,8 +2700,8 @@ async function askMoves() {
   // FrameLoad lists a move until long after its end, but not one from before a restart.
   const cutOff = known.filter(id => !moves.some(m => m.id === id) && watchedMoves.delete(id));
   if (cutOff.length) {
-    const names = cutOff.map(id => (before.find(m => m.id === id) || {}).title || "a game").join(", ");
-    showToast(`FrameLoad was probably restarted while it moved ${names}. Look in Storage which drive it is on, then move it again if needed.`, "warning");
+    const names = cutOff.map(id => (before.find(m => m.id === id) || {}).title || tr`a game`).join(", ");
+    showToast(tr`FrameLoad was probably restarted while it moved ${names}. Look in Storage which drive it is on, then move it again if needed.`, "warning");
     loadInstalled();
     loadStorageOverview();
   }
@@ -2700,15 +2711,15 @@ async function askMoves() {
   moves.filter(m => !m.running && watchedMoves.delete(m.id)).forEach(moveFinished);
 
   const first = running[0];
-  state.activity.move = first ? { label: `Moving ${first.title || "games"}`, percent: first.percent } : null;
+  state.activity.move = first ? { label: first.title ? tr`Moving ${first.title}` : tr`Moving games`, percent: first.percent } : null;
   renderShellStatus();
   renderMoves();
   const shown = state.selectedGame;
   if (shown) updateMoveButton(shown.package || shown.package_name);
 }
 
-const MOVE_STEPS = { starting: "Getting ready", copying: "Copying", saving: "Writing the rest to the drive", checking: "Checking the copy",
-  deleting: "Deleting the old copy" };
+const MOVE_STEPS = { starting: tr`Getting ready`, copying: tr`Copying`, saving: tr`Writing the rest to the drive`, checking: tr`Checking the copy`,
+  deleting: tr`Deleting the old copy` };
 
 // Storage tab: what is being moved right now.
 function renderMoves() {
@@ -2717,12 +2728,12 @@ function renderMoves() {
   box.innerHTML = (state.moves || []).filter(m => m.running).map(m => `
     <div class="storage-task">
       <div class="storage-task-text">
-        <strong>Moving ${escapeHtml(m.title || "games")} to ${escapeHtml(m.target_name)}</strong>
-        <span>${m.packages.length > 1 && m.number ? `Game ${m.number} of ${m.packages.length} · ` : ""}${MOVE_STEPS[m.step] || ""}${
-          m.step === "copying" && m.total ? ` · ${escapeHtml(m.written_formatted)} of ${escapeHtml(m.total_formatted)}` : ""}</span>
+        <strong>${m.title ? tr`Moving ${escapeHtml(m.title)} to ${escapeHtml(ts(m.target_name))}` : tr`Moving games to ${escapeHtml(ts(m.target_name))}`}</strong>
+        <span>${m.packages.length > 1 && m.number ? `${tr`Game ${m.number} of ${m.packages.length}`} · ` : ""}${m.step === "copying" && m.total
+          ? tr`Copying · ${escapeHtml(m.written_formatted)} of ${escapeHtml(m.total_formatted)}` : MOVE_STEPS[m.step] || ""}</span>
         <span class="storage-task-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${m.percent}"><i style="width:${m.percent}%"></i></span>
       </div>
-      <button type="button" class="btn-secondary compact" data-nav-key="move:${escapeHtml(m.id)}" ${m.cancel || m.step === "deleting" ? "disabled" : ""} onclick="cancelMove(${jsArg(m.id)})">${m.cancel ? "Canceling..." : "Cancel"}</button>
+      <button type="button" class="btn-secondary compact" data-nav-key="move:${escapeHtml(m.id)}" ${m.cancel || m.step === "deleting" ? "disabled" : ""} onclick="cancelMove(${jsArg(m.id)})">${m.cancel ? tr`Canceling...` : tr`Cancel`}</button>
     </div>`).join("");
   if (window.gamepadNav) window.gamepadNav.updateFocusables();
 }
@@ -2742,17 +2753,22 @@ function moveFinished(move) {
   const title = pkg => ((state.installed || []).find(g => g.package === pkg) || {}).title || pkg;
   const moved = (result.results || []).filter(r => r.moved);
   if (moved.length) {
-    showToast(moved.length === 1 ? `${moved[0].title} is now on ${move.target_name}.`
-      : `${moved.length} games are now on ${move.target_name} (${result.total_formatted}).`, "success");
-    moved.filter(r => r.warning).forEach(r => showToast(`${r.title}: ${r.warning}`, "warning"));
+    showToast(moved.length === 1 ? tr`${moved[0].title} is now on ${ts(move.target_name)}.`
+      : tr`${moved.length} games are now on ${ts(move.target_name)} (${result.total_formatted}).`, "success");
+    moved.filter(r => r.warning).forEach(r => showToast(`${r.title}: ${ts(r.warning)}`, "warning"));
   }
-  if (result.canceled) showToast(`The move was canceled. ${move.title || "The game"} is where it was.`, "info");
+  if (result.canceled) showToast(move.title ? tr`The move was canceled. ${move.title} is where it was.` : tr`The move was canceled. The game is where it was.`, "info");
   const errors = result.errors || [];
-  if (errors.length) showToast(`Not moved: ${errors.map(e => `${title(e.package)}: ${e.error}`).join(" ")}`, "error");
-  else if (result.error) showToast(result.error, "error");
+  if (errors.length) showToast(tr`Not moved: ${errors.map(e => `${title(e.package)}: ${ts(e.error)}`).join(" ")}`, "error");
+  else if (result.error) showToast(ts(result.error), "error");
   loadInstalled();
   loadStorageOverview();
   loadSteamStatus();
+}
+
+// A drive's `unusable` in the middle of a sentence.
+function midSentence(reason) {
+  return LANG === "en" ? reason.toLowerCase() : ts(reason).replace(/^\p{Lu}/u, letter => letter.toLowerCase());
 }
 
 // Game page > Move Drive: the drive dialog lists every other drive with its free space against the
@@ -2766,50 +2782,50 @@ async function moveCurrentModalGame() {
   try {
     info = await apiGet(`/api/storage/move-targets?package=${encodeURIComponent(pkg)}`);
   } catch (err) {
-    showToast(`Error: ${err.message}`, "error");
+    showToast(tr`Error: ${err.message}`, "error");
     return;
   }
   const drives = info.devices || [];
   if (!drives.some(d => !d.unusable)) {
     showToast(drives.length
-      ? `No other drive can take ${name}: ${drives.map(d => `${d.name}, ${d.unusable.toLowerCase()}`).join("; ")}.`
-      : "There is no other drive to move it to.", "warning");
+      ? tr`No other drive can take ${name}: ${drives.map(d => `${ts(d.name)}, ${midSentence(d.unusable)}`).join("; ")}.`
+      : tr`There is no other drive to move it to.`, "warning");
     return;
   }
 
   const targetId = await pickDrive({
-    title: `Move ${name}`,
-    note: `It takes ${info.size_formatted}.${game.is_running ? " It is stopped first." : ""} Its Steam shortcut is updated to the new place.`,
-    okLabel: "Move",
-    listLabel: "Move to",
-    drives,
+    title: tr`Move ${name}`,
+    note: [tr`It takes ${tn(info.size_formatted)}.`, game.is_running ? tr`It is stopped first.` : "", tr`Its Steam shortcut is updated to the new place.`].filter(Boolean).join(" "),
+    okLabel: tr`Move`,
+    listLabel: tr`Move to`,
+    drives: drives.map(d => ({ ...d, unusable: ts(d.unusable) })),
     offerDefault: false,
   });
   if (!targetId) return;
   const target = drives.find(d => d.id === targetId);
   if (movingGames.has(pkg)) {
-    showToast(`${name} is already being moved.`, "info");
+    showToast(tr`${name} is already being moved.`, "info");
     return;
   }
 
   movingGames.add(pkg);
-  showToast(`Moving ${name} to ${target.name}. The Storage tab shows how far it is.`, "info");
+  showToast(tr`Moving ${name} to ${ts(target.name)}. The Storage tab shows how far it is.`, "info");
   closeModal();
   try {
     await startMove("/api/storage/move", { package: pkg, target_device_id: target.id });
   } catch (err) {
     movingGames.delete(pkg);
-    showToast(`Error: ${err.message}`, "error");
+    showToast(tr`Error: ${err.message}`, "error");
   }
 }
 window.moveCurrentModalGame = moveCurrentModalGame;
 
 async function backupSaves(pkg) {
-  showToast(`Creating save archive for ${pkg}...`, "info");
+  showToast(tr`Creating save archive for ${pkg}...`, "info");
   try {
     const data = await apiPost("/api/installed/backup", { package: pkg });
-    if (data.complete === false) showToast(data.warning, "warning");  // kept, but files are missing from it
-    else showToast("Backup saved. Storage > Save backups lists it.", "success");
+    if (data.complete === false) showToast(ts(data.warning), "warning");  // kept, but files are missing from it
+    else showToast(tr`Backup saved. Storage > Save backups lists it.`, "success");
     loadSaveBackups();
   } catch (err) {
     showToast(err.message, "error");
@@ -2825,9 +2841,9 @@ function renderCompatNotice(el, compat) {
     return;
   }
   const issues = (compat.issues || []).map(i =>
-    `<li class="compat-issue ${escapeHtml(i.severity)}">${escapeHtml(i.message)}</li>`).join("");
+    `<li class="compat-issue ${escapeHtml(i.severity)}">${escapeHtml(ts(i.message))}</li>`).join("");
   el.className = `compat-notice compat-${compat.level}`;
-  el.innerHTML = `<div class="compat-title">${escapeHtml(compat.label)}</div>${issues ? `<ul>${issues}</ul>` : ""}`;
+  el.innerHTML = `<div class="compat-title">${escapeHtml(ts(compat.label))}</div>${issues ? `<ul>${issues}</ul>` : ""}`;
   el.style.display = "block";
 }
 
@@ -2847,20 +2863,20 @@ function renderSideloadChoices(insp) {
   let html = "";
   if (sameName.length) {
     const label = app => sameName.filter(a => a.title === app.title).length > 1 ? `${app.title} [${app.package}]` : app.title;
-    html += select("sideload-replaces", "An app of this name is installed already. This one is:", [
-      ["", "Choose..."],
-      ...sameName.map(app => [`=${app.package}`, `A new version of ${label(app)} (replaces it and keeps its saves)`]),
-      ["=", "Another program (installed beside it)"]]);
+    html += select("sideload-replaces", tr`An app of this name is installed already. This one is:`, [
+      ["", tr`Choose...`],
+      ...sameName.map(app => [`=${app.package}`, tr`A new version of ${label(app)} (replaces it and keeps its saves)`]),
+      ["=", tr`Another program (installed beside it)`]]);
   }
   if (insp && insp.program_folder) {
     html += `<div style="display:flex; align-items:center; gap:12px; min-height:40px; margin-bottom:14px;">
       <input type="checkbox" id="sideload-whole-folder" style="width:18px; height:18px;" ${insp.whole_folder ? "checked" : ""}>
-      <label for="sideload-whole-folder" style="font-size:0.9rem; padding:10px 0; min-width:0; overflow-wrap:anywhere;">This program needs the files around it: install the whole folder ${escapeHtml(insp.program_folder)} (${formatBytes(insp.program_folder_bytes || 0)})</label>
+      <label for="sideload-whole-folder" style="font-size:0.9rem; padding:10px 0; min-width:0; overflow-wrap:anywhere;">${tr`This program needs the files around it: install the whole folder ${escapeHtml(insp.program_folder)} (${formatBytes(insp.program_folder_bytes || 0)})`}</label>
     </div>`;
   }
   if (programs.length > 1) {
-    html += select("sideload-program", "Program to start:", [insp.program, ...programs.map(p => p.path).filter(p => p !== insp.program)]
-      .map(path => [path, `${path} (${formatBytes((programs.find(p => p.path === path) || {}).size || 0)})`]));
+    html += select("sideload-program", tr`Program to start:`, [insp.program, ...programs.map(p => p.path).filter(p => p !== insp.program)]
+      .map(path => [path, `${path} (${tn(formatBytes((programs.find(p => p.path === path) || {}).size || 0))})`]));
   }
   box.innerHTML = html;
   box.style.display = html ? "block" : "none";
@@ -2906,11 +2922,11 @@ async function inspectSideloadPath() {
 
   const p = input ? input.value.trim() : "";
   if (!p) {
-    showToast("Please enter a file or folder path first.", "warning");
+    showToast(tr`Please enter a file or folder path first.`, "warning");
     return;
   }
 
-  showToast("Inspecting package...", "info");
+  showToast(tr`Inspecting package...`, "info");
   try {
     const insp = (await apiPost("/api/local/inspect", { source_path: p })).inspection;
     if (input.value.trim() !== p) return;  // another file was chosen meanwhile
@@ -2919,18 +2935,18 @@ async function inspectSideloadPath() {
     renderSideloadChoices(insp);
     if (preview) preview.style.display = "block";
     if (titleEl) titleEl.textContent = insp.title || insp.package_name;
-    if (pkgEl) pkgEl.textContent = `${insp.package_name} • Type: ${insp.source_type} ${insp.format ? '(' + insp.format + ')' : ''}`;
-    if (metaEl) metaEl.textContent = `Size: ${formatBytes(insp.size_bytes || 0)} • ` + (isProgram ? `Starts: ${insp.program}` : `OBB: ${insp.has_obb ? 'Included' : 'None'}`) +
-      (insp.left_out_count ? ` • Not installed: ${countOf(insp.left_out_count, "other file")}, ${formatBytes(insp.left_out_bytes || 0)}` : '');
+    if (pkgEl) pkgEl.textContent = `${insp.package_name} • ${tr`Type: ${insp.source_type}`} ${insp.format ? '(' + insp.format + ')' : ''}`;
+    if (metaEl) metaEl.textContent = [tr`Size: ${formatBytes(insp.size_bytes || 0)}`, isProgram ? tr`Starts: ${insp.program}` : insp.has_obb ? tr`OBB: Included` : tr`OBB: None`,
+      insp.left_out_count ? tr`Not installed: ${countOf(insp.left_out_count, "other file")}, ${formatBytes(insp.left_out_bytes || 0)}` : ""].filter(Boolean).join(" • ");
     if (badgeEl) {
       if (insp.runtime === "proton") {
         badgeEl.textContent = insp.is_vr ? "Proton VR" : "Proton Windows";
         badgeEl.style.background = insp.is_vr ? "var(--accent-cyan)" : "#a370f7";
       } else if (insp.runtime === "linux_native") {
-        badgeEl.textContent = insp.is_vr ? "Linux VR" : "Linux Native";
+        badgeEl.textContent = insp.is_vr ? "Linux VR" : tr`Linux Native`;
         badgeEl.style.background = insp.is_vr ? "var(--accent-cyan)" : "#2ec4b6";
       } else {
-        badgeEl.textContent = insp.is_vr === null ? "Android" : (insp.is_vr ? "Android VR" : "2D App");
+        badgeEl.textContent = insp.is_vr === null ? "Android" : (insp.is_vr ? "Android VR" : tr`2D App`);
         badgeEl.style.background = insp.is_vr ? "var(--accent-cyan)" : "var(--accent-amber)";
       }
       badgeEl.style.color = "#000";
@@ -2940,7 +2956,7 @@ async function inspectSideloadPath() {
     const there = insp.installed_on;
     const installedEl = document.getElementById("inspect-installed");
     if (installedEl) {
-      installedEl.textContent = there ? `Already installed on ${there.device_name}. Installing replaces it there and keeps its saves.` : "";
+      installedEl.textContent = there ? tr`Already installed on ${ts(there.device_name)}. Installing replaces it there and keeps its saves.` : "";
       installedEl.style.display = there ? "block" : "none";
     }
     selectSideloadDrive(there ? there.device_id : "");
@@ -2976,11 +2992,11 @@ function setupSideloadForm() {
     const targetDriveSelect = document.getElementById("sideload-target-drive");
     const deviceId = targetDriveSelect ? targetDriveSelect.value : "internal";
 
-    showToast("Installing package onto Steam Frame...", "info");
+    showToast(tr`Installing package onto Steam Frame...`, "info");
     const submitBtn = document.getElementById("sideload-submit-btn");
     if (submitBtn) {
       submitBtn.disabled = true;
-      submitBtn.textContent = "Installing...";
+      submitBtn.textContent = tr`Installing...`;
     }
 
     try {
@@ -2998,15 +3014,15 @@ function setupSideloadForm() {
         state.porting.jobId = port.job.id;
         openPortingModal();
         showToast(port.reason === "setting_up"
-          ? "Installed. Getting the porting tools first (one time), then porting it..."
-          : port.reason === "merging" ? "Making one app of its parts. It is installed when that is done."
-          : "Installed. Porting it for the Steam Frame now...", "info");
+          ? tr`Installed. Getting the porting tools first (one time), then porting it...`
+          : port.reason === "merging" ? tr`Making one app of its parts. It is installed when that is done.`
+          : tr`Installed. Porting it for the Steam Frame now...`, "info");
       } else if (port.needed && port.reason === "not_set_up") {
-        showToast("Installed. It needs porting before it starts: switch on the automatic tool download under System > Quest Game Porting, or press Set Up Now there.", "warning");
+        showToast(tr`Installed. It needs porting before it starts: switch on the automatic tool download under System > Quest Game Porting, or press Set Up Now there.`, "warning");
       } else if (level === "needs_port" || level === "blocked") {
-        showToast(`Installed, but: ${data.compat.label}. Open it in the library for details.`, "warning");
+        showToast(tr`Installed, but: ${ts(data.compat.label)}. Open it in the library for details.`, "warning");
       } else {
-        showToast(`Installed and added to your Steam library.${data.program ? ` It starts ${data.program}.` : ""} Restart Steam to see the new shortcut.`, "success");
+        showToast([tr`Installed and added to your Steam library.`, data.program ? tr`It starts ${data.program}.` : "", tr`Restart Steam to see the new shortcut.`].filter(Boolean).join(" "), "success");
       }
       form.reset();
       state.sideload = null;
@@ -3025,19 +3041,19 @@ function setupSideloadForm() {
         const known = state.sideload && state.sideload.path === sourcePath ? state.sideload.insp : {};
         state.sideload = { path: sourcePath, insp: { ...known, same_name: data.same_name } };
         renderSideloadChoices(state.sideload.insp);
-        showToast("An app of this name is installed already. Choose what this one is, then press Install again.", "warning");
+        showToast(tr`An app of this name is installed already. Choose what this one is, then press Install again.`, "warning");
         const question = document.getElementById("sideload-replaces");
         if (question) question.focus();
         return;
       }
       // A game that is running, being moved or on another drive is not a fault.
       const known = data.code === "installed_elsewhere" || data.code === "game_busy";
-      showToast(err.offline ? "FrameLoad does not answer. Whether the app was installed shows in the library once it is back." : err.message,
+      showToast(err.offline ? tr`FrameLoad does not answer. Whether the app was installed shows in the library once it is back.` : err.message,
         known ? "warning" : "error");
     } finally {
       if (submitBtn) {
         submitBtn.disabled = false;
-        submitBtn.textContent = "Install and Add to Steam Library";
+        submitBtn.textContent = tr`Install and Add to Steam Library`;
       }
     }
   });
@@ -3070,19 +3086,19 @@ async function loadModalMods(pkg) {
   const countEl = document.getElementById("modal-mods-count");
   if (!container) return;
   const songs = isBeatSaber(pkg);
-  document.getElementById("modal-mods-title").textContent = songs ? "Mods & Custom Songs" : "Mods";
-  document.getElementById("modal-mods-hint").textContent = songs ? "Beat Saber maps (.zip) go into the game's CustomSongs folder."
-    : "A .zip or a folder on this headset. Its files go into the game's mods folder; what the game does with them is up to the game.";
+  document.getElementById("modal-mods-title").textContent = songs ? tr`Mods & Custom Songs` : tr`Mods`;
+  document.getElementById("modal-mods-hint").textContent = songs ? tr`Beat Saber maps (.zip) go into the game's CustomSongs folder.`
+    : tr`A .zip or a folder on this headset. Its files go into the game's mods folder; what the game does with them is up to the game.`;
 
-  container.innerHTML = `<p style="color:var(--text-muted); font-size:0.8rem;">Loading...</p>`;
+  container.innerHTML = `<p style="color:var(--text-muted); font-size:0.8rem;">${tr`Loading...`}</p>`;
 
   try {
     const mods = (await apiGet(`/api/installed/mods?pkg=${encodeURIComponent(pkg)}`)).mods || [];
     if (!isOnGamePage(pkg)) return;  // another game's page is open by now
-    if (countEl) countEl.textContent = `${mods.length} item${mods.length === 1 ? '' : 's'}`;
+    if (countEl) countEl.textContent = countOf(mods.length, "item");
 
     if (mods.length === 0) {
-      container.innerHTML = `<p style="color:var(--text-muted); font-style:italic;">${songs ? "No custom songs or mods installed." : "No mods installed."}</p>`;
+      container.innerHTML = `<p style="color:var(--text-muted); font-style:italic;">${songs ? tr`No custom songs or mods installed.` : tr`No mods installed.`}</p>`;
       return;
     }
     if (document.getElementById("modal-mods-section").style.display === "none") {
@@ -3094,15 +3110,15 @@ async function loadModalMods(pkg) {
       <div data-nav-key="mod:${escapeHtml(m.id)}" style="display:flex; justify-content:space-between; align-items:center; padding:6px 8px; border-bottom:1px solid rgb(var(--fg-rgb) / 0.05);">
         <div>
           <span style="font-weight:600; color:var(--text-strong);">${escapeHtml(m.name)}</span>
-          <span style="font-size:0.75rem; color:var(--text-muted); margin-left:6px;">(${m.type === 'custom_song' ? '🎵 Song' : '📦 Mod'} • ${m.size_formatted})</span>
+          <span style="font-size:0.75rem; color:var(--text-muted); margin-left:6px;">(${m.type === 'custom_song' ? tr`🎵 Song` : tr`📦 Mod`} • ${tn(m.size_formatted)})</span>
         </div>
-        <button class="btn-secondary compact" style="color:var(--danger-text); font-size:0.75rem; padding:2px 8px;" onclick="deleteModalMod(${jsArg(pkg)}, ${jsArg(m.id)})">Delete</button>
+        <button class="btn-secondary compact" style="color:var(--danger-text); font-size:0.75rem; padding:2px 8px;" onclick="deleteModalMod(${jsArg(pkg)}, ${jsArg(m.id)})">${tr`Delete`}</button>
       </div>
     `).join("");
     if (window.gamepadNav) window.gamepadNav.updateFocusables();
   } catch (err) {
     if (!isOnGamePage(pkg)) return;
-    container.innerHTML = `<p style="color:var(--danger-text); font-size:0.8rem;">Failed to load mods: ${escapeHtml(err.message)}</p>`;
+    container.innerHTML = `<p style="color:var(--danger-text); font-size:0.8rem;">${tr`Failed to load mods: ${escapeHtml(err.message)}`}</p>`;
   }
 }
 window.loadModalMods = loadModalMods;
@@ -3113,14 +3129,14 @@ async function injectModFromModal() {
   const input = document.getElementById("modal-inject-path");
   const p = input ? input.value.trim() : "";
   if (!p) {
-    showToast("Please enter path to a mod .zip or folder", "warning");
+    showToast(tr`Please enter path to a mod .zip or folder`, "warning");
     return;
   }
 
-  showToast(`Injecting custom content into ${state.selectedGame.title || pkg}...`, "info");
+  showToast(tr`Injecting custom content into ${state.selectedGame.title || pkg}...`, "info");
   try {
     const data = await apiPost("/api/installed/mods/inject", { package: pkg, source_path: p });
-    showToast(`Added ${countOf(data.files_injected, "file")}.`, "success");
+    showToast(tr`Added ${countOf(data.files_injected, "file")}.`, "success");
     if (input) input.value = "";
     if (isOnGamePage(pkg)) loadModalMods(pkg);
   } catch (err) {
@@ -3130,14 +3146,14 @@ async function injectModFromModal() {
 window.injectModFromModal = injectModFromModal;
 
 async function deleteModalMod(pkg, modId) {
-  if (!await confirmDialog("Delete this item?", "The file is removed from the game's folder.", { yes: "Delete", danger: true })) return;
-  showToast("Removing mod...", "info");
+  if (!await confirmDialog(tr`Delete this item?`, tr`The file is removed from the game's folder.`, { yes: tr`Delete`, danger: true })) return;
+  showToast(tr`Removing mod...`, "info");
   try {
     await apiPost("/api/installed/mods/delete", { package: pkg, mod_id: modId });
-    showToast("Mod removed successfully.", "success");
+    showToast(tr`Mod removed successfully.`, "success");
     if (isOnGamePage(pkg)) loadModalMods(pkg);
   } catch (err) {
-    showToast(err.status === 200 && !err.data.error ? "The item could not be deleted." : err.message, "error");
+    showToast(err.status === 200 && !err.data.error ? tr`The item could not be deleted.` : err.message, "error");
   }
 }
 window.deleteModalMod = deleteModalMod;
@@ -3156,7 +3172,7 @@ function showToast(message, type = "info") {
   toast.className = `toast toast-${type}`;
   toast.dataset.text = text;
   toast.setAttribute("role", type === "error" ? "alert" : "status");
-  toast.title = "Dismiss";
+  toast.title = tr`Dismiss`;
   const mark = document.createElement("span");
   mark.className = "toast-mark";
   const body = document.createElement("span");
@@ -3249,13 +3265,13 @@ async function loadStorageOverview(deviceId = state.storage.activeDeviceId) {
     // Current Anchor Path Display
     const currentPath = document.getElementById("storage-current-path");
     if (currentPath) {
-      currentPath.textContent = data.anchor_dir || (data.active_device ? data.active_device.path : "Internal Storage");
+      currentPath.textContent = data.anchor_dir || (data.active_device ? data.active_device.path : tr`Internal Storage`);
     }
 
     // Cache Size in Options Menu
     const menuCache = document.getElementById("menu-cache-size");
     if (menuCache && data.cache) {
-      menuCache.textContent = data.cache.formatted;
+      menuCache.textContent = tn(data.cache.formatted);
     }
 
     // Visualizer Multi-Color Segmented Progress Bar
@@ -3268,38 +3284,38 @@ async function loadStorageOverview(deviceId = state.storage.activeDeviceId) {
 
     if (barGames) {
       barGames.style.width = `${bd.games_percent || 0}%`;
-      barGames.title = `Games: ${bd.games_formatted} (${bd.games_percent}%)`;
+      barGames.title = tr`Games: ${bd.games_formatted} (${bd.games_percent}%)`;
     }
     if (barSaves) {
       barSaves.style.width = `${(bd.saves_percent || 0) + (bd.backups_percent || 0)}%`;
-      barSaves.title = `Saves & Data: ${bd.saves_formatted} (${bd.saves_percent}%)`
-        + (bd.backups_bytes ? `, save backups: ${bd.backups_formatted} (${bd.backups_percent}%)` : "");
+      barSaves.title = bd.backups_bytes ? tr`Saves & Data: ${bd.saves_formatted} (${bd.saves_percent}%), save backups: ${bd.backups_formatted} (${bd.backups_percent}%)`
+        : tr`Saves & Data: ${bd.saves_formatted} (${bd.saves_percent}%)`;
     }
     if (barShaders) {
       const shadersCombinedPct = (bd.shaders_percent || 0) + (bd.cache_percent || 0);
       barShaders.style.width = `${shadersCombinedPct}%`;
-      barShaders.title = `Shaders & Cache: ${bd.shaders_formatted} (${bd.shaders_percent}%)`;
+      barShaders.title = tr`Shaders & Cache: ${bd.shaders_formatted} (${bd.shaders_percent}%)`;
     }
     if (barOther) {
       barOther.style.width = `${bd.other_percent || 0}%`;
-      barOther.title = `Other / System: ${bd.other_formatted} (${bd.other_percent}%)`;
+      barOther.title = tr`Other / System: ${bd.other_formatted} (${bd.other_percent}%)`;
     }
     if (barFree) {
       barFree.style.width = `${bd.free_percent || 0}%`;
-      barFree.title = `Free Space: ${bd.free_formatted} (${bd.free_percent}%)`;
+      barFree.title = tr`Free Space: ${bd.free_formatted} (${bd.free_percent}%)`;
     }
 
     // Legend
     const legGames = document.getElementById("leg-games-val");
-    if (legGames) legGames.textContent = bd.games_formatted || "0 B";
+    if (legGames) legGames.textContent = tn(bd.games_formatted || "0 B");
     const legSaves = document.getElementById("leg-saves-val");
-    if (legSaves) legSaves.textContent = formatBytes((bd.saves_bytes || 0) + (bd.backups_bytes || 0));
+    if (legSaves) legSaves.textContent = tn(formatBytes((bd.saves_bytes || 0) + (bd.backups_bytes || 0)));
     const legShaders = document.getElementById("leg-shaders-val");
-    if (legShaders) legShaders.textContent = bd.shaders_formatted || "0 B";
+    if (legShaders) legShaders.textContent = tn(bd.shaders_formatted || "0 B");
     const legOther = document.getElementById("leg-other-val");
-    if (legOther) legOther.textContent = bd.other_formatted || "0 B";
+    if (legOther) legOther.textContent = tn(bd.other_formatted || "0 B");
     const legFree = document.getElementById("leg-free-val");
-    if (legFree) legFree.textContent = bd.free_formatted || "0 B";
+    if (legFree) legFree.textContent = tn(bd.free_formatted || "0 B");
 
     // Header Count Badge
     const countBadge = document.getElementById("storage-games-count");
@@ -3321,11 +3337,11 @@ async function loadStorageOverview(deviceId = state.storage.activeDeviceId) {
     if (!state.storage.data) {
       document.getElementById("storage-games-list").innerHTML = `
         <div class="error-state">
-          <p>The drives could not be read. ${escapeHtml(err.message)}</p>
-          <div class="empty-actions"><button type="button" class="btn-primary" onclick="loadStorageOverview()">Try Again</button></div>
+          <p>${tr`The drives could not be read.`} ${escapeHtml(err.message)}</p>
+          <div class="empty-actions"><button type="button" class="btn-primary" onclick="loadStorageOverview()">${tr`Try Again`}</button></div>
         </div>`;
     } else if (state.activeTab === "storage" && !err.offline) {
-      showToast(`The drives could not be read again: ${err.message}`, "warning");
+      showToast(tr`The drives could not be read again: ${err.message}`, "warning");
     }
   }
 }
@@ -3342,10 +3358,10 @@ async function loadSaveBackups() {
   renderSaveBackups();
 }
 
-const BACKUP_KINDS = { manual: "Made by you or before uninstalling", update: "Before an update", restore: "Before a restore" };
+const BACKUP_KINDS = { manual: tr`Made by you or before uninstalling`, update: tr`Before an update`, restore: tr`Before a restore` };
 
 function backupDate(backup) {
-  return new Date(backup.modified * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+  return tn(new Date(backup.modified * 1000).toLocaleString(LOCALE, { dateStyle: "medium", timeStyle: "short" }));
 }
 
 function renderSaveBackups() {
@@ -3353,26 +3369,25 @@ function renderSaveBackups() {
   const data = state.storage.backups;
   if (!box || !data) return;
   const total = document.getElementById("storage-backups-total");
-  if (total) total.textContent = formatBytes(data.total_bytes || 0);
+  if (total) total.textContent = tn(formatBytes(data.total_bytes || 0));
   const q = state.storage.searchQuery || "";
   const wanted = b => !q || b.title.toLowerCase().includes(q) || b.package.toLowerCase().includes(q);
   const skipped = (data.skipped || []).filter(wanted).map(s => `
-    <p class="storage-backup-note warn">There was no room to back up the saves of ${escapeHtml(s.title)} before its last update (${formatBytes(s.size_bytes)}).
-      Free some space on the internal storage, or make a backup yourself on its page.</p>`).join("");
+    <p class="storage-backup-note warn">${tr`There was no room to back up the saves of ${escapeHtml(s.title)} before its last update (${formatBytes(s.size_bytes)}). Free some space on the internal storage, or make a backup yourself on its page.`}</p>`).join("");
   const rows = (data.backups || []).filter(wanted).map(b => `
     <div class="storage-backup-row" data-nav-key="backup:${escapeHtml(b.filename)}">
       <div class="storage-backup-text">
         <strong>${escapeHtml(b.title)}</strong>
-        <span>${escapeHtml(backupDate(b))} · ${formatBytes(b.size_bytes)} · ${BACKUP_KINDS[b.kind] || ""}${b.complete ? "" : ' · <em>some files are missing from it</em>'}${
-          b.installed ? "" : " · install the game to restore it"}</span>
+        <span>${escapeHtml(backupDate(b))} · ${tn(formatBytes(b.size_bytes))} · ${BACKUP_KINDS[b.kind] || ""}${b.complete ? "" : ` · <em>${tr`some files are missing from it`}</em>`}${
+          b.installed ? "" : ` · ${tr`install the game to restore it`}`}</span>
       </div>
       <div class="storage-backup-actions">
-        ${b.installed ? `<button type="button" class="btn-secondary compact" onclick="restoreSaveBackup(${jsArg(b.package)}, ${jsArg(b.filename)})">Restore</button>` : ""}
-        <button type="button" class="btn-secondary compact danger-text" onclick="deleteSaveBackup(${jsArg(b.package)}, ${jsArg(b.filename)})">Delete</button>
+        ${b.installed ? `<button type="button" class="btn-secondary compact" onclick="restoreSaveBackup(${jsArg(b.package)}, ${jsArg(b.filename)})">${tr`Restore`}</button>` : ""}
+        <button type="button" class="btn-secondary compact danger-text" onclick="deleteSaveBackup(${jsArg(b.package)}, ${jsArg(b.filename)})">${tr`Delete`}</button>
       </div>
     </div>`).join("");
-  box.innerHTML = skipped + (rows || `<p class="storage-backup-note">${data.error ? escapeHtml(data.error) : q ? "No save backups match your search."
-    : "No save backups yet. Backup Saves on a game's page makes one."}</p>`);
+  box.innerHTML = skipped + (rows || `<p class="storage-backup-note">${data.error ? escapeHtml(data.error) : q ? tr`No save backups match your search.`
+    : tr`No save backups yet. Backup Saves on a game's page makes one.`}</p>`);
   if (window.gamepadNav) window.gamepadNav.updateFocusables();
 }
 
@@ -3382,19 +3397,19 @@ async function restoreSaveBackup(pkg, filename) {
   const backup = ((state.storage.backups || {}).backups || []).find(b => b.filename === filename);
   if (!backup) return;
   if (restoringSaves.has(pkg)) {
-    showToast(`The saves of ${backup.title} are being restored already.`, "info");
+    showToast(tr`The saves of ${backup.title} are being restored already.`, "info");
     return;
   }
-  if (!await confirmDialog(`Restore the saves of ${backup.title}?`,
-    `The game goes back to ${backupDate(backup)}. What it saved since then is replaced, and songs and mods that were added since are gone. ` +
-    "FrameLoad backs up the present state first, so you can go back to it here.", { yes: "Restore" })) return;
+  if (!await confirmDialog(tr`Restore the saves of ${backup.title}?`,
+    tr`The game goes back to ${backupDate(backup)}. What it saved since then is replaced, and songs and mods that were added since are gone. FrameLoad backs up the present state first, so you can go back to it here.`,
+    { yes: tr`Restore` })) return;
   restoringSaves.add(pkg);
-  showToast(`Restoring the saves of ${backup.title}. Do not start it until this is done.`, "info");
+  showToast(tr`Restoring the saves of ${backup.title}. Do not start it until this is done.`, "info");
   try {
     const data = await apiPost("/api/installed/restore", { package: pkg, filename });
-    showToast(`${backup.title} has its saves from ${backupDate(backup)} again.`, "success");
-    if ((data.left_out || []).length) showToast(`Left out, because it leads out of the game's data: ${data.left_out.join(", ")}`, "warning");
-    if (data.warning) showToast(data.warning, "warning");
+    showToast(tr`${backup.title} has its saves from ${backupDate(backup)} again.`, "success");
+    if ((data.left_out || []).length) showToast(tr`Left out, because it leads out of the game's data: ${data.left_out.join(", ")}`, "warning");
+    if (data.warning) showToast(ts(data.warning), "warning");
   } catch (e) {
     showToast(e.message, "error");
   } finally {
@@ -3408,9 +3423,10 @@ async function deleteSaveBackup(pkg, filename) {
   const backup = ((state.storage.backups || {}).backups || []).find(b => b.filename === filename);
   if (!backup) return;
   const last = state.storage.backups.backups.filter(b => b.package === pkg).length === 1;
-  if (!await confirmDialog("Delete this backup?",
-    `${backup.title}, ${backupDate(backup)}.${last ? ` It is the only one${backup.installed ? "" : ", and the game is not installed: its saves are nowhere else"}.` : ""}`,
-    { yes: "Delete", danger: true })) return;
+  if (!await confirmDialog(tr`Delete this backup?`,
+    [`${backup.title}, ${backupDate(backup)}.`, !last ? "" : backup.installed ? tr`It is the only one.`
+      : tr`It is the only one, and the game is not installed: its saves are nowhere else.`].filter(Boolean).join(" "),
+    { yes: tr`Delete`, danger: true })) return;
   try {
     await apiPost("/api/installed/backups/delete", { package: pkg, filename });
   } catch (e) {
@@ -3454,7 +3470,7 @@ function renderStorageDrives(devices, activeDev) {
     const usable = devices.filter(dev => dev.supports_lepton !== false);
     sideloadSelect.innerHTML = usable.map(dev => `
       <option value="${escapeHtml(dev.id)}" ${(currentVal ? dev.id === currentVal : dev.is_default) ? 'selected' : ''}>
-        ${escapeHtml(dev.name)} (${escapeHtml(dev.free_formatted)} free)${dev.is_default ? ' - default' : ''}
+        ${dev.is_default ? tr`${escapeHtml(ts(dev.name))} (${escapeHtml(dev.free_formatted)} free) - default` : tr`${escapeHtml(ts(dev.name))} (${escapeHtml(dev.free_formatted)} free)`}
       </option>
     `).join("");
     const row = sideloadSelect.closest("div");
@@ -3470,9 +3486,9 @@ function renderStorageDrives(devices, activeDev) {
         <div class="drive-icon-box">${DRIVE_TYPE_ICONS[type]}</div>
         <div class="drive-meta">
           <div class="drive-name">
-            ${escapeHtml(dev.name)} <span class="badge drive-type ${type}">${driveIcon(dev)}</span> ${dev.is_default ? '<span class="drive-star" title="Default Install Drive">★</span>' : ''}
+            ${escapeHtml(ts(dev.name))} <span class="badge drive-type ${type}">${driveIcon(dev)}</span> ${dev.is_default ? `<span class="drive-star" title="${tr`Default Install Drive`}">★</span>` : ''}
           </div>
-          <div class="drive-caption">${escapeHtml(dev.free_formatted)} FREE OF ${escapeHtml(dev.total_formatted)}</div>
+          <div class="drive-caption">${tr`${escapeHtml(dev.free_formatted)} FREE OF ${escapeHtml(dev.total_formatted)}`}</div>
         </div>
       </div>
     `;
@@ -3493,12 +3509,19 @@ function visibleStorageGames() {
   return games.filter(g => !q || (g.title && g.title.toLowerCase().includes(q)) || (g.package && g.package.toLowerCase().includes(q)));
 }
 
+// A copy or a leftover says so behind its title: only then it is not just a name.
+const storageTitle = (game) => (game.title_says_more ? ts(game.title) : game.title);
+
+// The server writes the day in English.
+const installedOn = (game) => (LANG === "en" || !game.installed_time ? ts(game.installed_formatted)
+  : tn(new Date(game.installed_time * 1000).toLocaleDateString(LOCALE, { dateStyle: "medium" })));
+
 function renderStorageGames() {
   const container = document.getElementById("storage-games-list");
   if (!container) return;
 
   if (!state.storage.data || !state.storage.data.games) {
-    container.innerHTML = `<div class="loading-state">Scanning storage telemetry...</div>`;
+    container.innerHTML = `<div class="loading-state">${tr`Scanning storage telemetry...`}</div>`;
     return;
   }
 
@@ -3523,8 +3546,8 @@ function renderStorageGames() {
     const none = state.storage.data.games.length === 0;
     container.innerHTML = `
       <div style="text-align:center; padding:48px 20px; color:var(--text-muted); background:var(--bg-card); border-radius:var(--radius-md); border:1px solid var(--border-subtle);">
-        <p style="font-size:1.05rem; font-weight:600; color:var(--text-strong); margin-bottom:6px;">${none ? "Nothing is installed on this drive yet" : "No installed games match your search"}</p>
-        <p style="font-size:0.85rem;">${none ? "Install something from Browse or Install File, or move a game here." : "Clear the filter to see all games on this drive."}</p>
+        <p style="font-size:1.05rem; font-weight:600; color:var(--text-strong); margin-bottom:6px;">${none ? tr`Nothing is installed on this drive yet` : tr`No installed games match your search`}</p>
+        <p style="font-size:0.85rem;">${none ? tr`Install something from Browse or Install File, or move a game here.` : tr`Clear the filter to see all games on this drive.`}</p>
       </div>
     `;
     return;
@@ -3554,22 +3577,22 @@ function renderStorageGames() {
         <div class="storage-game-left">
           ${thumbHtml}
           <div class="storage-game-info">
-            <div class="storage-game-title">${escapeHtml(game.title)}</div>
+            <div class="storage-game-title">${escapeHtml(storageTitle(game))}</div>
             <div class="storage-game-meta">
-              <span class="storage-game-badge ${game.is_vr ? 'vr' : ''}">${game.is_vr ? 'Quest VR' : 'Flat'}</span>
+              <span class="storage-game-badge ${game.is_vr ? 'vr' : ''}">${game.is_vr ? tr`Quest VR` : tr`Flat`}</span>
               <span>•</span>
               <span class="storage-game-breakdown">
-                App: ${game.app_formatted} • Saves: ${game.saves_formatted} • Shaders: ${game.shaders_formatted}
+                ${tr`App: ${game.app_formatted} • Saves: ${game.saves_formatted} • Shaders: ${game.shaders_formatted}`}
               </span>
               <span>•</span>
-              <span>${game.installed_formatted}</span>
+              <span>${installedOn(game)}</span>
             </div>
           </div>
         </div>
 
         <div class="storage-game-right">
-          <div class="storage-game-size">${game.total_formatted}</div>
-          <div class="steam-checkbox-box" title="Select for uninstall">
+          <div class="storage-game-size">${tn(game.total_formatted)}</div>
+          <div class="steam-checkbox-box" title="${tr`Select for uninstall`}">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor">
               <polyline points="20 6 9 17 4 12"></polyline>
             </svg>
@@ -3643,16 +3666,16 @@ function updateStorageBatchBar() {
   const formattedSize = formatBytes(totalBytes);
 
   if (countEl) countEl.textContent = countOf(count, "game");
-  if (sizeEl) sizeEl.textContent = formattedSize;
+  if (sizeEl) sizeEl.textContent = tn(formattedSize);
   const shown = visibleStorageGames();
   const hidden = count - shown.filter(g => state.storage.selectedPackages.has(g.package)).length;
   const hiddenEl = document.getElementById("batch-hidden-count");
-  if (hiddenEl) hiddenEl.textContent = hidden ? `, ${hidden} hidden by the filter` : "";
+  if (hiddenEl) hiddenEl.textContent = hidden ? tr`, ${hidden} hidden by the filter` : "";
   const selectAll = document.getElementById("storage-select-all-btn");
   if (selectAll) {
     const all = shown.length > 0 && count - hidden === shown.length;
-    const what = state.storage.searchQuery ? `Shown (${shown.length})` : "All";
-    selectAll.textContent = `${all ? "Deselect" : "Select"} ${what}`;
+    selectAll.textContent = !state.storage.searchQuery ? (all ? tr`Deselect All` : tr`Select All`)
+      : all ? tr`Deselect Shown (${shown.length})` : tr`Select Shown (${shown.length})`;
     selectAll.disabled = !shown.length;
   }
   if (btnCount) btnCount.textContent = count;
@@ -3677,7 +3700,7 @@ function updateStorageBatchBar() {
     if (otherDevices.length > 0 && count > 0) {
       moveGroup.style.display = "inline-flex";
       // Drawn again only when the drives changed: the chosen one must stay chosen.
-      const options = otherDevices.map(d => `<option value="${escapeHtml(d.id)}">Move to ${escapeHtml(d.name)}</option>`).join("");
+      const options = otherDevices.map(d => `<option value="${escapeHtml(d.id)}">${tr`Move to ${escapeHtml(ts(d.name))}`}</option>`).join("");
       if (moveSelect.drawn !== options) {
         const chosen = moveSelect.value;
         moveSelect.innerHTML = moveSelect.drawn = options;
@@ -3697,27 +3720,28 @@ async function executeBatchMove() {
 
   const games = waiting();
   if (!games.length) {
-    showToast("These games are already being moved.", "info");
+    showToast(tr`These games are already being moved.`, "info");
     return;
   }
-  const running = games.filter(g => (state.installed || []).some(i => i.package === g.package && i.is_running)).map(g => g.title);
-  const what = games.length === 1 ? games[0].title : `${games.length} games`;
-  if (!await confirmDialog(`Move ${what} to ${target.name}?`,
-    `${formatBytes(games.reduce((sum, g) => sum + (g.total_bytes || 0), 0))} to move, ${target.free_formatted} free there.`
-    + (running.length ? ` ${running.join(", ")} ${running.length === 1 ? "is" : "are"} running and will be stopped first.` : "")
-    + " Large games take several minutes.",
-    { yes: "Move" })) return;
+  const running = games.filter(g => (state.installed || []).some(i => i.package === g.package && i.is_running)).map(storageTitle);
+  const what = games.length === 1 ? storageTitle(games[0]) : countOf(games.length, "game");
+  if (!await confirmDialog(tr`Move ${what} to ${ts(target.name)}?`,
+    [tr`${formatBytes(games.reduce((sum, g) => sum + (g.total_bytes || 0), 0))} to move, ${target.free_formatted} free there.`,
+      !running.length ? "" : running.length === 1 ? tr`${running[0]} is running and will be stopped first.` : tr`${running.join(", ")} are running and will be stopped first.`,
+      tr`Large games take several minutes.`].filter(Boolean).join(" "),
+    { yes: tr`Move` })) return;
   const packages = waiting().map(g => g.package).filter(pkg => games.some(g => g.package === pkg));
   if (!packages.length) return;
 
   packages.forEach(pkg => movingGames.add(pkg));
-  showToast(`Moving ${what} to ${target.name}. The Storage tab shows how far it is.`, "info");
+  showToast(games.length === 1 ? tr`Moving ${what} to ${ts(target.name)}. The Storage tab shows how far it is.`
+    : tr`Moving ${games.length} games to ${ts(target.name)}. The Storage tab shows how far it is.`, "info");
   try {
     await startMove("/api/storage/batch-move", { packages, target_device_id: target.id, device_id: shownDriveId() });
     deselectAllStorageGames();
   } catch (err) {
     packages.forEach(pkg => movingGames.delete(pkg));
-    showToast(err.offline ? "FrameLoad does not answer. What is being moved shows here once it is back." : err.message, "error");
+    showToast(err.offline ? tr`FrameLoad does not answer. What is being moved shows here once it is back.` : err.message, "error");
   }
 }
 window.executeBatchMove = executeBatchMove;
