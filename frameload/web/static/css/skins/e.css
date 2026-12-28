@@ -633,6 +633,7 @@ button.e-hc:hover { color: #eceef2; }
 .e-nm { min-width: 0; display: grid; gap: 2px; }
 .e-nm b { font-size: 14px; line-height: 18px; font-weight: 600; color: #eceef2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .e-nm small { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; line-height: 18px; color: #868c98; white-space: nowrap; overflow: hidden; }
+html:not([lang="en"]) .e-nm small { gap: 4px; }
 .e-k {
   flex: none;
   height: 18px;

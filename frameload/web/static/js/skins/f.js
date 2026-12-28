@@ -308,7 +308,7 @@
   function card(g, ctx, dl, portPkg) {
     const pkg = ctx.arg(g.package);
     const act = actionFor(g, ctx);
-    const meta = [kindLabel(g), g.is_external ? tr`External drive` : "", ctx.played(g)].filter(Boolean).join(" · ");
+    const meta = ctx.playedAfter([kindLabel(g), g.is_external ? tr`External drive` : ""].filter(Boolean).join(" · "), g);
     return `
       <div class="game-card f-card" role="button" tabindex="0" aria-label="${ctx.esc(g.title)}" data-package="${ctx.esc(g.package)}" data-nav-key="tile:${ctx.esc(g.package)}" draggable="false" onclick="openGameModal(${pkg}, 'installed')">
         <div class="f-art">${art(ctx, g)}${pillFor(g, ctx, dl, portPkg)}</div>

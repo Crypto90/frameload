@@ -41,6 +41,11 @@
     .lv-game span { font-size: 0.88rem; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .lv-game em { font-style: normal; color: var(--text-muted); font-size: 0.75rem; display: block; }
     .lv-game[hidden] { display: none; }
+    @media (max-width: 700px) {  /* a long title ends in "..." instead of making the page wider than a phone */
+      html:not([lang="en"]) .lv { width: 100%; }
+      html:not([lang="en"]) .lv-game div { min-width: 0; }
+      html:not([lang="en"]) .lv-game span { display: block; }
+    }
 
     /* Stage */
     .lv-stage { position: relative; border-radius: var(--radius-lg); overflow: hidden; background: rgb(var(--shade-rgb)); border: 1px solid var(--line);
