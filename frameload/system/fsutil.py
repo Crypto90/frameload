@@ -71,12 +71,27 @@ _changes: Dict[str, List[Any]] = {}  # package -> [thread, depth, lock file, wha
 _changes_lock = threading.Lock()
 
 
+# What game_change() is told, and what whoever comes in between is told.
+BEING = {
+    "moved": "This game is being moved right now. Try again when that is done.",
+    "uninstalled": "This game is being uninstalled right now. Try again when that is done.",
+    "updated": "This game is being updated right now. Try again when that is done.",
+    "started": "This game is being started right now. Try again when that is done.",
+    "backed up": "This game is being backed up right now. Try again when that is done.",
+    "restored": "This game is being restored right now. Try again when that is done.",
+    "looked at": "This game is being looked at right now. Try again when that is done.",
+    "given new files": "This game is being given new files right now. Try again when that is done.",
+    "set up in its new folder": "This game is being set up in its new folder right now. Try again when that is done.",
+    "changed": "This game is being changed right now. Try again when that is done.",
+}
+
+
 @contextlib.contextmanager
 def game_change(package: str, action: str, wait: float = 0.0) -> Iterator[None]:
     """Lets one change at a time work on a game's files, `frameload` commands in a terminal included.
 
-    action completes "This game is being ...": moved, uninstalled, updated, backed up. The same thread may
-    nest it (a move that backs up first). Anyone else waits up to `wait` seconds, then gets GameBusy."""
+    action is one of BEING. The same thread may nest it (a move that backs up first). Anyone else waits up to `wait`
+    seconds, then gets GameBusy."""
     if not is_valid_package(package):
         raise ValueError(f"Not a package name: {package!r}")
     me, deadline = threading.get_ident(), time.monotonic() + wait
@@ -85,7 +100,7 @@ def game_change(package: str, action: str, wait: float = 0.0) -> Iterator[None]:
         if busy is None:
             break
         if time.monotonic() >= deadline:
-            raise GameBusy(f"This game is being {busy} right now. Try again when that is done.")
+            raise GameBusy(BEING.get(busy, BEING["changed"]))
         time.sleep(0.2)
     try:
         yield

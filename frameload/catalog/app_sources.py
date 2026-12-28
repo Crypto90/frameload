@@ -90,6 +90,10 @@ class RepoUnavailable(Exception):
     """The repository could not be reached, or answered with an error."""
 
 
+class SyncFailed(Exception):
+    """A sync that ended without a catalog. The message is all the player is told: whole sentences."""
+
+
 class UnsafeAddressError(ValueError):
     """The address points at this headset or the local network."""
 
@@ -256,7 +260,7 @@ def _retryable(error: BaseException) -> bool:
 
 def _network_message(error: BaseException) -> str:
     if isinstance(error, urllib.error.HTTPError):
-        return f"the server answered {error.code}"
+        return "the server answered {0}".format(error.code)
     reason = getattr(error, "reason", None) or error
     return str(reason) or type(error).__name__
 
@@ -578,16 +582,17 @@ class RepoCatalog:
             if busy == self.source.id:
                 say(f"{name} sync already running.")
             else:
-                say(f"{f'The {other.name} catalog' if other else 'Another catalog'} is still downloading. "
-                    "Try again when it has finished.")
+                say(f"The {other.name} catalog is still downloading. Try again when it has finished." if other else
+                    "Another catalog is still downloading. Try again when it has finished.")
             return False
         _syncing["id"] = self.source.id
         try:
             self._ensure_loaded()
             return self._sync(say)
         except Exception as e:
-            say(f"{name} sync failed: {e}")
-            print(f"[FrameLoad] {name} sync error: {e}")
+            message = str(e) if isinstance(e, SyncFailed) else f"{name} sync failed: {e}"
+            say(message)
+            print(f"[FrameLoad] {message}")
             return False
         finally:
             _syncing["id"] = ""
@@ -596,7 +601,7 @@ class RepoCatalog:
 
     def _fetch(self, say: Callable[[str], None], jar_limit: int) -> Tuple[int, Dict[str, str], bytes, str]:
         """index-v1.jar from the repository, or from one of its mirrors when it does not answer."""
-        public_only = not self.source.builtin
+        name, public_only = self.source.name, not self.source.builtin
         headers = {"User-Agent": USER_AGENT}
         if self.etag and self._games:
             headers["If-None-Match"] = self.etag
@@ -605,16 +610,16 @@ class RepoCatalog:
             return status, resp_headers, data, self.source.url
         except urllib.error.HTTPError as e:
             if e.code == 404:
-                raise RepoUnavailable(f"{self.source.name} publishes no index-v1.jar (404).") from None
+                raise SyncFailed(f"{name} sync failed: {name} publishes no index-v1.jar (404).") from None
             if not _retryable(e):
-                raise RepoUnavailable(_network_message(e)) from None
+                raise SyncFailed(f"{name} sync failed: {_network_message(e)}") from None
             first: BaseException = e
         except UnsafeAddressError:
             raise
         except (urllib.error.URLError, OSError) as e:
             first = e
         for mirror in self.mirrors:
-            say(f"{self.source.name} did not answer ({_network_message(first)}). Trying its mirror "
+            say(f"{name} did not answer ({_network_message(first)}). Trying its mirror "
                 f"{urllib.parse.urlsplit(mirror).hostname}...")
             try:
                 status, resp_headers, data = _http_get(f"{mirror}/{INDEX_V1_JAR}", {"User-Agent": USER_AGENT},
@@ -624,7 +629,7 @@ class RepoCatalog:
                 continue
             except (urllib.error.URLError, OSError):
                 continue
-        raise RepoUnavailable(f"{self.source.name} did not answer ({_network_message(first)}).")
+        raise SyncFailed(f"{name} sync failed: {name} did not answer ({_network_message(first)}).")
 
     def _sync(self, say: Callable[[str], None]) -> bool:
         name = self.source.name
@@ -641,7 +646,7 @@ class RepoCatalog:
             say(f"The {name} catalog is up to date ({len(self._games)} apps).")
             return True
         if len(data) > jar_limit:
-            raise ValueError(f"the {name} index is larger than expected")
+            raise SyncFailed(f"{name} sync failed: the {name} index is larger than expected")
 
         say(f"Checking the {name} catalog's signature...")
         found, index = read_index_v1(data, self.expected_fingerprint(), json_limit)
@@ -652,15 +657,15 @@ class RepoCatalog:
         except (TypeError, ValueError):
             timestamp = 0
         if self.repo_timestamp and timestamp < self.repo_timestamp:
-            raise ValueError("the downloaded catalog is older than the one FrameLoad already has, so it was not used. "
-                             "Try again later.")
+            raise SyncFailed(f"{name} sync failed: the downloaded catalog is older than the one FrameLoad already has, so it "
+                             "was not used. Try again later.")
         say(f"Reading the {name} catalog...")
         games = parse_index(index, base_url=self.source.url, source=self.source.id, source_name=name)
         mirrors = repo_mirrors(repo, self.source.url)
         repo_name = str(repo.get("name") or "")[:80]
         del index
         if not games and self.source.builtin:
-            raise ValueError(f"the {name} catalog contained no apps that run on the Steam Frame")
+            raise SyncFailed(f"{name} sync failed: the {name} catalog contained no apps that run on the Steam Frame")
 
         self._set_games(games)
         self.last_sync = datetime.now().isoformat()

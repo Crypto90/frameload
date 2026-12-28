@@ -221,7 +221,7 @@ def _install_without_optional(pip: List[str], venv_python: str, wheel: str, log:
         else:
             wanted.append(requirement.strip())
     if not wanted:
-        return 1, "FramePort's dependency list could not be read: " + listing.stderr[-300:]
+        return 1, f"FramePort's dependency list could not be read: {listing.stderr[-300:]}"
     code, out = _run(pip + wanted, log, 1800)
     if not code:
         note = (f"Installed without {', '.join(skipped) or 'an optional dependency'}: "
@@ -239,13 +239,13 @@ def _pip_install(wheel: str, log: Log, again: bool = False) -> None:
     if not os.path.isfile(venv_python):
         code, out = _run([sys.executable or "python3", "-m", "venv", VENV_DIR], log, 300)
         if code:
-            raise PortingError("Could not create a Python environment for FramePort: " + out[-400:])
+            raise PortingError(f"Could not create a Python environment for FramePort: {out[-400:]}")
     pip = [venv_python, "-m", "pip", "install", "--disable-pip-version-check", "--no-cache-dir", "--upgrade"]
     code, out = _run(pip + (["--force-reinstall", "--no-deps"] if again else []) + [wheel], log, 1800)
     if code and not again:
         code, out = _install_without_optional(pip, venv_python, wheel, log)
     if code or not os.path.isfile(_venv_cli()):
-        raise PortingError("pip could not install FramePort: " + out[-600:])
+        raise PortingError("pip could not install FramePort: {0}".format(out[-600:]))
 
 
 def setup(log: Log) -> Dict[str, Any]:
@@ -264,7 +264,7 @@ def setup(log: Log) -> Dict[str, Any]:
     log("Downloading FramePort's tools (Java runtime, OVRPort, apksigner)...")
     code, out = _run(cli + ["tools", "install"], log, 3600)
     if code:
-        raise PortingError("FramePort could not install its tools: " + out[-600:])
+        raise PortingError(f"FramePort could not install its tools: {out[-600:]}")
     if os.path.isdir(KEY_BACKUP_DIR):  # keys saved by an earlier uninstall
         _run(cli + ["tools", "import-keys", KEY_BACKUP_DIR], log, 120)
     return status()
@@ -396,14 +396,13 @@ def _build(stage: Callable[[], str], package: str, log: Log) -> str:
     try:
         code, out = _run(cli + ["scan", folder], log, 1800)
         if code:
-            raise PortingError("FramePort could not analyse the game: " + out[-600:])
+            raise PortingError(f"FramePort could not analyse the game: {out[-600:]}")
         code, out = _run(cli + ["build", package, "--outdir", outdir, "--verbose"], log, 7200)
         built = re.search(r"^" + re.escape(package) + r": (OK|CHECKS FAILED) -> (.+)$", out, re.M)
         if not built:
             # FramePort prints one line with the reason; the full output is in the job's log.
             reason = re.search(r"^" + re.escape(package) + r": FAILED (.+)$", out, re.M)
-            raise PortingError("FramePort could not port this game: "
-                               + (reason.group(1).strip() if reason else out[-400:]))
+            raise PortingError(f"FramePort could not port this game: {reason.group(1).strip() if reason else out[-400:]}")
         result = built.group(2).strip()
         if not os.path.isfile(result):
             raise PortingError(f"FramePort reported {result}, but that file does not exist.")
