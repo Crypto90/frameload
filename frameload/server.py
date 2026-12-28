@@ -1516,8 +1516,8 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
         if chosen != "auto":
             return chosen
         asked = []
-        for place, part in enumerate(self.headers.get("Accept-Language", "").split(",")):
-            name, _, weight = part.strip().partition(";q=")
+        for place, part in enumerate(self.headers.get("Accept-Language", "").replace(" ", "").split(",")):
+            name, _, weight = part.partition(";q=")
             try:
                 asked.append((-float(weight or 1), place, name.split("-")[0].lower()))
             except ValueError:

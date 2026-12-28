@@ -3372,8 +3372,9 @@ html { scrollbar-gutter: stable; }
 
 .language-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; margin-top: 18px; }
 .language-row p { flex: 1 1 260px; color: var(--text-muted); font-size: 0.88rem; line-height: 1.5; }
-/* A page in another language is shown once its texts are translated (i18n.js), or after 2 seconds all the same. */
-html[data-translating] body { visibility: hidden; animation: shown-anyway 0s 2s forwards; }
+/* A page in another language is shown once its texts are translated (i18n.js), or after 2 seconds all the same: !important,
+   because a look turns every animation off for whoever wants less motion. */
+html[data-translating] body { visibility: hidden; animation: shown-anyway 0s 2s forwards !important; }
 @keyframes shown-anyway { to { visibility: visible; } }
 
 /* Miniatures of each look, drawn here because only the active look's stylesheet is loaded */

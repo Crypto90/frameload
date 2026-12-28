@@ -274,6 +274,37 @@ const checks = {
     await languageFaults(open, look, "de", find);
     await languageFaults((o) => open({ ...o, phone: true }), look, "de", find);
   }])),
+  // --- the languages ---------------------------------------------------------------------------
+  async "German also in a browser without the newest functions"(open) {
+    // Qt 5's web engine, which can be the headset's window, is a Chromium 83; phones are often older than two years.
+    const page = await open({ look: "a", lang: "de", tab: "storage", before: (p) => p.addInitScript(() => {
+      delete Object.hasOwn;
+      for (const kind of [Element, Document, DocumentFragment]) delete kind.prototype.replaceChildren;
+      for (const kind of [Array, String]) { delete kind.prototype.at; delete kind.prototype.replaceAll; }
+      delete window.structuredClone;
+    }) });
+    assert.equal(await page.evaluate(() => document.documentElement.hasAttribute("data-translating")), false);
+    assert.ok(await page.evaluate(() => Array.from(document.querySelectorAll(".nav-tab, [data-tab]")).some((tab) => tab.textContent.includes("Bibliothek"))));
+    await until(page, () => document.querySelector("#storage-games-list").textContent.includes("Alpha Arena"));
+  },
+  async "a page whose texts were not translated is shown all the same"(open) {
+    for (const look of ["a", "e"]) {
+      const page = await open({ look, lang: "de", before: async (p) => {
+        await p.emulateMedia({ reducedMotion: "reduce" });
+        await p.route((u) => u.pathname === "/static/js/i18n.js", async (route) => {
+          const response = await route.fetch();
+          await route.fulfill({ response, body: `${await response.text()}\nwindow.translatePage = () => {};` });
+        });
+      } });
+      await until(page, () => getComputedStyle(document.body).visibility === "visible");
+    }
+  },
+  async "a language that was only looked at gives way to the chosen one"(open) {
+    const page = await open({ look: "a", lang: "de", tab: "system", before: (p) => answer(p, "/api/ui/language", { success: true }) });
+    await page.evaluate(() => chooseLanguage("en"));
+    await until(page, () => document.documentElement.lang === "en" && document.readyState === "complete");
+    assert.equal(await page.evaluate(() => location.search + location.hash), "?skin=a#system");
+  },
   // --- the focus -------------------------------------------------------------------------------
   async "a redraw keeps the focused game, also when it starts"(open) {
     const page = await open({ look: "a" });

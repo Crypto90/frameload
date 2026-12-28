@@ -1054,6 +1054,9 @@ class TestTheRealProgram(ScriptCase):
         code, out = self.one_liner()
         self.assertEqual((code, self.running()[0]), (0, "1.0.2"), out)
         self.assertIn("(before: 1.0.1)", out)
+        for path in ("/static/i18n/de.js", "/static/js/i18n.js"):  # the languages came along
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}{path}", timeout=5) as resp:
+                self.assertEqual(resp.status, 200, path)
         self.assertEqual(self.read("home/service.pid").strip(), str(self.running()[1]))
         self.assertEqual(json.loads(self.read(self.data, "config.json"))["mine"], 1)
 
