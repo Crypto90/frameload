@@ -244,11 +244,35 @@ async function languageFaults(open, look, lang, find, names = Object.keys(PLACES
   assert.ok(!all.length, all.join("\n"));
 }
 
+// Longer words than the English ones: running out of their button, broken in two, or under a dialog's X.
+const textFaults = () => {
+  const faults = [], root = gamepadNav.getActiveModal() || document.body, close = root.querySelector(".modal-close"), range = document.createRange();
+  const seen = (el) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+  const over = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 2 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 2;
+  for (const el of root.querySelectorAll("button, h2")) {
+    const box = el.getBoundingClientRect(), walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+      const parent = node.parentElement;
+      if (!seen(parent) || parent.offsetWidth < 2 || getComputedStyle(parent).textOverflow === "ellipsis") continue;  // for screen readers, or cut off on purpose
+      for (const word of node.data.matchAll(/[\p{L}\p{N}.:]+/gu)) {
+        range.setStart(node, word.index);
+        range.setEnd(node, word.index + word[0].length);
+        const rects = Array.from(range.getClientRects()).filter((r) => r.width);
+        if (new Set(rects.map((r) => Math.round(r.top))).size > 1 && /^\p{L}+$/u.test(word[0])) faults.push(`"${word[0]}" is broken in two`);
+        if (el.localName === "button" && rects.some((r) => r.left < box.left - 1 || r.right > box.right + 1)) faults.push(`"${word[0]}" runs out of its button`);
+        if (el.localName === "h2" && close && seen(close) && rects.some((r) => over(r, close.getBoundingClientRect()))) faults.push(`"${word[0]}" is under the X`);
+      }
+    }
+  }
+  return faults;
+};
+
 const checks = {
   ...Object.fromEntries(LOOKS.map((look) => [`look ${look}: every text can be translated`, (open) => languageFaults(open, look, "zz", untranslated)])),
   ...Object.fromEntries(LOOKS.map((look) => [`look ${look}: German is complete and fits`, async (open) => {
-    await languageFaults(open, look, "de", (page) => page.evaluate(controlFaults));
-    await languageFaults((o) => open({ ...o, phone: true }), look, "de", (page) => page.evaluate(controlFaults));
+    const find = async (page) => [...await page.evaluate(controlFaults), ...await page.evaluate(textFaults)];
+    await languageFaults(open, look, "de", find);
+    await languageFaults((o) => open({ ...o, phone: true }), look, "de", find);
   }])),
   // --- the focus -------------------------------------------------------------------------------
   async "a redraw keeps the focused game, also when it starts"(open) {
