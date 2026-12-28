@@ -485,6 +485,7 @@ body.page-scrolls #tab-library:has(.c-show) > .first-steps { margin-right: calc(
   font-style: normal; font-size: 12px; font-weight: 700; letter-spacing: 0.02em;
   background: rgb(0 0 0 / 0.7); color: #fff;
 }
+html:not([lang="en"]) .c-tile i { left: 5px; padding-inline: 5px; letter-spacing: 0; }  /* a long word fits a small tile */
 .c-tile i.port { background: #f0a43a; color: #1f1102; }
 .c-tile i.upd { background: #fff; color: #07080d; }
 .c-tile i.bad { background: #ff6373; color: #1f0306; }

@@ -112,7 +112,7 @@
         </div>
         <div class="card-body">
           <div class="card-title" title="${ctx.esc(game.title)}">${ctx.esc(game.title)}</div>
-          <div class="card-meta"><span>${ctx.esc(where)} · ${ctx.esc(ctx.played(game))}</span></div>
+          <div class="card-meta"><span>${ctx.esc(ctx.playedAfter(where, game))}</span></div>
           <div class="card-actions${ctx.updateButton(game) ? " has-update" : ""}">
             ${ctx.primaryButton(game)}
             <button class="card-btn download" onclick="event.stopPropagation(); openSettingsModal(${pkg})">${tr`Settings`}</button>

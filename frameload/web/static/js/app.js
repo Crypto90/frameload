@@ -1730,6 +1730,11 @@ function playedLabel(game) {
   return game.last_played ? tr`Played ${timeAgo(game.last_played)}` : tr`Not played yet`;
 }
 
+// "VR · Played 2 hours ago" on a small tile: one text, so that a language with longer words can say it shorter.
+function playedAfter(what, game) {
+  return game.is_running || !game.last_played ? `${what} · ${playedLabel(game)}` : tr`${what} · Played ${timeAgo(game.last_played)}`;
+}
+
 state.librarySort = (() => {
   try { return localStorage.getItem("frameload.librarySort") || "recent"; } catch (e) { return "recent"; }
 })();
@@ -7053,6 +7058,7 @@ function skinContext() {
     icon,
     art: artUrl,
     played: playedLabel,
+    playedAfter,
     playtime: formatPlaytime,
     hours: playedHours,
     ago: timeAgo,

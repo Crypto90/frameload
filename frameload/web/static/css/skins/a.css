@@ -1049,6 +1049,11 @@ input:checked + .slider { background-color: #1a9fff; }
   }
   .telemetry-bar:has(> :is(#header-lepton, #header-stop-game, #header-porting, #header-update-alert):not([style*="none"])) { padding-top: 14px; }
 }
+/* Longer tabs in other languages would leave the search no room: the name gives way to the logo a little earlier. */
+@media (min-width: 1240px) and (max-width: 1399px) {
+  html:not([lang="en"]) .brand-title { display: none; }
+  html:not([lang="en"]) .tab-btn { padding-inline: 9px; }
+}
 @media (max-width: 1399px) {
   /* Free space, CPU and memory need the room more than the last three button hints. */
   .hint-bar:has(.hint-stat:not([hidden])) .hint-keys span:nth-child(n+3) { display: none; }
