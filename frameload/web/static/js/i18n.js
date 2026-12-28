@@ -24,9 +24,9 @@ function tn(text) {
   return COMMA ? String(text ?? "").replace(new RegExp(`(\\d)\\.(\\d+)(?=${UNIT})`, "g"), "$1,$2") : String(text ?? "");
 }
 
-const fill = (text, values) => text.replace(/\{(\d+)(!?)\}/g, (hole, n, isText, at) => {
+const fill = (text, values, own = ts) => text.replace(/\{(\d+)(!?)\}/g, (hole, n, isText, at) => {
   const value = String(values[n] ?? "");
-  return isText ? ts(value) : number(value, text.slice(at + hole.length));
+  return isText ? own(value) : number(value, text.slice(at + hole.length));
 });
 
 function tr(parts, ...values) {
@@ -72,9 +72,18 @@ function inHoles(around, text, ends) {
   return from(1, around[0].length);
 }
 
+// Reading a message costs lookups, and a nested or hostile one asks for more and more of them: then it stays as it is.
+const TOGETHER = 12;  // sentences that can be one text of a list; the longest has 6 (tests/test_texts.py)
+const MANY = 60;  // a text of more sentences is a log or somebody else's: it is not looked through one by one
+const ENOUGH = 1500;  // lookups for one message
+let lookups = 0;
+
+// One text of the list, null when it is none: { said, missing, left }. missing: what stayed English in it. left: how many
+// characters that are, and those of a name that holds a sentence of the list: it took in what comes after it.
 // strict: nothing in between ends a sentence.
 function lookUp(text, strict) {
-  if (text in TEXTS) return TEXTS[text];
+  if (text in TEXTS) return { said: TEXTS[text], missing: [], left: 0 };
+  if (++lookups > ENOUGH) return null;
   const ends = strict ? Array.from(text.matchAll(/[.!?](?=\s+\p{Lu})/gu), (end) => end.index) : [];
   let best = null, found = null;
   for (const group of [begins(text), ""]) {
@@ -87,38 +96,72 @@ function lookUp(text, strict) {
     if (best) break;  // for the ones that begin with a name: the shortest name, the rest of the text belongs to what follows it
   }
   if (!best) return null;
-  const values = [];
-  best.order.forEach((n, i) => { values[n] = found[i]; });
-  return fill(TEXTS[best.key], values);
+  const values = [], missing = [], translation = TEXTS[best.key];
+  let left = 0;
+  best.order.forEach((n, i) => {
+    values[n] = found[i];
+    if (/[.!?:]\s+\p{Lu}/u.test(found[i]) && !translation.includes(`{${n}!}`) && bySentence(found[i], true).said !== found[i]) left += found[i].length;
+  });
+  const said = fill(translation, values, (value) => {
+    const inside = translated(value);
+    missing.push(...inside.missing);
+    left += inside.left;
+    return inside.said;
+  });
+  return { said, missing, left };
 }
 
-const TOGETHER = 12;  // sentences that can be one text of a list; the longest has 6 (tests/test_texts.py)
-const MANY = 60;  // a text of more sentences is a log or somebody else's: it is not looked through one by one
-
-function translated(text) {
-  const whole = lookUp(text, true);
-  if (whole !== null) return whole;
-  const parts = [], said = [], unknown = [];  // parts: a sentence, the space behind it, a sentence ...
+function bySentence(text, strict) {
+  const parts = [];  // a sentence, the space behind it, a sentence ...
   let at = 0;
   for (const end of text.matchAll(/[.!?:)](\s+)(?=[^\s\p{Ll}])/gu)) {
     parts.push(text.slice(at, end.index + 1), end[1]);
     at = end.index + end[0].length;
   }
   parts.push(text.slice(at));
-  if (parts.length > 2 * MANY) return lookUp(text, false) ?? text;
-  for (let from = 0, to, found; from < parts.length; from = to + 1) {
-    for (to = Math.min(parts.length, from + 2 * TOGETHER - 1); ; to -= 2) {  // as many sentences as are one text of the list
+  if (parts.length > 2 * MANY) return { said: text, missing: [text], left: text.length };
+  const all = { said: "", missing: [], left: 0 };
+  for (let from = 0, to; from < parts.length; from = to + 1) {
+    const last = Math.min(parts.length, from + 2 * TOGETHER - 1);
+    let found = null;
+    for (to = last; ; to -= 2) {  // as many sentences as are one text of the list
       found = lookUp(parts.slice(from, to).join(""), true);
-      if (found !== null || to === from + 1) break;
+      if (found || to === from + 1) break;
     }
-    if (found === null && /\p{L}{2}/u.test(parts[from])) unknown.push(parts[from]);
-    said.push(found ?? parts[from], parts[to] ?? "");
+    for (let end = to; !strict && !found && end <= last; end += 2) {  // as few as are one
+      found = lookUp(parts.slice(from, end).join(""), false);
+      if (found) to = end;
+    }
+    if (!found) {
+      const missing = /\p{L}/u.test(parts[from]) ? [parts[from]] : [];
+      found = { said: parts[from], missing, left: missing.join("").length };
+    }
+    all.said += found.said + (parts[to] ?? "");
+    all.missing.push(...found.missing);
+    all.left += found.left;
   }
-  if (!unknown.length) return said.join("");
-  const loosely = lookUp(text, false);  // a name with a full stop in it: Dr. Example
-  if (loosely !== null) return loosely;
-  unknown.forEach(missed);
-  return said.join("");
+  return all;
+}
+
+// Whole, sentence by sentence, or with full stops in what the code put in ("Dr. Example", other sentences in brackets):
+// the first of these that leaves the least in English.
+function translated(text) {
+  let best = null;
+  for (const attempt of [
+    () => lookUp(text, true),
+    () => bySentence(text, true),
+    () => bySentence(text, false),
+    () => {  // a sentence inside another one has lost its own full stop
+      const found = /[.!?]$/.test(text) ? null : bySentence(`${text}.`, false);
+      return found && { ...found, said: found.said.replace(/\.$/, "") };
+    },
+    () => lookUp(text, false),
+  ]) {
+    const found = attempt();
+    if (found && (!best || found.left < best.left)) best = found;
+    if (best && (!best.left || lookups > ENOUGH)) break;
+  }
+  return best;
 }
 
 const known = new Map();
@@ -128,7 +171,10 @@ function ts(message) {
   if (LANG === "en" || !text) return text;
   if (!known.has(text)) {
     if (known.size > 500) known.clear();
-    known.set(text, translated(text));
+    lookups = 0;
+    const { said, missing } = translated(text);
+    missing.forEach(missed);
+    known.set(text, said);
   }
   return known.get(text);
 }

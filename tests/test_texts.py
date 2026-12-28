@@ -57,7 +57,7 @@ class TestLists(unittest.TestCase):
         run = subprocess.run(["node", "-e", code], input=json.dumps([os.path.dirname(JS), said]), capture_output=True, text=True,
                              encoding="utf-8", check=True, timeout=60)
         lost = {key for key, text, answer in zip(keys, said, json.loads(run.stdout)) if answer == text and german[key] != key}
-        self.assertEqual(lost - {"{0} (copy)"}, set())  # too short for lookUp()
+        self.assertEqual(lost, set())
 
     def test_the_texts_sorted_by_hand_still_exist(self):
         silent, said = set(), ""
@@ -101,6 +101,11 @@ def f(name, e):
     return {"error": f"Could not move {name}: {e}", "label": "Ready", "key": "nothing_here", "text": "In two "
             f"parts for {name}", "path": "/not/a text"}'''
         self.assertEqual(texts.server_texts(code), ["Ready", "Could not move {0}: {1}", "In two parts for {0}"])
+
+    def test_the_launch_scripts(self):
+        code = '''TEMPLATE = r"""fail() {{ echo "$1"; }}
+[[ -d "$app_dir" ]] || fail "Nothing at $app_dir (is it out?)"; fail "$(head -c 300 "$lock")"; fail "No Wine." """'''
+        self.assertEqual(texts.launcher_texts(code), ["Nothing at {0} (is it out?)", "No Wine."])
 
 
 # i18n.js without a browser: takes [list, [texts]] and answers what ts() makes of each and how long it took.
@@ -157,6 +162,55 @@ class TestServerTexts(unittest.TestCase):
             together = int(re.search(r"const TOGETHER = (\d+);", f.read())[1])
         most = max(len(re.findall(r"[.!?:)]\s+(?=[^\sa-z])", key)) + 1 for key in texts.read_list("de"))
         self.assertLessEqual(most + 4, together, "and as many brackets and colons in names")
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class TestMessages(unittest.TestCase):
+    """ts() of i18n.js: messages as the server puts them together."""
+    TEXTS = {
+        "Nothing was restored: the saves are as they were.": "Nichts wiederhergestellt.",
+        "The saves could not be backed up first ({0}).": "Vorher ging keine Sicherung ({0!}).",
+        "The storage is full. Free some space, then try again.": "Der Speicher ist voll. Schaff Platz.",
+        "The backup of {0} failed: {1}": "Keine Sicherung von {0}: {1!}",
+        "{0} is running. Close it, then try again.": "{0} läuft. Beende es.",
+        "{0} It stays in {1}.": "{0!} Es bleibt in {1}.",
+        "{0} installed in {1}.": "{0} installiert in {1}.",
+        "Need porting: {0}.": "Zu portieren: {0}.",
+        "Not up to date yet: {0} ({1}).": "Noch nicht aktuell: {0} ({1!}).",
+    }
+
+    def said(self, *messages):
+        code = """const fs = require("fs"), vm = require("vm"), [file, texts, messages] = JSON.parse(fs.readFileSync(0, "utf-8"));
+            const page = { window: { FRAMELOAD_TEXTS: texts }, document: { documentElement: { lang: "de" } }, navigator: {} };
+            vm.createContext(page);
+            vm.runInContext(fs.readFileSync(file, "utf-8") + "; this.ts = ts;", page);
+            process.stdout.write(JSON.stringify(messages.map((m) => page.ts(m))));"""
+        run = subprocess.run(["node", "-e", code], input=json.dumps([os.path.join(JS, "i18n.js"), self.TEXTS, messages]),
+                             capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(run.returncode, 0, run.stderr[-2000:])
+        return json.loads(run.stdout)
+
+    def test_sentences_inside_a_sentence(self):
+        self.assertEqual(self.said(
+            "The saves could not be backed up first (The storage is full. Free some space, then try again). "
+            "Nothing was restored: the saves are as they were.",
+            "The backup of Moss failed: Moss is running. Close it, then try again.",
+            "The backup of Moss failed: The storage is full. Free some space, then try again. It stays in /x.",
+        ), ["Vorher ging keine Sicherung (Der Speicher ist voll. Schaff Platz). Nichts wiederhergestellt.",
+            "Keine Sicherung von Moss: Moss läuft. Beende es.",
+            "Keine Sicherung von Moss: Der Speicher ist voll. Schaff Platz. Es bleibt in /x."])
+
+    def test_a_name_with_a_full_stop(self):
+        self.assertEqual(self.said("Dr. Mario is running. Close it, then try again.",
+                                   "The backup of Dr. Mario failed: Dr. Mario is running. Close it, then try again."),
+                         ["Dr. Mario läuft. Beende es.", "Keine Sicherung von Dr. Mario: Dr. Mario läuft. Beende es."])
+
+    def test_a_path_does_not_take_in_the_sentences_behind_it(self):
+        self.assertEqual(self.said("1 installed in /x. Need porting: Moss. Not up to date yet: Moss ([Errno 28] No space left)."),
+                         ["1 installiert in /x. Zu portieren: Moss. Noch nicht aktuell: Moss ([Errno 28] No space left)."])
+
+    def test_what_a_full_drive_leaves_in_a_file(self):
+        self.assertEqual(self.said("\0\0\0", "Odd\0text. More"), ["\0\0\0", "Odd\0text. More"])
 
 
 class TestChoice(_ServerCase):
