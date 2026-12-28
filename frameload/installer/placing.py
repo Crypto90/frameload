@@ -38,8 +38,9 @@ class GameRunning(GameBusy):
     that hangs can have no window either."""
 
     def __init__(self, title: str, package: str, kind: str = "quest") -> None:
-        hangs = "" if kind in ("quest", "flat") else " If you see nothing of it, restart the headset."
-        super().__init__(f"{title} is running. Close it, then try again.{hangs} Nothing was changed.")
+        super().__init__(f"{title} is running. Close it, then try again. Nothing was changed." if kind in ("quest", "flat") else
+                         f"{title} is running. Close it, then try again. If you see nothing of it, restart the headset. "
+                         "Nothing was changed.")
         self.title, self.package = title, package
 
 

@@ -160,17 +160,19 @@ class PackageLoader:
         """What the preview says about an app that comes in parts, in the form of ApkAnalysis.compat. Only "needs_port"
         can be installed, and never as it is."""
         abis = set().union(base.abis, *(part.abis for part in parts))
-        text = (f"This app comes in {len(parts) + 1} parts (split APKs), and the Steam Frame runs an app only as one APK. ")
+        count = len(parts) + 1
         if abis and ARM64 not in abis:
             level, label = "blocked", "Cannot run on Steam Frame"
             text = f"Only built for {', '.join(sorted(abis))}. Lepton runs 64-bit ARM (arm64-v8a) apps only."
         elif (tools := porting.status())["installed"] and tools["tools_ready"]:
             level, label = "needs_port", "Is put together when you install it"
-            text += "FrameLoad makes one of them with its porting tools when you install it. That takes a few minutes."
+            text = (f"This app comes in {count} parts (split APKs), and the Steam Frame runs an app only as one APK. FrameLoad "
+                    "makes one of them with its porting tools when you install it. That takes a few minutes.")
         else:
             level, label = "blocked", "Needs the porting tools first"
-            text += ("FrameLoad can make one of them with its porting tools, which are not set up yet: press Set Up Now under "
-                     "System > Quest Game Porting, then install this again. Or get the app as one APK.")
+            text = (f"This app comes in {count} parts (split APKs), and the Steam Frame runs an app only as one APK. FrameLoad "
+                    "can make one of them with its porting tools, which are not set up yet: press Set Up Now under "
+                    "System > Quest Game Porting, then install this again. Or get the app as one APK.")
         return {"level": level, "label": label, "issues": [{"severity": "error", "code": "parts", "message": text}]}
 
     @staticmethod

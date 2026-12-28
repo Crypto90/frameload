@@ -25,6 +25,7 @@ from .fsutil import write_json
 
 HISTORY_FILE = os.path.join(DATA_DIR, "keep_awake.json")  # {"held": seconds, "slept": seconds, "last_slept": time}
 SLEPT_LEAST = 5.0  # seconds the clocks must have drifted apart to count as sleep
+INSTALLING, DOWNLOADING = "Installing {0}", "Downloading {0}"  # why the headset stays awake; {0}: a name
 
 # Work that runs inside a request (installing a file picked in the Install File tab or sent from
 # another device), by ticket. The downloader and porting jobs report their own state.
@@ -182,7 +183,7 @@ def busy_reason(downloader: Any = None) -> str:
                 if (task.get("status") in ("downloading", "waiting", "decompressing", "installing", "queued")
                         and task.get("retries", 0) < 10):
                     name = (task.get("game") or {}).get("name") or "a game"
-                    return f"Installing {name}" if task.get("status") == "installing" else f"Downloading {name}"
+                    return (INSTALLING if task.get("status") == "installing" else DOWNLOADING).format(name)
         except Exception:
             pass
     return ""

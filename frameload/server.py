@@ -887,8 +887,9 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
         elif path == "/api/mirrors/clear":
             warning = self.mirror.clear_mirror_config()
             canceled = self.downloader.cancel_mirror_tasks()
-            self.send_json({"success": True, "canceled_downloads": canceled, "saved": not warning,
-                            "message": f"Your mirror config was removed and the VR game mirror is off. {warning}".strip()})
+            message = (f"Your mirror config was removed and the VR game mirror is off. {warning}" if warning else
+                       "Your mirror config was removed and the VR game mirror is off.")
+            self.send_json({"success": True, "canceled_downloads": canceled, "saved": not warning, "message": message})
         elif path == "/api/mirrors/install-rclone":
             messages = []
             ok = self.mirror.install_rclone(lambda m: messages.append(m))
@@ -1259,7 +1260,7 @@ class FrameLoadApiHandler(SimpleHTTPRequestHandler):
                 # An app that is installed on another drive is refused, unless the request wants a second copy of it.
                 second_copy = body.get("second_copy") is True
                 # Copying a large game takes a while: the headset must not fall asleep in the middle.
-                with power.busy(f"Installing {title or os.path.basename(source_path.rstrip('/'))}"):
+                with power.busy(power.INSTALLING.format(title or os.path.basename(source_path.rstrip("/")))):
                     refresh_keep_awake(self.downloader)
                     options = dict(
                         title=title,

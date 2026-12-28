@@ -117,10 +117,11 @@ def _why_it_failed(error: Exception, url: str, link: bool = False) -> RuntimeErr
         if error.code >= 500 or error.code in (408, 425, 429):
             return TryLater(f"{host} is busy or has a problem (error {error.code}). The download goes on by itself.")
         if error.code in (404, 410):
-            return RuntimeError(f"The file is not there any more ({host}, error {error.code}). " + (
-                "Get a new link." if link else "Press Sync Catalog in Browse, then install the app again."))
-        return RuntimeError(f"{host} refused the download (error {error.code}). "
-                            + ("Get a new link." if link else "Try again later."))
+            return RuntimeError(f"The file is not there any more ({host}, error {error.code}). Get a new link." if link else
+                                f"The file is not there any more ({host}, error {error.code}). Press Sync Catalog in "
+                                "Browse, then install the app again.")
+        return RuntimeError(f"{host} refused the download (error {error.code}). Get a new link." if link else
+                            f"{host} refused the download (error {error.code}). Try again later.")
     cause = error.reason if isinstance(error, urllib.error.URLError) else error
     if isinstance(cause, ssl.SSLCertVerificationError):
         return RuntimeError(f"The connection to {host} is not secure, so nothing was downloaded. If this Wi-Fi has a "
@@ -295,9 +296,10 @@ class Downloader:
                 return task
             other = task if task and task.status in ACTIVE_STATES else self._other_download(game)
             if other:
-                raise DownloadConflict(f"{other.game.name} is already being downloaded"
-                                       f"{f' from {other.game.source_name}' if other.game.source_name else ''}. "
-                                       "Wait until it has finished, or cancel it first.")
+                name, source = other.game.name, other.game.source_name
+                raise DownloadConflict(f"{name} is already being downloaded from {source}. Wait until it has finished, or "
+                                       "cancel it first." if source else
+                                       f"{name} is already being downloaded. Wait until it has finished, or cancel it first.")
 
             task = DownloadTask(
                 id=game.id,
